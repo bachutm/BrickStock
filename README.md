@@ -1,144 +1,217 @@
 # LEGO Warehouse
 
-A local warehouse for LEGO sets, minifigures and parts on your computer.
+Know which copy you own, what it cost, and what a sale actually left you.
 
-Runs **offline**. No account, no cloud, no server. Your data stays on this machine.
+A warehouse for LEGO sets, minifigures and parts, on your computer. It runs **offline**. No account with us, no cloud, no server. The file stays on this machine.
 
 <p align="center">
   <img src="public/app-icon.png" width="128" height="128" alt="LEGO Warehouse">
 </p>
 
-**v0.1.0** · Linux (AppImage) · Polish / English / Deutsch
+<p align="center">
+  <a href="https://github.com/bachutm/Lego-Warehouse/releases/latest"><strong>Download for Linux</strong></a>
+  · Polish, English, German
+</p>
 
 Not affiliated with the LEGO Group, BrickLink, Rebrickable, BrickOwl, or KlockoRadar.
 
-Building or releasing the app: **[README-DEV.md](README-DEV.md)**.
+---
+
+## Made for people who buy and sell
+
+You collect, flip, or run a small shop. You want one place that answers:
+
+- what is actually on the shelf, copy by copy
+- what you paid, and what it is worth now
+- what a sale made after commission, shipping and packaging
+- when a wish-list price shows up
+
+No programming. Download the file, run it, answer a few questions the first time.
 
 ---
 
-## Who it is for
+## What you get
 
-Anyone who **buys, holds and sells** LEGO (collection, flipping, small trade) and wants to know:
+Each set, minifigure or part is its **own copy**, with a number, a cost, a condition and a photo. Not a pile of “3 in a cell”.
 
-- what is at home / in stock,
-- what it cost and what it is worth,
-- when to sell, to whom, and at what result,
-- whether a wish-list deal showed up.
-
-No programming required. Download the file, run it, answer a few questions on first launch.
-
----
-
-## What the app does
-
-Each set, minifigure or part is tracked as **instances** (individual copies), not just “I have 3 in a table”. Every copy has a number (e.g. `75192.001`), purchase price, condition, photos and a warehouse.
-
-| Screen | What it is for |
+| | |
 | --- | --- |
-| **Dashboard** | Greeting, piece counts, purchase vs market value, recent receipts and sales, wish-list deals |
-| **Receive** | Log a purchase (`PRZ-…`): SKU, qty, price, photos, minifigs. That is how stock is created |
-| **Stock** | Instance list, filters, columns, photo zoom, QR / barcode |
-| **Wish list** | “Tell me when the price drops to X”. Then receive into stock |
-| **Sales** | Sell from stock, issue slip (WZ), customer, commission, shipping, promo-warehouse gifts, corrections in the same panel |
-| **Valuation** | BrickLink / BrickOwl prices (when an account is connected) and history |
-| **Customers** | Who bought, rating, ban. Sensitive fields are encrypted on disk |
-| **Warehouses** | Several locations (e.g. Home + Promo), MM transfers |
-| **Reports / History** | Totals and movement log. A CSV import can be undone if none of its copies are sold |
-| **Accounting** | Optional, Poland: simplified unregistered-business ledger (helper only — not a substitute for an accountant) |
-| **Settings / Profile** | Marketplace accounts, backups, import, reset password, file paths |
+| **Shelf** | Copies, filters, photos, a code you can print |
+| **Purchases** | A receipt brings stock in. Edit it in one window |
+| **Sales** | An issue slip, the customer, and the result of that sale |
+| **Wish list** | Tell it the price you want. It can watch BrickLink and BrickOwl |
+| **Shelves** | Home, plus a gift shelf that leaves the slip at zero |
+| **Customers** | Who bought, a rating, a ban. Those records are encrypted on disk |
+| **Money** | Profit on what you hold and on what you sold. Missing price stays blank, it is not written as zero |
+| **Books** | Optional, for Poland: a helper for the unregistered-business limit. Not a substitute for an accountant |
 
-The currency stored in the database is the one you pick at first launch (PLN is a common choice: `1 234,56 zł`). You can **display** another currency at the ECB rate — stock amounts do not change.
+The amounts in the file are in the currency you choose at the start (PLN is the usual one). You can **look** at another currency. The stored amounts do not change.
 
 ---
 
-## Start in 3 steps
+## Start
 
-1. Download the AppImage from [GitHub Releases](https://github.com/bachutm/Lego-Warehouse/releases).
-2. In a terminal:
+1. Download the AppImage from [the latest release](https://github.com/bachutm/Lego-Warehouse/releases/latest).
+2. In a terminal, next to that file:
 
 ```bash
-chmod +x "LEGO Warehouse_0.1.0_amd64.AppImage"
-./"LEGO Warehouse_0.1.0_amd64.AppImage"
+chmod +x LEGO.Warehouse_*.AppImage
+./LEGO.Warehouse_*.AppImage
 ```
 
-3. First-run wizard: nick, seller details (for WZ), main warehouse (empty at start), optional promo warehouse, catalog image folder, look and feel, reset password (min. 8 characters).
+3. The first launch asks for a nick, seller details for the issue slip, a warehouse (it starts empty), an optional gift shelf, where catalog photos live, the look, and a reset password (at least 8 characters).
 
-No Windows or macOS build yet.
-
----
-
-## Updates
-
-An installed AppImage **checks** for a newer version on start. If there is one: download, install, restart.
-
-Round badge, bottom-right on the dashboard:
-
-- green check — you are current,
-- down arrow — update available / downloading,
-- triangle — GitHub check failed (offline or no release).
-
-Click opens the repository. In `tauri dev` the app **does not install** the update; it only shows status.
+Linux only for now. No Windows or macOS build.
 
 ---
 
-## Import from other tools
+## It keeps itself current
 
-**Settings** → pick the target warehouse → preview → confirm.
+On start, an installed app looks for a newer version. If there is one, it downloads, installs, and restarts. Your warehouse file is not replaced.
 
-| Source | File |
+The round mark at the bottom of the dashboard:
+
+- green check — this is the current release
+- arrow — a newer one is downloading
+- triangle — GitHub could not be checked
+
+---
+
+## Bring a list you already keep
+
+In Settings, pick the shelf, look at the preview, then confirm.
+
+| From | File |
 | --- | --- |
 | KlockoRadar | CSV |
 | BrickLink | XML |
 | Rebrickable | CSV |
 
-`owned` → stock. `wishlist` → wish list. Skipped rows show in the preview. After import you can fetch minifigs (BrickLink or BrickOwl must be connected).
+Owned rows become stock. Wishlist rows become the wish list. Rows that do not fit are shown before you confirm. You can pull minifigures for imported sets once BrickLink or BrickOwl is connected.
 
-Undo: **History → CSV imports → delete the whole import** (blocked if any copy is already sold).
-
----
-
-## Where your data lives
-
-Defaults on Linux:
-
-- database: `~/.local/share/pl.local.legowarehouse/warehouse.sqlite`
-- backups: `~/.local/share/pl.local.legowarehouse/backups/`
-- encryption key for accounts and customers: `~/.config/pl.local.legowarehouse/secrets/`
-
-Change paths at first launch or in Settings. In-app backup: **Settings → Backups**.
-
-Manual copy (app **closed**):
-
-```bash
-mkdir -p ~/lego-warehouse-backups
-cp ~/.local/share/pl.local.legowarehouse/warehouse.sqlite \
-  ~/lego-warehouse-backups/warehouse-$(date +%F).sqlite
-```
-
-**Reset app** in Settings wipes the warehouse (products, stock, receipts, sales, customers, seller profile). A password protects it. If you forget the password and the recovery code, an emergency phrase wipes data the same way as deleting the database file.
+A whole import can be undone from History, until one of its copies has been sold.
 
 ---
 
-## Marketplace accounts
+## The file is yours
 
-Optional. Credentials stay **on this computer**. There is no our-side server.
+On Linux the warehouse file starts at:
 
-- BrickLink, BrickOwl — prices, connection test, SKU photos
-- Rebrickable — catalog / import
-- KlockoRadar — profile (no API)
+`~/.local/share/pl.local.legowarehouse/warehouse.sqlite`
 
-Connecting does not sync the collection in the background. Import and valuation are a deliberate click (or an interval you set; stock **never** fetches prices by itself).
+Backups sit next to it. You can point the app at other folders on first launch or in Settings. Copy the file only while the app is closed.
+
+Resetting the app wipes the warehouse. It asks for the reset password. If that password and the recovery code are both gone, an emergency phrase wipes the data the same way as deleting the file.
 
 ---
 
-## Support
+## Shop accounts, if you want them
 
-If the app helps: [buymeacoffee.com/lego.warehouse](https://buymeacoffee.com/lego.warehouse)
+Optional. Keys stay on this computer. Nothing is sent to a server of ours.
 
-Code and issues: [github.com/bachutm/Lego-Warehouse](https://github.com/bachutm/Lego-Warehouse)
+BrickLink and BrickOwl can supply prices and photos. Rebrickable can feed the catalog. KlockoRadar is a profile link, without an API.
+
+Connecting an account does not sync the collection in the background. Prices are fetched when you ask, or on an interval you set. The stock list never goes and fetches prices by itself.
+
+---
+
+## If it helps
+
+[buymeacoffee.com/lego.warehouse](https://buymeacoffee.com/lego.warehouse)
+
+Bugs and the code: [github.com/bachutm/Lego-Warehouse](https://github.com/bachutm/Lego-Warehouse)
 
 ---
 
 ## Disclaimer
 
-LEGO® is a trademark of the LEGO Group, which does not sponsor, authorize, or endorse this project. BrickLink, Rebrickable, BrickOwl, and KlockoRadar are trademarks of their owners. The accounting module is a helper — you (or your accountant) still verify limits and tax.
+LEGO® is a trademark of the LEGO Group, which does not sponsor, authorize, or endorse this project. BrickLink, Rebrickable, BrickOwl, and KlockoRadar are trademarks of their owners. The books module is a helper. You, or your accountant, still check the limits and the tax.
+
+---
+
+## For developers
+
+The same pages, as their own file: **[README-DEV.md](README-DEV.md)**.
+
+<details>
+<summary>What it is built from</summary>
+
+A Tauri 2 window (WebKitGTK) loads a React 19 + TypeScript + Vite 6 + Tailwind 4 UI. The only database is SQLite on the machine (`rusqlite`, bundled). There is no backend process to deploy.
+
+Money and copy numbers live in the `lego-domain` crate, with no I/O, so the UI and the database cannot invent a second set of rules. The UI calls Tauri commands. Commands call services. Services talk to SQLite. Amounts on screen are formatted minor units. SQLite stores money as `INTEGER` only.
+
+```
+crates/domain/           minor units, SKU.NNN, the PL activity-limit math
+src/features/            screens
+src/lib/                 invoke wrappers, i18n, FX
+src-tauri/migrations/    one SQL file = one schema version (now 001–019)
+src-tauri/src/db/        SQLite
+src-tauri/src/services/  rules
+src-tauri/src/commands/  IPC
+```
+
+</details>
+
+<details>
+<summary>How a copy, a price and a document stay honest</summary>
+
+A **product** is a SKU (set, minifigure, part, or a type you add). An **inventory item** is one physical copy, numbered `SKU.001` … `SKU.999`, with status in stock, reserved, or sold. Stock is created by a receipt, not by typing a quantity into a cell.
+
+A missing market price is stored as “no price”. Zero is not used as a stand-in, so a blank quote cannot become a free item or a fake loss. When a price is fetched, the average and the cheapest offer are kept separately. An automatic fetch writes one price-correction document. Pressing the manual valuation buttons does not.
+
+A sale writes an issue slip and a realized result: price minus cost, commission, shipping, packaging and the rest. Undoing a sale leaves that slip in place and adds a return, so the history still shows what left the building. A gift from the promo shelf is allowed at zero and does not abort the save.
+
+Deleting a purchase from the finance list does **not** delete the copy from the warehouse. The finance row is a snapshot. A later backfill would otherwise insert it again, so the purchase id is tombstoned in `accounting_purchase_dismissed` and both the snapshot insert and the backfill skip it. “Delete all” follows the current date and search filter, not only the rows on screen. The app asks first.
+
+Customer records and shop credentials are AES-256-GCM. The key file is kept under the config directory, not beside `warehouse.sqlite`, so a copied database alone cannot decrypt them. The reset password is an Argon2 hash.
+
+</details>
+
+<details>
+<summary>Where the files are, and how updates are published</summary>
+
+| What | Default |
+| --- | --- |
+| Database | `~/.local/share/pl.local.legowarehouse/warehouse.sqlite` |
+| Backups | `…/backups/` (a copy also runs on startup, then old automatic copies are trimmed) |
+| Path layout | `~/.config/pl.local.legowarehouse/paths.json` |
+| AES key | `~/.config/pl.local.legowarehouse/secrets/account.key` |
+
+Display currency, when it is not the book currency, comes from Frankfurter. It never overwrites stored amounts. Shop calls are explicit commands with a throttle, not a background crawl of the stock list.
+
+The AppImage checks `https://github.com/bachutm/Lego-Warehouse/releases/latest/download/latest.json` (Tauri updater). GitHub turns a space in an asset name into a dot, so the URL in `latest.json` must use that dotted name or the download 404s and the badge shows a failed check. `./scripts/update.sh` is the only publish path: it builds the AppImage, writes `latest.json`, and opens a GitHub Release whose notes are `changelog.txt`, `changelog.en.txt` and `changelog.de.txt`, each collapsed. The in-app “what’s new” reads `public/app-changelog.{pl,en,de}.txt` for the language of the UI.
+
+While the UI is served from port `1420` (`tauri dev`), a found update is shown and not installed.
+
+</details>
+
+<details>
+<summary>Run it from source</summary>
+
+Node 20+, Rust stable, WebKitGTK 4.1.
+
+Fedora / Nobara:
+
+```bash
+sudo dnf install webkit2gtk4.1-devel gtk3-devel openssl-devel \
+  librsvg2-devel patchelf libayatana-appindicator-gtk3-devel dbus-devel
+npm install
+./scripts/dev.sh
+```
+
+Debian / Ubuntu:
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev \
+  librsvg2-dev patchelf libayatana-appindicator3-dev libdbus-1-dev
+```
+
+```bash
+./scripts/test-all.sh          # Vitest, domain tests, app tests, tsc, cargo check
+./scripts/build-appimage.sh    # local AppImage, no upload
+./scripts/update.sh            # build + GitHub Release; needs ~/.tauri/lego-warehouse.key
+```
+
+Intentional limits: Linux AppImage only, no live sync of a BrickLink or BrickOwl store, the books module is the Polish unregistered-business helper, and one SKU stops at 999 copies.
+
+</details>

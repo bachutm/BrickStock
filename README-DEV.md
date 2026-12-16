@@ -1,141 +1,89 @@
-# LEGO Warehouse — technical docs
+# LEGO Warehouse — for developers
 
-User README: **[README.md](README.md)**.
+User-facing page: **[README.md](README.md)**.
 
-Local desktop app: inventory of LEGO instances (set / minifigure / part), receipts, sales, valuation, import. **No backend.** The only process is Tauri + SQLite on the user’s machine.
+The notes below are the same guide as the collapsed **For developers** block there, kept here so this link still opens the technical pages on their own.
 
-**v0.1.0** · Linux AppImage only · identifier `pl.local.legowarehouse`
+<details>
+<summary>What it is built from</summary>
 
----
+A Tauri 2 window (WebKitGTK) loads a React 19 + TypeScript + Vite 6 + Tailwind 4 UI. The only database is SQLite on the machine (`rusqlite`, bundled). There is no backend process to deploy.
 
-## Stack
-
-| Layer | Tech |
-| --- | --- |
-| UI | React 19, TypeScript, Vite 6, Tailwind 4 |
-| Desktop | Tauri 2 (WebKitGTK), `devUrl` `http://localhost:1420` |
-| Domain | crate `lego-domain` — money and numbering, no I/O |
-| Storage | SQLite (`rusqlite`, bundled), migrations `001`–`014` |
-| Crypto | AES-256-GCM (`lw1.` + nonce) on account and customer JSON; Argon2 for the reset password |
-| HTTP (optional) | BrickLink, BrickOwl, Rebrickable, Frankfurter (ECB), GitHub updater |
+Money and copy numbers live in the `lego-domain` crate, with no I/O, so the UI and the database cannot invent a second set of rules. The UI calls Tauri commands. Commands call services. Services talk to SQLite. Amounts on screen are formatted minor units. SQLite stores money as `INTEGER` only.
 
 ```
-crates/domain/           minor units (i64 grosze), SKU.NNN, PL unregistered-business limits
-src/features/            React screens
-src/lib/                 Tauri invoke, i18n, FX, DATA_CHANGED event
-src-tauri/migrations/    SQL, one version = one file
+crates/domain/           minor units, SKU.NNN, the PL activity-limit math
+src/features/            screens
+src/lib/                 invoke wrappers, i18n, FX
+src-tauri/migrations/    one SQL file = one schema version (now 001–019)
 src-tauri/src/db/        SQLite
-src-tauri/src/services/  business rules
+src-tauri/src/services/  rules
 src-tauri/src/commands/  IPC
-src-tauri/src/validation/
-scripts/                 dev.sh, build-appimage.sh, update.sh, test-all.sh
 ```
 
-Do not skip layers: UI → `commands` → `services` → `db`. UI amounts are formatted minor units; SQLite stores finance as `INTEGER` only — never `REAL`.
+Do not skip a layer. A new column is a new migration file, not an ALTER written into Rust. Do not commit a live `warehouse.sqlite`.
 
----
+</details>
 
-## Data model (short)
+<details>
+<summary>How a copy, a price and a document stay honest</summary>
 
-- **Product** — unique `sku`, type `SET | FIGURE | PART`.
-- **Inventory item** — instance, number `SKU.001`…`SKU.999` (`lego-domain::next_instance_number`), status `IN_STOCK | RESERVED | SOLD`.
-- **Location** — warehouse; `kind` `STOCK | PROMO` (migration 012). Promo = gifts / non-LEGO, 0 on the issue slip (WZ).
-- **Purchase / receipt** — document `PRZ-{date}-n`; lines bind product ↔ instance.
-- **Sale** — WZ (`issue_counters` per year), lines with `realized_result` (price − cost − commission − shipping − packaging − other). Correction / reverse via `reverse_counters`.
-- **Customer** — encrypted payload (key separate from the `.sqlite` file).
-- **Wanted** — wish list on the product (`wanted_qty`, price alert).
-- **Photos** — blob / path on the instance; SKU art folder is chosen at first run.
-- **Accounting** — opt-in (PL origin in the wizard); unregistered-business quarterly limit from min. wage × multiplier, due revenue, income. Helper report only.
+A **product** is a SKU (set, minifigure, part, or a type you add). An **inventory item** is one physical copy, numbered `SKU.001` … `SKU.999` by `lego-domain::next_instance_number`, with status `IN_STOCK | RESERVED | SOLD`. Stock is created by a receipt, not by typing a quantity into a cell.
 
-Schema version: `015_dn_limit_seed.sql`. New field = **new migration**, not a hand-written ALTER in code. Do not commit the user’s `warehouse.sqlite`.
+A missing market price is stored as “no price”. Zero is not used as a stand-in. When a price is fetched, the average and the cheapest offer are kept separately (`bl_min_price_grosze`, `bo_min_price_grosze`). BrickOwl’s cheapest offer is written only when the JSON actually has a min or lowest field. An automatic fetch writes one price-correction document. The manual valuation and wish-list buttons do not.
 
-Default paths (Tauri `app_data_dir` / `app_config_dir`):
+A sale writes an issue slip (`issue_counters`, per year) and `realized_result`: price minus cost, commission, shipping, packaging and the rest. Undoing a sale leaves that slip and adds a return (`reverse_counters`). A gift from a `PROMO` location is allowed at zero and does not abort the save.
 
-| What | Where |
+The finance list is a snapshot (`accounting_purchases`). `backfill()` would reinsert any warehouse purchase missing from that snapshot, so a deleted finance row is tombstoned in `accounting_purchase_dismissed` (migration 019). The snapshot insert and the backfill both skip those ids. Stock is not deleted. “Delete all” uses the same date and search filter as the list, with no row limit. The UI asks first.
+
+Customers and shop credentials are AES-256-GCM (`lw1.` + nonce). The key is `account.key` under the config directory, not beside the database. The reset password is an Argon2 hash, with a one-shot recovery code. The emergency phrase wipes the warehouse the same way as deleting the file.
+
+Unrealized profit is market minus purchase for copies still `IN_STOCK` or `RESERVED`. Realized profit is the sum of `result_grosze` on sales that were not reversed.
+
+</details>
+
+<details>
+<summary>Where the files are, and how updates are published</summary>
+
+| What | Default |
 | --- | --- |
-| DB | `~/.local/share/pl.local.legowarehouse/warehouse.sqlite` |
-| backups | `…/backups/` (also a copy on startup) |
-| `paths.json` | `~/.config/pl.local.legowarehouse/paths.json` |
+| Database | `~/.local/share/pl.local.legowarehouse/warehouse.sqlite` |
+| Backups | `…/backups/` (a copy also runs on startup, then old automatic copies are trimmed to the limit; manual backups stay) |
+| Path layout | `~/.config/pl.local.legowarehouse/paths.json` |
 | AES key | `~/.config/pl.local.legowarehouse/secrets/account.key` |
 
-Layout is relocatable (Settings / first-run). The key is **not** next to SQLite on purpose: a DB copy without `account.key` cannot decrypt customers or credentials.
+Layout can be moved at first launch or in Settings. Identifier: `pl.local.legowarehouse`.
 
----
+Display currency, when it differs from the book currency, comes from Frankfurter (`api.frankfurter.app`) every 15, 60, 360 or 1440 minutes. It never overwrites stored amounts.
 
-## Money and FX
+Shop calls go through `services/external_api.rs` so a burst cannot get the IP blocked. Price auto-fetch and the account probe are separate intervals. The stock list never fetches prices by itself. CSP in `tauri.conf.json` allows ipc plus Frankfurter, BrickLink, Rebrickable, BrickOwl and `api.github.com`. `open_external_url` is `http(s)` only.
 
-- Book currency = what is in the database (minor units).
-- Display currency ≠ book currency → Frankfurter `api.frankfurter.app`, interval 15 / 60 / 360 / 1440 min or off.
-- FX **does not overwrite** amounts.
-- Auto-fetch BL/BO: off by default; never automatically from the stock list — Valuation / wish list / interval only.
+After a mutation the UI calls `notifyDataChanged()` (`src/lib/dataEvents.ts`). Screens other than Settings listen and reload.
 
-Unrealized profit: market − purchase (`IN_STOCK` + `RESERVED`). Realized: sum of `result_grosze` on non-reversed sales.
+Import (Settings → warehouse → preview → confirm): KlockoRadar CSV, BrickLink XML, Rebrickable CSV. `owned` becomes stock, `wishlist` becomes the wish list. Undo is the whole import from History, refused when any of its copies is `SOLD`. Sample: `src-tauri/fixtures/klockoradar-sample.csv`.
 
----
-
-## IPC and events
-
-Handler: `src-tauri/src/lib.rs` (`generate_handler!`). Frontend: `src/lib/*Api.ts`.
-
-After a mutation the UI calls `notifyDataChanged()` (`src/lib/dataEvents.ts`). Screens (except Settings) listen and reload. The header has a manual refresh.
-
-CSP (`tauri.conf.json`): `connect-src` is ipc plus Frankfurter, BrickLink, Rebrickable, BrickOwl, `api.github.com`. `open_external_url` — `http(s)` only.
-
-External API throttle lives in `services/external_api.rs` (avoid IP blocks). Connection tests and price fetches are explicit commands, not background scraping.
-
----
-
-## First-run and reset
-
-`FirstWarehouseGate`: nick (localStorage `lego-warehouse-display-name`) → seller (WZ) → paths → empty main warehouse → promo yes/no → theme / SKU link / reset password (min. 8, hashed) → PL origin → accounting → optional accounts.
-
-`wipe_business_data`: sales, products, locations, customers, purchases, document counters, `sqlite_sequence`, `seller_profile`. Nick is cleared too (localStorage). Reset password: hash; one-shot recovery code; emergency phrase wipes the warehouse like deleting the file.
-
----
-
-## Import / export
-
-Settings → target warehouse → preview (skipped rows) → confirm.
-
-| Source | Format | Notes |
-| --- | --- | --- |
-| KlockoRadar | CSV | columns include `set_number,name,theme,type,purchase_price,…`; `owned`/`wishlist` |
-| BrickLink | XML | |
-| Rebrickable | CSV | |
-
-Sample: `src-tauri/fixtures/klockoradar-sample.csv`. Undo: History, whole import, blocked if any instance is `SOLD`.
-
-KR export: active instances (`IN_STOCK` / `RESERVED`) as owned.
-
----
-
-## Updater (AppImage)
-
-`createUpdaterArtifacts: true` → `.AppImage` + `.AppImage.sig`. The CLI **does not** write `latest.json`.
-
-Only publish path: `./scripts/update.sh`
-
-1. Same version in `package.json`, `src-tauri/tauri.conf.json`, `src/lib/appMeta.ts`.
-2. GitHub Release body = `changelog.txt` (PL, this version only). Also `changelog.en.txt` / `changelog.de.txt`. In-app full history is `public/app-changelog.{pl,en,de}.txt` by UI language.
-3. Calls `./scripts/build-appimage.sh` (`tauri build --bundles appimage`, key `~/.tauri/lego-warehouse.key` or `TAURI_SIGNING_PRIVATE_KEY`).
-4. Writes `latest.json` (`linux-x86_64` + `linux-x86_64-appimage`, URL with `%20`).
-5. `gh release create v{version}` on `bachutm/Lego-Warehouse`.
-
-Endpoint baked into the binary:
+The AppImage checks:
 
 `https://github.com/bachutm/Lego-Warehouse/releases/latest/download/latest.json`
 
-`GithubUpdateDock` on the dashboard: `check()` from `@tauri-apps/plugin-updater`. Port `1420` = badge, no `downloadAndInstall`. Otherwise: download + `relaunch`.
+GitHub turns a space in an asset name into a dot. `scripts/update.sh` writes the dotted name into `latest.json`. A space there 404s, and the dock reports that GitHub could not be checked, because download failure uses the same catch as a failed check.
 
-`SKIP_BUILD=1` skips compile and uses the existing bundle. No local HEAD → `--target main`.
+`./scripts/update.sh` is the only publish path.
 
-No CI workflow on tags (it would overwrite the changelog).
+1. The version matches in `package.json`, `src-tauri/tauri.conf.json` and `src/lib/appMeta.ts`.
+2. Release notes are `changelog.txt`, `changelog.en.txt` and `changelog.de.txt`, each in a collapsed `<details>` block. In-app history is `public/app-changelog.{pl,en,de}.txt`.
+3. `./scripts/build-appimage.sh` (`tauri build --bundles appimage`). Signing key: `~/.tauri/lego-warehouse.key` or `TAURI_SIGNING_PRIVATE_KEY`.
+4. `latest.json` lists `linux-x86_64` and `linux-x86_64-appimage`.
+5. `gh release create` on `bachutm/Lego-Warehouse`. It stops if that tag already exists.
 
----
+`GithubUpdateDock` calls `check()` from `@tauri-apps/plugin-updater`. On port `1420` it shows the badge and does not download. Otherwise it downloads and relaunches. `SKIP_BUILD=1` reuses the existing bundle. There is no tag workflow in CI, because it would overwrite the changelog.
 
-## Dev
+</details>
 
-Needs: Node 20+, Rust stable, WebKitGTK 4.1.
+<details>
+<summary>Run it from source</summary>
+
+Node 20+, Rust stable, WebKitGTK 4.1.
 
 Fedora / Nobara:
 
@@ -153,46 +101,23 @@ sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev \
   librsvg2-dev patchelf libayatana-appindicator3-dev libdbus-1-dev
 ```
 
-Tests:
-
 ```bash
-./scripts/test-all.sh
+./scripts/test-all.sh          # Vitest, domain tests, app tests, tsc, cargo check
+./scripts/build-appimage.sh    # local AppImage, no upload
+./scripts/update.sh            # build + GitHub Release
 ```
 
-Vitest + `cargo test -p lego-domain` + `cargo test -p lego-warehouse --lib` + `tsc` + `cargo check`.
+`dev.sh` drops a broken incremental artifact when `rustc` hits an ICE.
 
-Build AppImage (local, no upload):
+i18n strings are `src/i18n/messages/{pl,en,de}.ts`. A new key has to exist in all three. Instance QR payload is `LW:{number}:{SKU}`. Code 39 is printed from the instance number. `DONATE_URL` in `src/lib/appMeta.ts` is the Buy Me a Coffee link.
 
-```bash
-./scripts/build-appimage.sh
-# dist-app/LEGO Warehouse_0.1.0_amd64.AppImage
-```
+Intentional limits: Linux AppImage only, no live sync of a BrickLink or BrickOwl store, the books module is the Polish unregistered-business helper, and one SKU stops at 999 copies.
 
-`dev.sh` wipes broken incremental artifacts (`rustc` ICE in the sandbox).
+</details>
 
----
+<details>
+<summary>Disclaimer</summary>
 
-## UI notes that live in code, not marketing
+LEGO® is a trademark of the LEGO Group. This project is not sponsored or endorsed. Marketplace names belong to their owners. Shop credentials stay on the machine that stored them.
 
-- Browser-style tabs; `×` on Dashboard closes every tab except the dashboard.
-- Warehouse dialog: portal to `document.body` (not clipped by the sidebar).
-- Stock thumb → lightbox.
-- i18n: `src/i18n/messages/{pl,en,de}.ts`.
-- Instance QR: `LW:{number}:{SKU}`; Code 39 from the instance number.
-- Donate: `DONATE_URL` in `appMeta.ts` → Buy Me a Coffee.
-
----
-
-## Intentional v0.1.0 limits
-
-- Linux AppImage only.
-- No collection sync with BL/RB/BO — credentials + prices + file import.
-- Accounting = PL unregistered business, not a full tax ledger.
-- 999 instances per SKU (hard numbering cap).
-- No Windows / macOS bundle.
-
----
-
-## Disclaimer
-
-LEGO® — LEGO Group, no sponsorship. Marketplaces — their owners’ marks. User credentials stay local.
+</details>

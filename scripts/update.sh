@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Jedyna ścieżka wydania: build AppImage + GitHub Release + latest.json (auto-update).
-# Treść release (user-facing) = changelog.txt, 1:1, bez dopisków.
+# Treść release = changelog.txt + changelog.en.txt + changelog.de.txt, każdy w <details>.
 # Odpalaj: ./scripts/update.sh  (nie: sh update.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "== LEGO Warehouse update.sh =="
 
-CHANGELOG="${CHANGELOG:-changelog.txt}"
 REPO="${GITHUB_REPO:-bachutm/Lego-Warehouse}"
 
 if ! command -v gh >/dev/null; then
@@ -16,14 +15,12 @@ if ! command -v gh >/dev/null; then
   echo "Potem:       gh auth login"
   exit 1
 fi
-if [[ ! -f "$CHANGELOG" ]]; then
-  echo "STOP: brak $CHANGELOG — wpisz opis zmian tej wersji."
-  exit 1
-fi
-if [[ ! -s "$CHANGELOG" ]]; then
-  echo "STOP: $CHANGELOG jest pusty."
-  exit 1
-fi
+for f in changelog.txt changelog.en.txt changelog.de.txt; do
+  if [[ ! -s "$f" ]]; then
+    echo "STOP: brak albo pusty $f — wpisz opis zmian tej wersji."
+    exit 1
+  fi
+done
 
 VERSION="$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')).version")"
 PKG="$(node -p "require('./package.json').version")"
@@ -62,12 +59,27 @@ if [[ ! -f "$SIG" ]]; then
 fi
 
 LATEST="$BUNDLE/latest.json"
-VERSION="$VERSION" TAG="$TAG" REPO="$REPO" CHANGELOG="$CHANGELOG" \
+NOTES="$(mktemp)"
+trap 'rm -f "$NOTES"' EXIT
+VERSION="$VERSION" TAG="$TAG" REPO="$REPO" NOTES="$NOTES" \
   APPIMAGE_NAME="$(basename "$APPIMAGE")" SIG_PATH="$SIG" OUT="$LATEST" \
   node <<'NODE'
 const fs = require("fs");
-const name = process.env.APPIMAGE_NAME;
-const notes = fs.readFileSync(process.env.CHANGELOG, "utf8").trim();
+// GitHub w nazwie assetu zamienia spację na kropkę.
+const name = process.env.APPIMAGE_NAME.replace(/ /g, ".");
+const pl = fs.readFileSync("changelog.txt", "utf8").trim();
+const sections = [
+  ["Polski", pl],
+  ["English", fs.readFileSync("changelog.en.txt", "utf8").trim()],
+  ["Deutsch", fs.readFileSync("changelog.de.txt", "utf8").trim()],
+];
+fs.writeFileSync(
+  process.env.NOTES,
+  sections
+    .map(([title, body]) => `<details>\n<summary>${title}</summary>\n\n${body}\n\n</details>`)
+    .join("\n\n") + "\n",
+);
+const notes = pl;
 const signature = fs.readFileSync(process.env.SIG_PATH, "utf8").trim();
 const url = `https://github.com/${process.env.REPO}/releases/download/${process.env.TAG}/${encodeURIComponent(name)}`;
 const platform = { url, signature };
@@ -102,8 +114,8 @@ do
 done
 
 echo "Wersja $TAG"
-echo "Changelog (GitHub Release, 1:1):"
-cat "$CHANGELOG"
+echo "Changelog (GitHub Release):"
+cat "$NOTES"
 echo
 echo "Pliki:"
 printf '  %s\n' "${ASSETS[@]}"
@@ -113,7 +125,7 @@ if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   exit 1
 fi
 
-GH_CREATE=(release create "$TAG" --repo "$REPO" --title "LEGO Warehouse $TAG" --notes-file "$CHANGELOG")
+GH_CREATE=(release create "$TAG" --repo "$REPO" --title "LEGO Warehouse $TAG" --notes-file "$NOTES")
 if git rev-parse --verify HEAD >/dev/null 2>&1; then
   :
 else
