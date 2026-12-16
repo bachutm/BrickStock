@@ -1,0 +1,35 @@
+v0.1.1 — 2026-12-16
+
+New since 0.1.0:
+
+Documents
+- Yearly numbering, separate code printing, a free gift at zero
+- Editing a receipt in one window
+- Undoing a sale keeps the issue slip and adds a return
+- Corrections in history, including an automatic price correction
+
+Prices and accounts
+- Average and cheapest offer, including the wishlist
+- A missing price is “no info”, not zero
+- Automatic price fetch and account checks are set separately
+- One status for the update and the accounts
+
+Stock
+- Catalog import, more product types, custom names in the promo warehouse
+- An unused type deletes at once; a used one is blocked
+- Lists fit the window, photos, column sorting
+- The add form collapses when you leave the tab. What you typed stays
+
+Finance
+- Profitability with search and the wishlist
+- Delete purchases: one, a selection, or everything in the filter. The app asks. Warehouse stock stays
+
+Customers and backups
+- A simpler customer form
+- Manual backups stay; automatic ones trim to the limit
+- Quit with a choice: with a backup or without
+
+Dashboard
+- Themes by time of day, holidays, and a hidden Star Wars theme
+- Shortcuts to hide the dashboard cards and to close tabs
+- Activity-limit ledger. A sale with a free gift no longer stops the save

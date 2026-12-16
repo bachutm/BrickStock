@@ -1,0 +1,1934 @@
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { AddressFields } from "../../components/AddressFields";
+import { BusyOverlay } from "../../components/BusyOverlay";
+import { StatusOk } from "../../components/StatusOk";
+import { useConfirm } from "../../components/ConfirmDialog";
+import { LOCALES, localeLabel, useI18n } from "../../i18n";
+import { errorMessage } from "../../lib/api";
+import {
+  getAccountingConfig,
+  setAccountingConfig,
+  type AccountingConfig,
+} from "../../lib/accountingApi";
+import { loadNavAutoClose, saveNavAutoClose } from "../../lib/navPrefs";
+import {
+  loadSkuLinkTarget,
+  saveSkuLinkTarget,
+  type SkuLinkTarget,
+} from "../../lib/skuLinks";
+import { listModeKey, needsWarehouse, type ListMode } from "../../lib/listMode";
+import { clearApiCancel, requestApiCancel } from "../../lib/fetchQueue";
+import { relaunch } from "@tauri-apps/plugin-process";
+import {
+  applyDataPaths,
+  BACKUP_KEEP_OPTIONS,
+  createLocalBackup,
+  deleteLocalBackup,
+  exportDatabase,
+  fetchDataPaths,
+  getBackupKeep,
+  listLocalBackups,
+  restoreDatabase,
+  setBackupKeep,
+  setCatalogImagesDir,
+  type BackupKeep,
+} from "../../lib/backupApi";
+import { formatDate } from "../../lib/date";
+import {
+  exportBricklinkXml,
+  exportKlockoradarCsv,
+  exportRebrickableCsv,
+  importBricklinkXml,
+  importKlockoradarCsv,
+  importRebrickableCsv,
+  previewBricklinkXml,
+  previewKlockoradarCsv,
+  previewRebrickableCsv,
+  undoCsvImport,
+} from "../../lib/importApi";
+import { listLocations } from "../../lib/locationsApi";
+import { useMoney } from "../../lib/CurrencyProvider";
+import { CURRENCIES, currencySuffix, type Currency } from "../../lib/money";
+import { notifyDataChanged } from "../../lib/dataEvents";
+import {
+  addMinifigsFromSets,
+  fetchCatalogPhotosForSkus,
+  fetchImportMinifigSkus,
+  FX_INTERVALS,
+  EMPTY_SELLER,
+  getSellerProfile,
+  setSellerProfile,
+  type SellerProfile,
+} from "../../lib/settingsApi";
+import {
+  applyUiScale,
+  loadUiScale,
+  resetUiScale,
+  saveUiScale,
+  subscribeUiScale,
+  UI_SCALES,
+  type UiScale,
+} from "../../lib/uiScale";
+import { loadDisplayName, saveDisplayName } from "../../lib/displayName";
+import {
+  isPriceRefreshInterval,
+  loadPriceRefreshInterval,
+  PRICE_REFRESH_INTERVALS,
+  savePriceRefreshInterval,
+  type PriceRefreshInterval,
+} from "../../lib/priceRefreshPrefs";
+import {
+  ACCOUNT_PROBE_INTERVALS,
+  isAccountProbeInterval,
+  loadAccountProbeInterval,
+  saveAccountProbeInterval,
+  type AccountProbeInterval,
+} from "../../lib/accountProbePrefs";
+import { loadLaunchFetch, saveLaunchFetch } from "../../lib/launchFetchPrefs";
+import {
+  connectedAccountsStatus,
+  hasResetPassword,
+  resetApplication,
+  resetApplicationForgot,
+  setResetPassword,
+  WIPE_CONFIRM_PHRASE,
+  type ConnectedAccountsStatus,
+} from "../../lib/settingsApi";
+import { AccountsConnectSection } from "./AccountsConnectSection";
+import {
+  formatBackupSize,
+  formatBackupTime,
+  type BackupInfo,
+  type DataPaths,
+} from "../../types/backup";
+import {
+  actionLabelKey,
+  formatImportResult,
+  type ImportPreview,
+  type ImportResult,
+} from "../../types/import";
+import type { Location } from "../../types/location";
+
+export function SettingsPage() {
+  const { t, locale, setLocale } = useI18n();
+  const {
+    bookCurrency,
+    displayCurrency,
+    setBookCurrency,
+    setDisplayCurrency,
+    setFxEnabled,
+    fxEnabled,
+    fxIntervalMin,
+    setFxIntervalMin,
+    fxRate,
+    fxDate,
+    fxError,
+    format,
+  } = useMoney();
+  const { confirm, dialog } = useConfirm();
+  const [paths, setPaths] = useState<DataPaths | null>(null);
+  const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [selectedBackups, setSelectedBackups] = useState<string[]>([]);
+  const [locations, setLocations] = useState<Location[]>([]);
+  const [importWarehouse, setImportWarehouse] = useState<{ id: number; name: string } | null>(
+    null,
+  );
+  const [warehouseAskOpen, setWarehouseAskOpen] = useState(false);
+  const [warehouseAskChoice, setWarehouseAskChoice] = useState("");
+  const warehouseAsk = useRef<((id: number | null) => void) | null>(null);
+  const previewSectionRef = useRef<HTMLElement>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [previewSource, setPreviewSource] = useState<"kr" | "bl" | "rb">("kr");
+  const [lastImport, setLastImport] = useState<ImportResult | null>(null);
+  const [passwordConfigured, setPasswordConfigured] = useState(false);
+  const [backupKeep, setBackupKeepState] = useState<BackupKeep>(14);
+  const [newPassword, setNewPassword] = useState("");
+  const [oldPassword, setOldPassword] = useState("");
+  const [resetPassword, setResetPasswordInput] = useState("");
+  const [wipePhrase, setWipePhrase] = useState("");
+  const [krMode, setKrMode] = useState<ListMode>("stock");
+  const [krAddMinifigs, setKrAddMinifigs] = useState(false);
+  const [blAddMinifigs, setBlAddMinifigs] = useState(false);
+  const [rbAddMinifigs, setRbAddMinifigs] = useState(false);
+  const [blMode, setBlMode] = useState<ListMode>("stock");
+  const [rbMode, setRbMode] = useState<ListMode>("stock");
+  const [skuLink, setSkuLink] = useState<SkuLinkTarget>(() => loadSkuLinkTarget());
+  const [navAutoClose, setNavAutoClose] = useState(() => loadNavAutoClose());
+  const [priceRefresh, setPriceRefresh] = useState<PriceRefreshInterval>(
+    () => loadPriceRefreshInterval(),
+  );
+  const [accountProbe, setAccountProbe] = useState<AccountProbeInterval>(
+    () => loadAccountProbeInterval(),
+  );
+  const [launchFetch, setLaunchFetch] = useState(() => loadLaunchFetch());
+  const [accCfg, setAccCfg] = useState<AccountingConfig | null>(null);
+  const [accounts, setAccounts] = useState<ConnectedAccountsStatus | null>(null);
+  const [backupPage, setBackupPage] = useState(0);
+  const [backupPageSize, setBackupPageSize] = useState(() => {
+    const raw = Number(localStorage.getItem("lego-warehouse-backups-page-size"));
+    return raw === 5 || raw === 10 || raw === 25 || raw === 50 ? raw : 10;
+  });
+  const [uiScale, setUiScale] = useState<UiScale>(() => loadUiScale());
+  const [displayName, setDisplayName] = useState(() => loadDisplayName());
+  const [seller, setSeller] = useState<SellerProfile>(EMPTY_SELLER);
+  const stopMinifigs = useRef(false);
+  const [minifigsJob, setMinifigsJob] = useState<{
+    current: number;
+    total: number;
+    sku: string;
+  } | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [dataPaths, localBackups, locationRows, hasPassword, accountStatus, accounting, sellerRow, keep] =
+        await Promise.all([
+          fetchDataPaths(),
+          listLocalBackups(),
+          listLocations(),
+          hasResetPassword(),
+          connectedAccountsStatus(),
+          getAccountingConfig(),
+          getSellerProfile(),
+          getBackupKeep(),
+        ]);
+      setPaths(dataPaths);
+      setBackups(localBackups);
+      setSelectedBackups((current) =>
+        current.filter((path) => localBackups.some((backup) => backup.path === path)),
+      );
+      setLocations(locationRows);
+      setPasswordConfigured(hasPassword);
+      setAccounts(accountStatus);
+      setAccCfg(accounting);
+      setSeller({ ...EMPTY_SELLER, ...sellerRow });
+      setBackupKeepState(keep);
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!preview) return;
+    previewSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [preview]);
+
+  useEffect(() => {
+    const pages = Math.max(1, Math.ceil(backups.length / backupPageSize));
+    setBackupPage((current) => Math.min(current, pages - 1));
+  }, [backups.length, backupPageSize]);
+
+  useEffect(() => subscribeUiScale(setUiScale), []);
+
+  const refreshAccounts = useCallback(() => {
+    void connectedAccountsStatus()
+      .then(setAccounts)
+      .catch(() => undefined);
+  }, []);
+
+  async function onPickCatalogImagesDir() {
+    const dir = await open({ directory: true, multiple: false });
+    if (!dir || Array.isArray(dir)) return;
+    setBusy(true);
+    try {
+      await setCatalogImagesDir(dir);
+      setMessage(t("settings.pathsSaved"));
+      setError(null);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onPickDataPath(which: "db" | "secrets" | "backups") {
+    if (!paths) return;
+    const dir = await open({ directory: true, multiple: false });
+    if (!dir || Array.isArray(dir)) return;
+    const sep = dir.includes("\\") && !dir.includes("/") ? "\\" : "/";
+    const joined = `${dir.replace(/[\\/]$/, "")}${sep}warehouse.sqlite`;
+    setBusy(true);
+    try {
+      const result = await applyDataPaths({
+        dbPath: which === "db" ? joined : paths.dbPath,
+        secretsDir: which === "secrets" ? dir : paths.secretsDir,
+        backupsDir: which === "backups" ? dir : paths.backupsDir,
+      });
+      setMessage(t("settings.pathsSaved"));
+      setError(null);
+      await load();
+      if (result.needsRelaunch) await relaunch();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onLocalBackup() {
+    setBusy(true);
+    try {
+      const info = await createLocalBackup();
+      setMessage(t("msg.backupCreated", { name: info.fileName }));
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onExport() {
+    setBusy(true);
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const path = await save({
+        title: t("dialog.exportDb"),
+        defaultPath: `warehouse-${today}.sqlite`,
+        filters: [{ name: "SQLite", extensions: ["sqlite", "db"] }],
+      });
+      if (!path) {
+        setBusy(false);
+        return;
+      }
+      const info = await exportDatabase(path);
+      setMessage(t("msg.backupExported", { path: info.path }));
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRestoreFromFile() {
+    const path = await open({
+      title: t("settings.restoreTitle"),
+      multiple: false,
+      filters: [{ name: "SQLite", extensions: ["sqlite", "db"] }],
+    });
+    if (!path || Array.isArray(path)) return;
+    await restoreFromPath(path);
+  }
+
+  async function restoreFromPath(path: string) {
+    const ok = await confirm({
+      title: t("settings.restore"),
+      message: t("confirm.restoreDbMsg", { path }),
+      confirmLabel: t("settings.restore"),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await restoreDatabase(path);
+      setMessage(t("msg.backupRestored", { path }));
+      setError(null);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDeleteBackup(path: string, fileName: string) {
+    const ok = await confirm({
+      title: t("settings.deleteBackup"),
+      message: t("confirm.deleteBackupMsg", { name: fileName }),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await deleteLocalBackup(path);
+      setMessage(t("msg.backupDeleted", { name: fileName }));
+      setError(null);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleBackup(path: string) {
+    setSelectedBackups((current) =>
+      current.includes(path) ? current.filter((item) => item !== path) : [...current, path],
+    );
+  }
+
+  const backupPageCount = Math.max(1, Math.ceil(backups.length / backupPageSize));
+  const backupPageSafe = Math.min(backupPage, backupPageCount - 1);
+  const pagedBackups = backups.slice(
+    backupPageSafe * backupPageSize,
+    backupPageSafe * backupPageSize + backupPageSize,
+  );
+  const pagedSelected = pagedBackups.filter((backup) => selectedBackups.includes(backup.path));
+
+  function toggleAllBackups() {
+    const pagePaths = pagedBackups.map((backup) => backup.path);
+    const allOnPage = pagePaths.length > 0 && pagePaths.every((path) => selectedBackups.includes(path));
+    if (allOnPage) {
+      setSelectedBackups((current) => current.filter((path) => !pagePaths.includes(path)));
+    } else {
+      setSelectedBackups((current) => [...new Set([...current, ...pagePaths])]);
+    }
+  }
+
+  async function onDeleteSelectedBackups() {
+    if (selectedBackups.length === 0) return;
+    const ok = await confirm({
+      title: t("settings.deleteSelected"),
+      message: t("confirm.deleteBackupsMsg", { count: selectedBackups.length }),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const count = selectedBackups.length;
+      for (const path of selectedBackups) {
+        await deleteLocalBackup(path);
+      }
+      setSelectedBackups([]);
+      setMessage(t("msg.backupsDeleted", { count }));
+      setError(null);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function askWarehouse(): Promise<{ id: number; name: string } | null> {
+    setWarehouseAskChoice("");
+    setWarehouseAskOpen(true);
+    return new Promise((resolve) => {
+      warehouseAsk.current = (id) => {
+        warehouseAsk.current = null;
+        setWarehouseAskOpen(false);
+        if (id == null) {
+          resolve(null);
+          return;
+        }
+        const name = locations.find((location) => location.id === id)?.name ?? "";
+        resolve({ id, name });
+      };
+    });
+  }
+
+  function modeSuffix(mode: ListMode): string {
+    if (mode === "wanted") return "wanted";
+    if (mode === "both") return "both";
+    return "stock";
+  }
+
+  async function onPickCsvPreview() {
+    if (needsWarehouse(krMode)) {
+      const picked = await askWarehouse();
+      if (!picked) return;
+      setImportWarehouse(picked);
+    }
+    const path = await open({
+      title: t("settings.previewTitle", {
+        source: "KlockoRadar",
+        mode: t(listModeKey(krMode)),
+      }),
+      multiple: false,
+      filters: [{ name: "CSV", extensions: ["csv"] }],
+    });
+    if (!path || Array.isArray(path)) return;
+    setBusy(true);
+    try {
+      const next = await previewKlockoradarCsv(path, krMode);
+      setPreviewSource("kr");
+      setPreview(next);
+      setMessage(
+        t("settings.previewSummary", {
+          mode: t(listModeKey(krMode)),
+          owned: next.ownedRows,
+          items: next.itemsToCreate,
+          wanted: next.wishlistRows,
+          skipped: next.skippedRows,
+        }),
+      );
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+      setPreview(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onCancelPreview() {
+    setPreview(null);
+    setMessage(t("msg.previewCancelled"));
+  }
+
+  async function afterMinifigs(
+    enabled: boolean,
+    jobs: { sku: string; quantity: number; wanted: boolean }[],
+    locationId: number | null,
+    purchaseId: number | null,
+  ): Promise<{ extra: string; error: string | null; stopped: boolean }> {
+    if (!enabled || jobs.length === 0) return { extra: "", error: null, stopped: false };
+    if (
+      accounts &&
+      !accounts.bricklink.connected &&
+      !accounts.brickowl.connected &&
+      !accounts.rebrickable.connected
+    ) {
+      return { extra: "", error: t("settings.krMinifigsNeedRb"), stopped: false };
+    }
+    try {
+      let setsOk = 0;
+      let setsFailed = 0;
+      let minifigsAdded = 0;
+      let itemsCreated = 0;
+      let wishlistRows = 0;
+      const setJobs = jobs
+        .filter((job) => {
+          const sku = job.sku.trim().toLowerCase();
+          return Boolean(sku) && !sku.startsWith("fig-") && !sku.startsWith("part-");
+        })
+        .map((job) => ({
+          sku: job.sku.trim(),
+          quantity: Math.min(999, Math.max(1, Math.floor(Number(job.quantity) || 1))),
+          wanted: Boolean(job.wanted),
+        }));
+      if (setJobs.length === 0) return { extra: "", error: null, stopped: false };
+      stopMinifigs.current = false;
+      await clearApiCancel();
+      let stopped = false;
+      for (let index = 0; index < setJobs.length; index += 1) {
+        if (stopMinifigs.current) {
+          stopped = true;
+          break;
+        }
+        const job = setJobs[index]!;
+        setMinifigsJob({
+          current: index + 1,
+          total: setJobs.length,
+          sku: job.sku,
+        });
+        const figs = await addMinifigsFromSets([job], locationId, purchaseId);
+        setsOk += figs.setsOk;
+        setsFailed += figs.setsFailed;
+        minifigsAdded += figs.minifigsAdded;
+        itemsCreated += figs.itemsCreated;
+        wishlistRows += figs.wishlistRows;
+      }
+      return {
+        extra: ` ${t("settings.krMinifigsResult", {
+          ok: setsOk,
+          sets: setJobs.length,
+          figs: minifigsAdded,
+          items: itemsCreated,
+          wanted: wishlistRows,
+          failed: setsFailed,
+        })}`,
+        error: null,
+        stopped,
+      };
+    } catch (err) {
+      return { extra: "", error: errorMessage(err), stopped: stopMinifigs.current };
+    } finally {
+      setMinifigsJob(null);
+    }
+  }
+
+  function previewMode(): ListMode {
+    if (previewSource === "bl") return blMode;
+    if (previewSource === "rb") return rbMode;
+    return krMode;
+  }
+
+  function previewSourceLabel(): string {
+    if (previewSource === "bl") return "BrickLink";
+    if (previewSource === "rb") return "Rebrickable";
+    return "KlockoRadar";
+  }
+
+  async function onConfirmImport() {
+    if (!preview) return;
+    if (preview.alreadyImported) {
+      const again = await confirm({
+        title: t("settings.importAgainTitle"),
+        message: t("settings.importAgainMessage"),
+        confirmLabel: t("settings.importAgainYes"),
+      });
+      if (!again) return;
+    }
+    const mode = previewMode();
+    const source = previewSourceLabel();
+    let location = needsWarehouse(mode) ? importWarehouse : null;
+    if (needsWarehouse(mode) && !location) {
+      location = await askWarehouse();
+      if (!location) return;
+      setImportWarehouse(location);
+    }
+    setBusy(true);
+    try {
+      const photoSkus = [
+        ...new Set(
+          preview.rows
+            .filter((row) => row.rowType === "owned" || row.rowType === "wishlist")
+            .map((row) => row.sku)
+            .filter(Boolean),
+        ),
+      ];
+      const result =
+        previewSource === "bl"
+          ? await importBricklinkXml(preview.path, location?.id ?? null, mode)
+          : previewSource === "rb"
+            ? await importRebrickableCsv(preview.path, location?.id ?? null, mode)
+            : await importKlockoradarCsv(preview.path, location?.id ?? null, mode);
+      setLastImport(result);
+      setPreview(null);
+      const addMinifigs =
+        previewSource === "bl"
+          ? blAddMinifigs
+          : previewSource === "rb"
+            ? rbAddMinifigs
+            : krAddMinifigs;
+      const jobs =
+        result.importedSets && result.importedSets.length > 0
+          ? result.importedSets
+          : photoSkus.map((sku) => ({ sku, quantity: 1, wanted: mode === "wanted" }));
+      const { extra, error: minifigsError, stopped } = await afterMinifigs(
+        addMinifigs,
+        jobs,
+        location?.id ?? null,
+        result.purchaseId,
+      );
+      let skuExtra = "";
+      let skuError: string | null = null;
+      if (!stopped && result.purchaseId != null) {
+        try {
+          const n = await fetchImportMinifigSkus(result.purchaseId);
+          if (n > 0) skuExtra = ` ${t("stock.fetchMinifigSkuOk", { count: n })}`;
+        } catch (err) {
+          skuError = errorMessage(err);
+        }
+      }
+      setMessage(
+        t("settings.importOk", {
+          source,
+          mode: t(listModeKey(mode)),
+          location: location ? ` → ${location.name}` : "",
+          result: formatImportResult(result, t),
+        }) + extra + skuExtra,
+      );
+      setError([minifigsError, skuError].filter(Boolean).join(" ") || null);
+      if (photoSkus.length > 0) {
+        try {
+          await fetchCatalogPhotosForSkus(photoSkus);
+        } catch {
+          /* brak konta API / sieć — import i tak zostaje */
+        }
+      }
+      await load();
+      notifyDataChanged();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onExportCsv() {
+    const today = new Date().toISOString().slice(0, 10);
+    const path = await save({
+      title: t("settings.exportDialogTitle", {
+        source: "KlockoRadar",
+        mode: t(listModeKey(krMode)),
+      }),
+      defaultPath: `klockoradar-${modeSuffix(krMode)}-${today}.csv`,
+      filters: [{ name: "CSV", extensions: ["csv"] }],
+    });
+    if (!path) return;
+    setBusy(true);
+    try {
+      const result = await exportKlockoradarCsv(path, krMode);
+      setMessage(
+        t("settings.exportOk", {
+          source: "KlockoRadar",
+          mode: t(listModeKey(krMode)),
+          owned: result.ownedRows,
+          wanted: result.wishlistRows,
+          path: result.path,
+        }),
+      );
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onPreviewRebrickable() {
+    if (needsWarehouse(rbMode)) {
+      const picked = await askWarehouse();
+      if (!picked) return;
+      setImportWarehouse(picked);
+    }
+    const path = await open({
+      title: t("settings.previewTitle", {
+        source: "Rebrickable",
+        mode: t(listModeKey(rbMode)),
+      }),
+      multiple: false,
+      filters: [{ name: "CSV", extensions: ["csv"] }],
+    });
+    if (!path || Array.isArray(path)) return;
+    setBusy(true);
+    try {
+      const next = await previewRebrickableCsv(path, rbMode);
+      setPreviewSource("rb");
+      setPreview(next);
+      setMessage(
+        t("settings.previewSummary", {
+          mode: t(listModeKey(rbMode)),
+          owned: next.ownedRows,
+          items: next.itemsToCreate,
+          wanted: next.wishlistRows,
+          skipped: next.skippedRows,
+        }),
+      );
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+      setPreview(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onExportRebrickable() {
+    const today = new Date().toISOString().slice(0, 10);
+    const path = await save({
+      title: t("settings.exportDialogTitle", {
+        source: "Rebrickable",
+        mode: t(listModeKey(rbMode)),
+      }),
+      defaultPath: `rebrickable-${modeSuffix(rbMode)}-${today}.csv`,
+      filters: [{ name: "CSV", extensions: ["csv"] }],
+    });
+    if (!path) return;
+    setBusy(true);
+    try {
+      const result = await exportRebrickableCsv(path, rbMode);
+      setMessage(
+        t("settings.exportOk", {
+          source: "Rebrickable",
+          mode: t(listModeKey(rbMode)),
+          owned: result.ownedRows,
+          wanted: result.wishlistRows,
+          path: result.path,
+        }),
+      );
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onPreviewBricklink() {
+    if (needsWarehouse(blMode)) {
+      const picked = await askWarehouse();
+      if (!picked) return;
+      setImportWarehouse(picked);
+    }
+    const path = await open({
+      title: t("settings.previewTitle", {
+        source: "BrickLink",
+        mode: t(listModeKey(blMode)),
+      }),
+      multiple: false,
+      filters: [{ name: "XML", extensions: ["xml"] }],
+    });
+    if (!path || Array.isArray(path)) return;
+    setBusy(true);
+    try {
+      const next = await previewBricklinkXml(path, blMode);
+      setPreviewSource("bl");
+      setPreview(next);
+      setMessage(
+        t("settings.previewSummary", {
+          mode: t(listModeKey(blMode)),
+          owned: next.ownedRows,
+          items: next.itemsToCreate,
+          wanted: next.wishlistRows,
+          skipped: next.skippedRows,
+        }),
+      );
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+      setPreview(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onExportBricklink() {
+    const today = new Date().toISOString().slice(0, 10);
+    const path = await save({
+      title: t("settings.exportDialogTitle", {
+        source: "BrickLink",
+        mode: t(listModeKey(blMode)),
+      }),
+      defaultPath: `bricklink-${modeSuffix(blMode)}-${today}.xml`,
+      filters: [{ name: "XML", extensions: ["xml"] }],
+    });
+    if (!path) return;
+    setBusy(true);
+    try {
+      const result = await exportBricklinkXml(path, blMode);
+      setMessage(
+        t("settings.exportOk", {
+          source: "BrickLink",
+          mode: t(listModeKey(blMode)),
+          owned: result.ownedRows,
+          wanted: result.wishlistRows,
+          path: result.path,
+        }),
+      );
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onSaveResetPassword() {
+    setBusy(true);
+    try {
+      const pwd = newPassword;
+      await setResetPassword(pwd, passwordConfigured ? oldPassword : null);
+      setNewPassword("");
+      setOldPassword("");
+      setPasswordConfigured(true);
+      setMessage(t("settings.passwordSaved"));
+      setError(null);
+    } catch (err) {
+      const msg = errorMessage(err);
+      setError(msg);
+      await confirm({
+        title: t("settings.badPasswordTitle"),
+        message: msg,
+        confirmLabel: t("common.ok"),
+        hideCancel: true,
+        danger: false,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmWipe(): Promise<boolean | null> {
+    const wipeDb = await confirm({
+      title: t("settings.resetConfirmTitle"),
+      message: t("settings.resetConfirmMessage"),
+      confirmLabel: t("settings.resetConfirmYes"),
+      cancelLabel: t("common.cancel"),
+      danger: true,
+    });
+    if (!wipeDb) {
+      setMessage(t("settings.resetCancelled"));
+      return null;
+    }
+    const keepOrWipe = await confirm({
+      title: t("settings.resetBackupsTitle"),
+      message: t("settings.resetBackupsMessage"),
+      confirmLabel: t("settings.resetBackupsYes"),
+      cancelLabel: t("settings.resetBackupsNo"),
+      danger: true,
+    });
+    return keepOrWipe === true;
+  }
+
+  async function afterWipe(deleteBackups: boolean) {
+    saveDisplayName("");
+    resetUiScale();
+    setResetPasswordInput("");
+    setWipePhrase("");
+    setMessage(
+      deleteBackups ? t("settings.appResetWithBackups") : t("settings.appReset"),
+    );
+    setError(null);
+    window.location.reload();
+  }
+
+  async function onResetApp() {
+    if (!passwordConfigured) {
+      setError(t("settings.passwordNeeded"));
+      return;
+    }
+    const deleteBackups = await confirmWipe();
+    if (deleteBackups === null) return;
+    setBusy(true);
+    try {
+      await resetApplication(resetPassword, deleteBackups);
+      await afterWipe(deleteBackups);
+    } catch (err) {
+      const msg = errorMessage(err);
+      setError(msg);
+      await confirm({
+        title: t("settings.badPasswordTitle"),
+        message: msg,
+        confirmLabel: t("common.ok"),
+        hideCancel: true,
+        danger: false,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onResetAppForgot() {
+    const deleteBackups = await confirmWipe();
+    if (deleteBackups === null) return;
+    setBusy(true);
+    try {
+      await resetApplicationForgot(wipePhrase, deleteBackups);
+      await afterWipe(deleteBackups);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onUndoLastImport() {
+    if (!lastImport?.purchaseId) return;
+    setBusy(true);
+    try {
+      const undo = await undoCsvImport(lastImport.purchaseId);
+      setMessage(
+        t("msg.importUndo", {
+          items: undo.itemsRemoved,
+          products: undo.productsRemoved,
+        }),
+      );
+      setLastImport(null);
+      setError(null);
+      await load();
+      notifyDataChanged();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      {dialog}
+      {minifigsJob ? (
+        <BusyOverlay
+          title={t("stock.fetchMinifigSku")}
+          detail={t("settings.krMinifigsProgress", {
+            sku: minifigsJob.sku,
+            current: minifigsJob.current,
+            total: minifigsJob.total,
+          })}
+          current={minifigsJob.current}
+          total={minifigsJob.total}
+          etaLabel={t("api.eta", {
+            n: Math.max(1, (minifigsJob.total - minifigsJob.current + 1) * 4),
+          })}
+          cancelLabel={t("api.cancel")}
+          onCancel={() => {
+            stopMinifigs.current = true;
+            void requestApiCancel();
+          }}
+        />
+      ) : null}
+      {warehouseAskOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) warehouseAsk.current?.(null);
+          }}
+        >
+          <form
+            className="app-card w-full max-w-md p-5"
+            onMouseDown={(event) => event.stopPropagation()}
+            onSubmit={(event) => {
+              event.preventDefault();
+              const id = Number(warehouseAskChoice);
+              if (!id) return;
+              warehouseAsk.current?.(id);
+            }}
+          >
+            <h3 className="font-semibold">{t("settings.askWarehouseTitle")}</h3>
+            <p className="app-muted mt-1 text-sm">{t("settings.askWarehouseMsg")}</p>
+            <select
+              className="app-input mt-3"
+              value={warehouseAskChoice}
+              onChange={(e) => setWarehouseAskChoice(e.target.value)}
+              required
+            >
+              <option value="">{t("settings.pickWarehouse")}</option>
+              {locations.map((location) => (
+                <option key={location.id} value={location.id}>
+                  {location.name}
+                </option>
+              ))}
+            </select>
+            <div className="mt-4 flex gap-2">
+              <button type="submit" className="app-btn app-btn-primary">
+                {t("common.save")}
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-secondary"
+                onClick={() => warehouseAsk.current?.(null)}
+              >
+                {t("common.cancel")}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk text={message} onClose={() => setMessage(null)} />
+
+      <SettingsFold title={t("settings.displayName")}>
+        <label className="flex max-w-md flex-col gap-1 text-sm">
+          <span className="app-muted">{t("setup.nick")}</span>
+          <input
+            className="app-input"
+            value={displayName}
+            placeholder={t("settings.displayNamePlaceholder")}
+            onChange={(e) => {
+              const value = e.target.value;
+              setDisplayName(value);
+              saveDisplayName(value);
+            }}
+          />
+          <span className="app-muted">{t("settings.displayNameHint")}</span>
+        </label>
+      </SettingsFold>
+
+      <SettingsFold title={t("settings.seller")}>
+        <p className="app-muted text-sm">{t("settings.sellerHint")}</p>
+        <div className="mt-3 grid max-w-2xl gap-3 md:grid-cols-2">
+          {(
+            [
+              ["name", t("settings.sellerName")],
+              ["nip", t("field.nip")],
+              ["phone", t("field.phone")],
+              ["email", t("field.email")],
+            ] as const
+          ).map(([key, label]) => (
+            <label key={key} className="flex flex-col gap-1 text-sm">
+              <span className="app-muted">{label}</span>
+              <input
+                className="app-input"
+                value={seller[key]}
+                onChange={(e) => {
+                  const next = { ...seller, [key]: e.target.value };
+                  setSeller(next);
+                  void setSellerProfile(next);
+                }}
+              />
+            </label>
+          ))}
+          <AddressFields
+            value={{
+              street: seller.street,
+              postalCode: seller.postalCode,
+              city: seller.city,
+              country: seller.country,
+            }}
+            onChange={(next) => {
+              const profile = { ...seller, ...next };
+              setSeller(profile);
+              void setSellerProfile(profile);
+            }}
+          />
+        </div>
+      </SettingsFold>
+
+      <SettingsFold title={t("settings.language")}>
+        <label className="flex max-w-md flex-col gap-1 text-sm">
+          <span className="app-muted">{t("app.language")}</span>
+          <select
+            className="app-input"
+            value={locale}
+            onChange={(e) => setLocale(e.target.value as (typeof LOCALES)[number])}
+          >
+            {LOCALES.map((code) => (
+              <option key={code} value={code}>
+                {localeLabel(code)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </SettingsFold>
+
+      <SettingsFold title={t("app.scale")}>
+        <label className="flex max-w-md flex-col gap-1 text-sm">
+          <span className="app-muted">{t("app.scale")}</span>
+          <select
+            className="app-input"
+            value={String(uiScale)}
+            onChange={(e) => {
+              const raw = e.target.value;
+              const value: UiScale = raw === "auto" ? "auto" : (Number(raw) as UiScale);
+              saveUiScale(value);
+              applyUiScale(value);
+              setUiScale(value);
+            }}
+          >
+            {UI_SCALES.map((value) => (
+              <option key={String(value)} value={String(value)}>
+                {value === "auto" ? t("app.scale.auto") : `${value}%`}
+              </option>
+            ))}
+          </select>
+        </label>
+      </SettingsFold>
+
+      <SettingsFold title={t("settings.navAutoClose")}>
+        <label className="flex max-w-md items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={navAutoClose}
+            onChange={(e) => {
+              const value = e.target.checked;
+              setNavAutoClose(value);
+              saveNavAutoClose(value);
+            }}
+          />
+          <span>{t("settings.navAutoClose")}</span>
+        </label>
+      </SettingsFold>
+
+      <SettingsFold title={t("setup.accounting")}>
+        <p className="app-muted text-sm">{t("setup.accountingHint")}</p>
+        <label className="mt-3 flex max-w-md items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={accCfg?.originPl ?? false}
+            onChange={(e) => {
+              const originPl = e.target.checked;
+              void setAccountingConfig({
+                originPl,
+                accountingEnabled: originPl ? (accCfg?.accountingEnabled ?? true) : false,
+              })
+                .then((next) => {
+                  setAccCfg(next);
+                  notifyDataChanged();
+                })
+                .catch((err) => setError(errorMessage(err)));
+            }}
+          />
+          <span>{t("acc.originPl")}</span>
+        </label>
+        <label className="mt-3 flex max-w-md items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={accCfg?.accountingEnabled ?? false}
+            disabled={!accCfg?.originPl}
+            onChange={(e) => {
+              void setAccountingConfig({ accountingEnabled: e.target.checked })
+                .then((next) => {
+                  setAccCfg(next);
+                  notifyDataChanged();
+                })
+                .catch((err) => setError(errorMessage(err)));
+            }}
+          />
+          <span>{t("acc.enable")}</span>
+        </label>
+      </SettingsFold>
+
+      <SettingsFold title={t("settings.currency")}>
+        <p className="app-muted text-sm">{t("settings.currencyHint")}</p>
+        <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
+          <span className="app-muted">{t("settings.bookCurrency")}</span>
+          <select
+            className="app-input"
+            value={bookCurrency}
+            onChange={(e) => {
+              const code = e.target.value as Currency;
+              setBookCurrency(code);
+              if (!fxEnabled) setDisplayCurrency(code);
+            }}
+          >
+            {CURRENCIES.map((code) => (
+              <option key={code} value={code}>
+                {code} ({currencySuffix(code)})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="mt-3 flex max-w-md items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={fxEnabled}
+            onChange={(e) => setFxEnabled(e.target.checked)}
+          />
+          <span>
+            {t("settings.fx")}
+            <span className="app-muted mt-1 block">{t("settings.fxHint")}</span>
+          </span>
+        </label>
+        {fxEnabled ? (
+          <>
+            <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
+              <span className="app-muted">{t("settings.displayCurrency")}</span>
+              <select
+                className="app-input"
+                value={displayCurrency}
+                onChange={(e) => setDisplayCurrency(e.target.value as Currency)}
+              >
+                {CURRENCIES.map((code) => (
+                  <option key={code} value={code}>
+                    {code} ({currencySuffix(code)})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
+              <span className="app-muted">{t("settings.fxInterval")}</span>
+              <select
+                className="app-input"
+                value={fxIntervalMin}
+                onChange={(e) => setFxIntervalMin(Number(e.target.value) as (typeof FX_INTERVALS)[number])}
+              >
+                {FX_INTERVALS.map((minutes) => (
+                  <option key={minutes} value={minutes}>
+                    {t(`settings.fxInterval.${minutes}` as "settings.fxInterval.15")}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        ) : null}
+        {fxEnabled && displayCurrency !== bookCurrency && fxRate != null ? (
+          <p className="app-muted mt-2 text-sm">
+            {t("settings.fxRate", {
+              from: bookCurrency,
+              to: displayCurrency,
+              rate: fxRate.toFixed(4).replace(".", ","),
+              date: fxDate ?? "—",
+            })}
+          </p>
+        ) : null}
+        {fxError ? <p className="app-error mt-2">{fxError}</p> : null}
+      </SettingsFold>
+
+      <SettingsFold title={t("settings.launchFetch")}>
+        <p className="app-muted text-sm">{t("settings.launchFetchHint")}</p>
+        <label className="mt-3 flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={launchFetch.prices}
+            onChange={(e) => {
+              const next = { ...launchFetch, prices: e.target.checked };
+              setLaunchFetch(next);
+              saveLaunchFetch(next);
+            }}
+          />
+          {t("settings.launchFetchPrices")}
+        </label>
+        <label className="mt-2 flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={launchFetch.photos}
+            onChange={(e) => {
+              const next = { ...launchFetch, photos: e.target.checked };
+              setLaunchFetch(next);
+              saveLaunchFetch(next);
+            }}
+          />
+          {t("settings.launchFetchPhotos")}
+        </label>
+      </SettingsFold>
+
+      <SettingsFold title={t("settings.priceRefresh")}>
+        <p className="app-muted text-sm">{t("settings.priceRefreshHint")}</p>
+        <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
+          <span className="app-muted">{t("settings.priceRefresh")}</span>
+          <select
+            className="app-input"
+            value={priceRefresh}
+            onChange={(e) => {
+              const value = Number(e.target.value);
+              if (!isPriceRefreshInterval(value)) return;
+              setPriceRefresh(value);
+              savePriceRefreshInterval(value);
+            }}
+          >
+            {PRICE_REFRESH_INTERVALS.map((minutes) => (
+              <option key={minutes} value={minutes}>
+                {t(`settings.priceRefresh.${minutes}` as "settings.priceRefresh.0")}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="app-muted mt-4 text-sm">{t("settings.accountProbeHint")}</p>
+        <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
+          <span className="app-muted">{t("settings.accountProbe")}</span>
+          <select
+            className="app-input"
+            value={accountProbe}
+            onChange={(e) => {
+              const value = Number(e.target.value);
+              if (!isAccountProbeInterval(value)) return;
+              setAccountProbe(value);
+              saveAccountProbeInterval(value);
+            }}
+          >
+            {ACCOUNT_PROBE_INTERVALS.map((minutes) => (
+              <option key={minutes} value={minutes}>
+                {t(`settings.priceRefresh.${minutes}` as "settings.priceRefresh.0")}
+              </option>
+            ))}
+          </select>
+        </label>
+      </SettingsFold>
+
+      <SettingsFold title={t("settings.skuCatalog")}>
+        <p className="app-muted text-sm">{t("settings.skuCatalogHint")}</p>
+        <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
+          <span className="app-muted">{t("settings.skuTarget")}</span>
+          <select
+            className="app-input"
+            value={skuLink}
+            onChange={(e) => {
+              const value = e.target.value as SkuLinkTarget;
+              setSkuLink(value);
+              saveSkuLinkTarget(value);
+              setMessage(
+                value === "ask"
+                  ? t("settings.skuOpensAsk")
+                  : value === "all"
+                    ? t("settings.skuOpensAll")
+                    : value === "both"
+                      ? t("settings.skuOpensBoth")
+                      : value === "rebrickable"
+                        ? t("settings.skuOpensRb")
+                        : value === "brickowl"
+                          ? t("settings.skuOpensBo")
+                          : t("settings.skuOpensBl"),
+              );
+            }}
+          >
+            <option value="bricklink">BrickLink</option>
+            <option value="rebrickable">Rebrickable</option>
+            <option value="brickowl">BrickOwl</option>
+            <option value="both">BrickLink + Rebrickable</option>
+            <option value="all">{t("settings.skuOpensAll")}</option>
+            <option value="ask">{t("settings.skuOpensAsk")}</option>
+          </select>
+        </label>
+      </SettingsFold>
+
+      <AccountsConnectSection onChanged={refreshAccounts} />
+
+      {lastImport?.purchaseId ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void onUndoLastImport()}
+          className="app-btn app-btn-danger"
+        >
+          {t("settings.undoImport")}
+        </button>
+      ) : null}
+
+      <div className="grid gap-3 md:grid-cols-3">
+      <ExchangeSection
+        title="KlockoRadar"
+        hint={t("settings.hintKr")}
+        mode={krMode}
+        onModeChange={setKrMode}
+        radioName="kr-mode"
+        busy={busy}
+        onImport={() => void onPickCsvPreview()}
+        onExport={() => void onExportCsv()}
+        importLabel={t("settings.exchangePreview", { mode: t(listModeKey(krMode)) })}
+        exportLabel={t("settings.exchangeExport", { mode: t(listModeKey(krMode)) })}
+        extra={
+          <MinifigsImportToggle checked={krAddMinifigs} onChange={setKrAddMinifigs} />
+        }
+      />
+
+      <ExchangeSection
+        title="BrickLink"
+        hint={t("settings.hintBl")}
+        mode={blMode}
+        onModeChange={setBlMode}
+        radioName="bl-mode"
+        busy={busy}
+        onImport={() => void onPreviewBricklink()}
+        onExport={() => void onExportBricklink()}
+        importLabel={t("settings.exchangePreview", { mode: t(listModeKey(blMode)) })}
+        exportLabel={t("settings.exchangeExport", { mode: t(listModeKey(blMode)) })}
+        extra={
+          <MinifigsImportToggle checked={blAddMinifigs} onChange={setBlAddMinifigs} />
+        }
+      />
+
+      <ExchangeSection
+        title="Rebrickable"
+        hint={t("settings.hintRb")}
+        mode={rbMode}
+        onModeChange={setRbMode}
+        radioName="rb-mode"
+        busy={busy}
+        onImport={() => void onPreviewRebrickable()}
+        onExport={() => void onExportRebrickable()}
+        importLabel={t("settings.exchangePreview", { mode: t(listModeKey(rbMode)) })}
+        exportLabel={t("settings.exchangeExport", { mode: t(listModeKey(rbMode)) })}
+        extra={
+          <MinifigsImportToggle checked={rbAddMinifigs} onChange={setRbAddMinifigs} />
+        }
+      />
+      </div>
+
+      {preview ? (
+        <section ref={previewSectionRef} className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="app-muted text-sm">
+              {t("settings.previewPathLabel")}{" "}
+              <span className="break-all text-[var(--text)]">{preview.path}</span>
+              {preview.alreadyImported ? (
+                <p className="mt-2 text-[var(--danger)]">{t("settings.importAgainMessage")}</p>
+              ) : null}
+            </div>
+            <div className="flex flex-col items-stretch gap-2 sm:items-end">
+              <MinifigsImportToggle
+                checked={
+                  previewSource === "bl"
+                    ? blAddMinifigs
+                    : previewSource === "rb"
+                      ? rbAddMinifigs
+                      : krAddMinifigs
+                }
+                onChange={
+                  previewSource === "bl"
+                    ? setBlAddMinifigs
+                    : previewSource === "rb"
+                      ? setRbAddMinifigs
+                      : setKrAddMinifigs
+                }
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onConfirmImport()}
+                  className="app-btn app-btn-primary"
+                >
+                  {t("common.confirm")} ({t(listModeKey(previewMode()))})
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onCancelPreview}
+                  className="app-btn app-btn-secondary"
+                >
+                  {t("common.cancel")}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="app-table-wrap">
+            <table className="app-table">
+              <thead>
+                <tr>
+                  <th className="px-3 py-2 font-medium">{t("field.sku")}</th>
+                  <th className="px-3 py-2 font-medium">{t("field.name")}</th>
+                  <th className="px-3 py-2 font-medium">{t("field.series")}</th>
+                  <th className="px-3 py-2 font-medium">{t("field.qty")}</th>
+                  <th className="px-3 py-2 font-medium">{t("field.totalPrice")}</th>
+                  <th className="px-3 py-2 font-medium">{t("field.date")}</th>
+                  <th className="px-3 py-2 font-medium">{t("field.source")}</th>
+                  <th className="px-3 py-2 font-medium">{t("field.status")}</th>
+                  <th className="px-3 py-2 font-medium">{t("field.actions")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.rows.map((row, index) => (
+                  <tr key={`${row.sku}-${index}`}>
+                    <td className="px-3 py-2 font-medium">{row.sku || "—"}</td>
+                    <td className="px-3 py-2">{row.name || "—"}</td>
+                    <td className="px-3 py-2">{row.series ?? "—"}</td>
+                    <td className="px-3 py-2">
+                      {row.rowType === "owned"
+                        ? `${row.qty} (S${row.sealedQty}/Z${row.builtQty})`
+                        : row.qty > 0
+                          ? String(row.qty)
+                          : "—"}
+                    </td>
+                    <td className="px-3 py-2">
+                      {row.rowType === "owned" ? format(row.totalPriceGrosze) : "—"}
+                    </td>
+                    <td className="px-3 py-2">
+                      {row.purchaseDate ? formatDate(row.purchaseDate) : "—"}
+                    </td>
+                    <td className="px-3 py-2">{row.store ?? "—"}</td>
+                    <td className="px-3 py-2">
+                      {row.rowType === "skipped"
+                        ? "—"
+                        : row.productExists
+                          ? t("settings.previewExists")
+                          : t("settings.previewNew")}
+                    </td>
+                    <td className="px-3 py-2">{t(actionLabelKey(row.action))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      <SettingsFold title={t("settings.passwordReset")} danger>
+        <p className="app-muted text-sm">{t("settings.passwordResetHint")}</p>
+        <p className="app-muted mt-1 text-sm">{t("settings.resetUsesCurrent")}</p>
+        <div className="mt-3 flex max-w-md flex-col gap-2">
+          {passwordConfigured ? (
+            <input
+              type="password"
+              className="app-input"
+              placeholder={t("settings.oldPassword")}
+              value={oldPassword}
+              onChange={(e) => setOldPassword(e.target.value)}
+            />
+          ) : null}
+          <input
+            type="password"
+            className="app-input"
+            placeholder={
+              passwordConfigured
+                ? t("settings.newPasswordPlaceholder")
+                : t("settings.setPasswordPlaceholder")
+            }
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+          />
+          <button
+            type="button"
+            disabled={
+              busy ||
+              newPassword.trim().length < 8 ||
+              (passwordConfigured && oldPassword.trim().length === 0)
+            }
+            onClick={() => void onSaveResetPassword()}
+            className="app-btn app-btn-secondary"
+          >
+            {passwordConfigured ? t("settings.changePassword") : t("settings.savePassword")}
+          </button>
+          <input
+            type="password"
+            className="app-input"
+            placeholder={t("settings.resetPasswordPlaceholder")}
+            value={resetPassword}
+            onChange={(e) => setResetPasswordInput(e.target.value)}
+          />
+          <button
+            type="button"
+            disabled={busy || !passwordConfigured || resetPassword.trim().length < 8}
+            onClick={() => void onResetApp()}
+            className="app-btn app-btn-danger"
+          >
+            {t("settings.resetApp")}
+          </button>
+          {passwordConfigured ? (
+            <>
+              <p className="app-muted mt-2 text-sm">
+                {t("settings.forgotHint", { phrase: WIPE_CONFIRM_PHRASE })}
+              </p>
+              <input
+                className="app-input"
+                placeholder={t("settings.forgotPlaceholder", {
+                  phrase: WIPE_CONFIRM_PHRASE,
+                })}
+                value={wipePhrase}
+                onChange={(e) => setWipePhrase(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button
+                type="button"
+                disabled={busy || wipePhrase.trim() !== WIPE_CONFIRM_PHRASE}
+                onClick={() => void onResetAppForgot()}
+                className="app-btn app-btn-danger"
+              >
+                {t("settings.forgotBtn")}
+              </button>
+            </>
+          ) : null}
+        </div>
+      </SettingsFold>
+
+      <SettingsFold title={t("settings.backups")}>
+        <p className="app-muted text-sm">{t("settings.intro")}</p>
+        <p className="app-muted mt-2 text-sm">{t("settings.backupKeepHint")}</p>
+        <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
+          <span className="app-muted">{t("settings.backupKeep")}</span>
+          <select
+            className="app-input"
+            value={backupKeep}
+            onChange={(e) => {
+              const value = Number(e.target.value) as BackupKeep;
+              setBackupKeepState(value);
+              void setBackupKeep(value);
+            }}
+          >
+            {BACKUP_KEEP_OPTIONS.map((n) => (
+              <option key={n} value={n}>
+                {t(`settings.backupKeep.${n}` as "settings.backupKeep.0")}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void onLocalBackup()}
+          className="app-btn app-btn-secondary"
+        >
+          {t("settings.createLocalBackup")}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void onExport()}
+          className="app-btn app-btn-secondary"
+        >
+          {t("settings.exportDb")}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void onRestoreFromFile()}
+          className="app-btn app-btn-secondary"
+        >
+          {t("settings.restore")}…
+        </button>
+        </div>
+      <div className="app-table-wrap mt-3">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-b border-[var(--border)] bg-[var(--surface-2)] px-4 py-3">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="app-btn app-btn-secondary text-sm"
+              disabled={busy || pagedBackups.length === 0}
+              onClick={toggleAllBackups}
+            >
+              {pagedBackups.length > 0 && pagedSelected.length === pagedBackups.length
+                ? t("settings.clearSelection")
+                : t("settings.selectAll")}
+            </button>
+            <button
+              type="button"
+              className="app-btn app-btn-secondary text-sm text-[var(--danger)]"
+              disabled={busy || selectedBackups.length === 0}
+              onClick={() => void onDeleteSelectedBackups()}
+            >
+              {t("settings.deleteSelected")}
+              {selectedBackups.length > 0 ? ` (${selectedBackups.length})` : ""}
+            </button>
+          </div>
+        </div>
+        <table className="app-table">
+          <thead>
+            <tr>
+              <th className="w-10 px-3 py-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={
+                    pagedBackups.length > 0 && pagedSelected.length === pagedBackups.length
+                  }
+                  disabled={busy || pagedBackups.length === 0}
+                  onChange={toggleAllBackups}
+                  aria-label={t("settings.selectAll")}
+                />
+              </th>
+              <th className="px-3 py-2 font-medium">{t("field.file")}</th>
+              <th className="px-3 py-2 font-medium">{t("field.size")}</th>
+              <th className="px-3 py-2 font-medium">{t("field.date")}</th>
+              <th className="px-3 py-2 font-medium">{t("field.actions")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pagedBackups.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="app-muted px-3 py-4">
+                  {t("common.empty")}
+                </td>
+              </tr>
+            ) : (
+              pagedBackups.map((backup) => (
+                <tr key={backup.path}>
+                  <td className="px-3 py-2">
+                    <input
+                      type="checkbox"
+                      checked={selectedBackups.includes(backup.path)}
+                      disabled={busy}
+                      onChange={() => toggleBackup(backup.path)}
+                      aria-label={backup.fileName}
+                    />
+                  </td>
+                  <td className="px-3 py-2">{backup.fileName}</td>
+                  <td className="px-3 py-2">{formatBackupSize(backup.sizeBytes)}</td>
+                  <td className="px-3 py-2">{formatBackupTime(backup.modifiedUnix)}</td>
+                  <td className="px-3 py-2">
+                    <div className="flex flex-wrap gap-3">
+                      <button
+                        type="button"
+                        className="text-[var(--accent)] hover:underline disabled:opacity-50"
+                        disabled={busy}
+                        onClick={() => void restoreFromPath(backup.path)}
+                      >
+                        {t("settings.restore")}
+                      </button>
+                      <button
+                        type="button"
+                        className="text-[var(--danger)] hover:underline disabled:opacity-50"
+                        disabled={busy}
+                        onClick={() => void onDeleteBackup(backup.path, backup.fileName)}
+                      >
+                        {t("settings.deleteBackup")}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] px-4 py-3 text-sm">
+          <label className="flex items-center gap-2">
+            <span className="app-muted">{t("settings.backupsPerPage")}</span>
+            <select
+              className="app-input w-20"
+              value={backupPageSize}
+              onChange={(e) => {
+                const size = Number(e.target.value);
+                setBackupPageSize(size);
+                setBackupPage(0);
+                localStorage.setItem("lego-warehouse-backups-page-size", String(size));
+              }}
+            >
+              {[5, 10, 25, 50].map((size) => (
+                <option key={size} value={size}>
+                  {size}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="app-btn app-btn-secondary"
+              disabled={backupPageSafe <= 0}
+              onClick={() => setBackupPage((p) => Math.max(0, p - 1))}
+            >
+              {t("common.back")}
+            </button>
+            <span className="app-muted">
+              {t("settings.backupsPage", {
+                current: String(backupPageSafe + 1),
+                total: String(backupPageCount),
+              })}
+            </span>
+            <button
+              type="button"
+              className="app-btn app-btn-secondary"
+              disabled={backupPageSafe >= backupPageCount - 1}
+              onClick={() => setBackupPage((p) => p + 1)}
+            >
+              {t("common.next")}
+            </button>
+          </div>
+        </div>
+      </div>
+      </SettingsFold>
+
+      <SettingsFold title={t("settings.dataFiles")}>
+        <div className="mt-3 grid gap-3 md:grid-cols-2">
+          {(
+            [
+              ["db", t("settings.dbFile"), paths?.dbPath, () => void onPickDataPath("db"), t("setup.pickFolder")],
+              ["secrets", t("settings.secretsDir"), paths?.secretsDir, () => void onPickDataPath("secrets"), t("setup.pickFolder")],
+              ["backups", t("settings.backupsDir"), paths?.backupsDir, () => void onPickDataPath("backups"), t("settings.pickBackupDir")],
+              ["images", t("settings.catalogImagesDir"), paths?.catalogImagesDir, () => void onPickCatalogImagesDir(), t("setup.pickFolder")],
+            ] as const
+          ).map(([id, title, value, onPick, pickLabel]) => (
+            <div key={id} className="app-card p-3">
+              <p className="text-sm font-medium">{title}</p>
+              <p className="mt-1 break-all text-xs app-muted">{value ?? "—"}</p>
+              <button
+                type="button"
+                className="app-btn app-btn-secondary mt-2"
+                disabled={busy}
+                onClick={onPick}
+              >
+                {pickLabel}
+              </button>
+            </div>
+          ))}
+        </div>
+      </SettingsFold>
+
+    </div>
+  );
+}
+
+function MinifigsImportToggle({
+  checked,
+  onChange,
+}: {
+  checked: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <label className="mt-3 flex items-start gap-2 text-sm">
+      <input
+        type="checkbox"
+        className="mt-1"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span>
+        {t("settings.krMinifigs")}
+        <span className="app-muted mt-1 block">{t("settings.krMinifigsHint")}</span>
+      </span>
+    </label>
+  );
+}
+
+function ExchangeSection({
+  title,
+  hint,
+  mode,
+  onModeChange,
+  radioName,
+  busy,
+  onImport,
+  onExport,
+  importLabel,
+  exportLabel,
+  extra,
+}: {
+  title: string;
+  hint: string;
+  mode: ListMode;
+  onModeChange: (value: ListMode) => void;
+  radioName: string;
+  busy: boolean;
+  onImport: () => void;
+  onExport: () => void;
+  importLabel: string;
+  exportLabel: string;
+  extra?: ReactNode;
+}) {
+  const { t } = useI18n();
+  return (
+    <SettingsFold title={title}>
+      <p className="app-muted text-sm">{hint}</p>
+      <fieldset className="mt-3 flex flex-wrap gap-4 text-sm">
+        <legend className="sr-only">
+          {title} — {t("settings.skuTarget")}
+        </legend>
+        {(
+          [
+            ["stock", "listMode.stock"],
+            ["wanted", "listMode.wanted"],
+            ["both", "listMode.both"],
+          ] as const
+        ).map(([value, key]) => (
+          <label key={value} className="inline-flex items-center gap-2">
+            <input
+              type="radio"
+              name={radioName}
+              checked={mode === value}
+              onChange={() => onModeChange(value)}
+            />
+            {t(key)}
+          </label>
+        ))}
+      </fieldset>
+      {extra}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onImport}
+          className="app-btn app-btn-primary"
+        >
+          {importLabel}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onExport}
+          className="app-btn app-btn-secondary"
+        >
+          {exportLabel}
+        </button>
+      </div>
+    </SettingsFold>
+  );
+}
+
+function SettingsFold({
+  title,
+  children,
+  danger,
+}: {
+  title: string;
+  children: ReactNode;
+  danger?: boolean;
+}) {
+  const [open, setOpen] = useState(true);
+  return (
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className={`app-card overflow-hidden${danger ? " app-card-danger" : ""}`}
+    >
+      <summary
+        className={`cursor-pointer px-4 py-3 text-base font-medium${danger ? " text-[var(--danger)]" : ""}`}
+      >
+        {title}
+      </summary>
+      <div className="border-t border-[var(--border)] p-4">{children}</div>
+    </details>
+  );
+}

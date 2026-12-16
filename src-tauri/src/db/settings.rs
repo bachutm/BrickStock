@@ -1,0 +1,782 @@
+use super::DbError;
+use argon2::{
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
+use rand::rngs::OsRng;
+use rand::Rng;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const RESET_PASSWORD_KEY: &str = "reset_password";
+const RESET_PASSWORD_PLAIN_KEY: &str = "reset_password_plain";
+const RESET_RECOVERY_KEY: &str = "reset_recovery";
+pub const WIPE_CONFIRM_PHRASE: &str = "USUN MAGAZYN";
+const ACCOUNT_BRICKLINK: &str = "account.bricklink";
+const ACCOUNT_REBRICKABLE: &str = "account.rebrickable";
+const ACCOUNT_BRICKOWL: &str = "account.brickowl";
+const ACCOUNT_KLOCKORADAR: &str = "account.klockoradar";
+const CURRENCY_KEY: &str = "currency";
+const DISPLAY_CURRENCY_KEY: &str = "display_currency";
+const FX_ENABLED_KEY: &str = "fx_enabled";
+const FX_INTERVAL_KEY: &str = "fx_interval_min";
+const SELLER_KEY: &str = "seller_profile";
+const BACKUP_KEEP_KEY: &str = "backup_keep";
+pub const BACKUP_KEEP_DEFAULT: i64 = 14;
+pub const IMPORT_HASHES_KEY: &str = "import.file_hashes";
+pub const CATALOG_IMAGES_DIR_KEY: &str = "catalog_images_dir";
+const CURRENCIES: &[&str] = &["PLN", "EUR", "USD", "GBP", "CZK"];
+const FX_INTERVALS: &[i64] = &[15, 60, 360, 1440];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrickLinkAccount {
+    pub consumer_key: String,
+    pub consumer_secret: String,
+    pub token: String,
+    pub token_secret: String,
+    pub username: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RebrickableAccount {
+    pub api_key: String,
+    pub username: String,
+    /// Hasło tylko do POST /users/_token/ → user_token (kolekcja użytkownika).
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrickOwlAccount {
+    pub api_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KlockoradarAccount {
+    /// E-mail konta na klockoradar.pl (brak publicznego API logowania).
+    pub email: String,
+    #[serde(default)]
+    pub public_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedAccountsStatus {
+    pub bricklink: AccountStatus,
+    pub rebrickable: AccountStatus,
+    pub brickowl: AccountStatus,
+    pub klockoradar: AccountStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountStatus {
+    pub connected: bool,
+    pub username: Option<String>,
+    pub public_url: Option<String>,
+}
+
+pub fn has_reset_password(conn: &Connection) -> Result<bool, DbError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM app_settings WHERE key = ?1",
+        [RESET_PASSWORD_KEY],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+pub fn set_reset_password(
+    conn: &Connection,
+    password: &str,
+    current: Option<&str>,
+) -> Result<(), DbError> {
+    if has_reset_password(conn)? {
+        let current = current.unwrap_or("").trim();
+        if current.is_empty() {
+            return Err(DbError::Business(
+                "Podaj obecne hasło resetu".into(),
+            ));
+        }
+        if !verify_reset_password(conn, current)? {
+            return Err(DbError::Business(
+                "Obecne hasło resetu jest nieprawidłowe".into(),
+            ));
+        }
+    }
+    let password = password.trim();
+    if password.len() < 8 {
+        return Err(DbError::Business(
+            "Hasło resetu musi mieć co najmniej 8 znaków".into(),
+        ));
+    }
+    let stored = hash_password(password)?;
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![RESET_PASSWORD_KEY, stored],
+    )?;
+    delete_setting(conn, RESET_PASSWORD_PLAIN_KEY)?;
+    Ok(())
+}
+
+pub fn verify_reset_password(conn: &Connection, password: &str) -> Result<bool, DbError> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            [RESET_PASSWORD_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(stored) = stored else {
+        return Ok(false);
+    };
+    let trimmed = password.trim();
+    if verify_stored_password(&stored, trimmed) {
+        return Ok(true);
+    }
+    let recovery: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            [RESET_RECOVERY_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(recovery
+        .as_deref()
+        .is_some_and(|hash| verify_stored_password(hash, trimmed)))
+}
+
+/// Nowy kod odzyskiwania — plaintext tylko w wyniku, w bazie hash.
+pub fn issue_reset_recovery_code(conn: &Connection, current: &str) -> Result<String, DbError> {
+    if !has_reset_password(conn)? {
+        return Err(DbError::Business("Najpierw ustaw hasło resetu".into()));
+    }
+    if !verify_reset_password(conn, current)? {
+        return Err(DbError::Business(
+            "Obecne hasło resetu jest nieprawidłowe".into(),
+        ));
+    }
+    let code = generate_recovery_code();
+    let stored = hash_password(&code)?;
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![RESET_RECOVERY_KEY, stored],
+    )?;
+    Ok(code)
+}
+
+fn generate_recovery_code() -> String {
+    const ALPH: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = OsRng;
+    let groups: Vec<String> = (0..3)
+        .map(|_| {
+            (0..4)
+                .map(|_| ALPH[rng.gen_range(0..ALPH.len())] as char)
+                .collect()
+        })
+        .collect();
+    format!("LW-{}", groups.join("-"))
+}
+
+pub fn phrase_allows_wipe(phrase: &str) -> bool {
+    phrase.trim() == WIPE_CONFIRM_PHRASE
+}
+
+/// Czyści dane biznesowe, klucze API i hasło resetu; zostawia migracje.
+pub fn wipe_business_data(conn: &Connection) -> Result<(), DbError> {
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let result = (|| {
+        let tx = conn.unchecked_transaction()?;
+        crate::db::accounting::wipe_accounting(&tx)?;
+        tx.execute_batch(
+            "
+            DELETE FROM sale_items;
+            DELETE FROM sales;
+            DELETE FROM purchase_items;
+            DELETE FROM purchases;
+            DELETE FROM stock_movements;
+            DELETE FROM price_history;
+            DELETE FROM inventory_photos;
+            DELETE FROM inventory_items;
+            DELETE FROM products;
+            DELETE FROM locations;
+            DELETE FROM customers;
+            DELETE FROM issue_counters;
+            DELETE FROM reverse_counters;
+            DELETE FROM activity_limits;
+            ",
+        )?;
+        let _ = tx.execute("DELETE FROM sqlite_sequence", []);
+        crate::db::accounting::seed_default_limit_if_empty(&tx)?;
+        clear_bricklink_account(&tx)?;
+        clear_rebrickable_account(&tx)?;
+        clear_brickowl_account(&tx)?;
+        clear_klockoradar_account(&tx)?;
+        delete_setting(&tx, SELLER_KEY)?;
+        delete_setting(&tx, RESET_PASSWORD_KEY)?;
+        delete_setting(&tx, RESET_PASSWORD_PLAIN_KEY)?;
+        delete_setting(&tx, RESET_RECOVERY_KEY)?;
+        delete_setting(&tx, IMPORT_HASHES_KEY)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    let _ = conn.pragma_update(None, "foreign_keys", true);
+    result
+}
+
+fn hash_password(password: &str) -> Result<String, DbError> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|err| DbError::Business(format!("hash hasła: {err}")))
+}
+
+fn verify_stored_password(stored: &str, password: &str) -> bool {
+    if stored.starts_with("$argon2") {
+        let Ok(parsed) = PasswordHash::new(stored) else {
+            return false;
+        };
+        return Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok();
+    }
+    let Some((salt, expected)) = stored.split_once(':') else {
+        return false;
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(salt.as_bytes());
+    hasher.update(b"|");
+    hasher.update(password.as_bytes());
+    hex::encode(hasher.finalize()) == expected
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SellerProfile {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub street: String,
+    #[serde(default)]
+    pub postal_code: String,
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub country: String,
+    #[serde(default)]
+    pub nip: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub email: String,
+}
+
+pub fn get_seller_profile(conn: &Connection) -> Result<SellerProfile, DbError> {
+    let Some(raw) = get_setting(conn, SELLER_KEY)? else {
+        return Ok(SellerProfile::default());
+    };
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+fn compose_seller_address(profile: &SellerProfile) -> String {
+    let street = profile.street.trim();
+    let city_line = [profile.postal_code.trim(), profile.city.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let country = profile.country.trim();
+    let structured = [street, city_line.as_str(), country]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if structured.is_empty() {
+        profile.address.trim().to_string()
+    } else {
+        structured
+    }
+}
+
+pub fn set_seller_profile(conn: &Connection, profile: &SellerProfile) -> Result<SellerProfile, DbError> {
+    let mut clean = SellerProfile {
+        name: profile.name.trim().to_string(),
+        street: profile.street.trim().to_string(),
+        postal_code: profile.postal_code.trim().to_string(),
+        city: profile.city.trim().to_string(),
+        country: profile.country.trim().to_string(),
+        nip: profile.nip.trim().to_string(),
+        phone: profile.phone.trim().to_string(),
+        email: profile.email.trim().to_string(),
+        address: profile.address.trim().to_string(),
+    };
+    clean.address = compose_seller_address(&clean);
+    set_setting(conn, SELLER_KEY, &serde_json::to_string(&clean).unwrap_or_else(|_| "{}".into()))?;
+    Ok(clean)
+}
+
+pub fn get_currency(conn: &Connection) -> Result<String, DbError> {
+    Ok(normalize_currency(get_setting(conn, CURRENCY_KEY)?.as_deref()))
+}
+
+pub fn set_currency(conn: &Connection, value: &str) -> Result<String, DbError> {
+    let code = normalize_currency(Some(value));
+    set_setting(conn, CURRENCY_KEY, &code)?;
+    Ok(code)
+}
+
+pub fn get_display_currency(conn: &Connection) -> Result<String, DbError> {
+    let raw = get_setting(conn, DISPLAY_CURRENCY_KEY)?;
+    if raw.is_some() {
+        Ok(normalize_currency(raw.as_deref()))
+    } else {
+        get_currency(conn)
+    }
+}
+
+pub fn set_display_currency(conn: &Connection, value: &str) -> Result<String, DbError> {
+    let code = normalize_currency(Some(value));
+    set_setting(conn, DISPLAY_CURRENCY_KEY, &code)?;
+    Ok(code)
+}
+
+pub fn get_fx_enabled(conn: &Connection) -> Result<bool, DbError> {
+    Ok(matches!(
+        get_setting(conn, FX_ENABLED_KEY)?.as_deref(),
+        Some("1" | "true" | "yes")
+    ))
+}
+
+pub fn set_fx_enabled(conn: &Connection, enabled: bool) -> Result<bool, DbError> {
+    set_setting(conn, FX_ENABLED_KEY, if enabled { "1" } else { "0" })?;
+    Ok(enabled)
+}
+
+pub fn get_fx_interval_min(conn: &Connection) -> Result<i64, DbError> {
+    Ok(normalize_fx_interval(
+        get_setting(conn, FX_INTERVAL_KEY)?.as_deref(),
+    ))
+}
+
+pub fn set_fx_interval_min(conn: &Connection, minutes: i64) -> Result<i64, DbError> {
+    let value = normalize_fx_interval(Some(&minutes.to_string()));
+    set_setting(conn, FX_INTERVAL_KEY, &value.to_string())?;
+    Ok(value)
+}
+
+fn normalize_fx_interval(raw: Option<&str>) -> i64 {
+    let parsed = raw.and_then(|value| value.trim().parse::<i64>().ok()).unwrap_or(60);
+    if FX_INTERVALS.contains(&parsed) {
+        parsed
+    } else {
+        60
+    }
+}
+
+fn normalize_currency(raw: Option<&str>) -> String {
+    let code = raw.unwrap_or("PLN").trim().to_uppercase();
+    if CURRENCIES.iter().any(|item| *item == code) {
+        code
+    } else {
+        "PLN".into()
+    }
+}
+
+pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, DbError> {
+    let value = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value)
+}
+
+pub fn get_backup_keep(conn: &Connection) -> Result<i64, DbError> {
+    Ok(match get_setting(conn, BACKUP_KEEP_KEY)?.as_deref() {
+        Some(raw) => raw.parse::<i64>().unwrap_or(BACKUP_KEEP_DEFAULT).max(0),
+        None => BACKUP_KEEP_DEFAULT,
+    })
+}
+
+pub fn set_backup_keep(conn: &Connection, keep: i64) -> Result<i64, DbError> {
+    let keep = keep.max(0);
+    set_setting(conn, BACKUP_KEEP_KEY, &keep.to_string())?;
+    Ok(keep)
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+pub fn delete_setting(conn: &Connection, key: &str) -> Result<(), DbError> {
+    conn.execute("DELETE FROM app_settings WHERE key = ?1", [key])?;
+    Ok(())
+}
+
+pub fn connected_accounts_status(conn: &Connection) -> Result<ConnectedAccountsStatus, DbError> {
+    Ok(ConnectedAccountsStatus {
+        bricklink: account_status::<BrickLinkAccount>(conn, ACCOUNT_BRICKLINK, |a| {
+            a.username.clone()
+        })?,
+        rebrickable: account_status::<RebrickableAccount>(conn, ACCOUNT_REBRICKABLE, |a| {
+            a.username.clone()
+        })?,
+        brickowl: account_status::<BrickOwlAccount>(conn, ACCOUNT_BRICKOWL, |_| {
+            String::new()
+        })?,
+        klockoradar: klockoradar_status(conn)?,
+    })
+}
+
+fn account_status<T: for<'de> Deserialize<'de>>(
+    conn: &Connection,
+    key: &str,
+    username: impl FnOnce(&T) -> String,
+) -> Result<AccountStatus, DbError> {
+    let Some(account) = load_account::<T>(conn, key)? else {
+        return Ok(disconnected_status());
+    };
+    let name = username(&account);
+    Ok(AccountStatus {
+        connected: true,
+        username: if name.trim().is_empty() {
+            None
+        } else {
+            Some(name)
+        },
+        public_url: None,
+    })
+}
+
+fn disconnected_status() -> AccountStatus {
+    AccountStatus {
+        connected: false,
+        username: None,
+        public_url: None,
+    }
+}
+
+fn klockoradar_status(conn: &Connection) -> Result<AccountStatus, DbError> {
+    let Some(account) = load_account::<KlockoradarAccount>(conn, ACCOUNT_KLOCKORADAR)? else {
+        return Ok(disconnected_status());
+    };
+    let email = account.email.trim();
+    let url = account.public_url.trim();
+    Ok(AccountStatus {
+        connected: true,
+        username: if email.is_empty() {
+            None
+        } else {
+            Some(email.to_string())
+        },
+        public_url: if url.is_empty() {
+            None
+        } else {
+            Some(url.to_string())
+        },
+    })
+}
+
+fn normalize_public_url(raw: &str) -> Result<String, DbError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(DbError::Business("Publiczny link musi być adresem http(s)".into()));
+    }
+    Ok(url)
+}
+
+pub fn save_bricklink_account(conn: &Connection, account: &BrickLinkAccount) -> Result<(), DbError> {
+    validate_nonempty(
+        &[
+            ("Consumer Key", &account.consumer_key),
+            ("Consumer Secret", &account.consumer_secret),
+            ("Token", &account.token),
+            ("Token Secret", &account.token_secret),
+        ],
+    )?;
+    let mut account = account.clone();
+    account.username = account.username.trim().to_string();
+    set_account_json(conn, ACCOUNT_BRICKLINK, &account)
+}
+
+pub fn clear_bricklink_account(conn: &Connection) -> Result<(), DbError> {
+    delete_setting(conn, ACCOUNT_BRICKLINK)
+}
+
+pub fn get_bricklink_account(conn: &Connection) -> Result<Option<BrickLinkAccount>, DbError> {
+    load_account(conn, ACCOUNT_BRICKLINK)
+}
+
+pub fn save_rebrickable_account(
+    conn: &Connection,
+    account: &RebrickableAccount,
+) -> Result<(), DbError> {
+    validate_nonempty(&[
+        ("API Key", &account.api_key),
+        ("Username / e-mail", &account.username),
+        ("Hasło", &account.password),
+    ])?;
+    set_account_json(conn, ACCOUNT_REBRICKABLE, account)
+}
+
+pub fn clear_rebrickable_account(conn: &Connection) -> Result<(), DbError> {
+    delete_setting(conn, ACCOUNT_REBRICKABLE)
+}
+
+pub fn get_rebrickable_account(conn: &Connection) -> Result<Option<RebrickableAccount>, DbError> {
+    load_account(conn, ACCOUNT_REBRICKABLE)
+}
+
+pub fn save_brickowl_account(conn: &Connection, account: &BrickOwlAccount) -> Result<(), DbError> {
+    validate_nonempty(&[("API Key", &account.api_key)])?;
+    set_account_json(conn, ACCOUNT_BRICKOWL, account)
+}
+
+pub fn clear_brickowl_account(conn: &Connection) -> Result<(), DbError> {
+    delete_setting(conn, ACCOUNT_BRICKOWL)
+}
+
+pub fn get_brickowl_account(conn: &Connection) -> Result<Option<BrickOwlAccount>, DbError> {
+    load_account(conn, ACCOUNT_BRICKOWL)
+}
+
+pub fn save_klockoradar_account(
+    conn: &Connection,
+    account: &KlockoradarAccount,
+) -> Result<(), DbError> {
+    validate_nonempty(&[("E-mail", &account.email)])?;
+    let mut stored = account.clone();
+    stored.public_url = normalize_public_url(&account.public_url)?;
+    set_account_json(conn, ACCOUNT_KLOCKORADAR, &stored)
+}
+
+pub fn clear_klockoradar_account(conn: &Connection) -> Result<(), DbError> {
+    delete_setting(conn, ACCOUNT_KLOCKORADAR)
+}
+
+fn set_account_json<T: Serialize>(
+    conn: &Connection,
+    key: &str,
+    value: &T,
+) -> Result<(), DbError> {
+    let json = serde_json::to_string(value).map_err(|e| DbError::Business(e.to_string()))?;
+    set_setting(conn, key, &super::secret::seal(&json)?)
+}
+
+fn load_account<T: for<'de> Deserialize<'de>>(
+    conn: &Connection,
+    key: &str,
+) -> Result<Option<T>, DbError> {
+    let Some(raw) = get_setting(conn, key)? else {
+        return Ok(None);
+    };
+    let json = super::secret::open_blob(&raw)?;
+    if !raw.trim().starts_with("lw1.") {
+        let _ = set_setting(conn, key, &super::secret::seal(&json)?);
+    }
+    let account = serde_json::from_str(&json).map_err(|e| DbError::Business(e.to_string()))?;
+    Ok(Some(account))
+}
+
+fn validate_nonempty(fields: &[(&str, &str)]) -> Result<(), DbError> {
+    for (label, value) in fields {
+        if value.trim().is_empty() {
+            return Err(DbError::Business(format!("{label} jest wymagane")));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+
+    #[test]
+    fn password_set_verify_and_wipe_clears_password() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            assert!(!has_reset_password(conn)?);
+            set_reset_password(conn, "sekret12", None)?;
+            assert!(get_setting(conn, RESET_PASSWORD_PLAIN_KEY)?.is_none());
+            assert!(matches!(
+                set_reset_password(conn, "innehaslo", None),
+                Err(DbError::Business(_))
+            ));
+            assert!(matches!(
+                set_reset_password(conn, "innehaslo", Some("zle")),
+                Err(DbError::Business(_))
+            ));
+            set_reset_password(conn, "innehaslo", Some("sekret12"))?;
+            assert!(verify_reset_password(conn, "innehaslo")?);
+            assert!(!verify_reset_password(conn, "sekret12")?);
+            set_reset_password(conn, "sekret12", Some("innehaslo"))?;
+            assert!(has_reset_password(conn)?);
+            assert!(verify_reset_password(conn, "sekret12")?);
+            assert!(!verify_reset_password(conn, "zle")?);
+            let code = issue_reset_recovery_code(conn, "sekret12")?;
+            assert!(code.starts_with("LW-"));
+            assert!(verify_reset_password(conn, &code)?);
+            let code2 = issue_reset_recovery_code(conn, &code)?;
+            assert_ne!(code, code2);
+            assert!(!verify_reset_password(conn, &code)?);
+            assert!(verify_reset_password(conn, &code2)?);
+            assert!(verify_reset_password(conn, "sekret12")?);
+
+            conn.execute(
+                "INSERT INTO locations (name) VALUES ('Dom')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO products (sku, name, product_type) VALUES ('75301', 'X', 'SET')",
+                [],
+            )?;
+            let product_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO inventory_items (product_id, instance_number, purchase_price_grosze)
+                 VALUES (?1, '75301.001', 0)",
+                [product_id],
+            )?;
+            let item_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO inventory_photos (inventory_item_id, file_name, mime_type, bytes)
+                 VALUES (?1, 'a.jpg', 'image/jpeg', x'FF')",
+                [item_id],
+            )?;
+            save_rebrickable_account(
+                conn,
+                &RebrickableAccount {
+                    api_key: "key".into(),
+                    username: "user".into(),
+                    password: "secret".into(),
+                },
+            )?;
+            set_seller_profile(
+                conn,
+                &SellerProfile {
+                    name: "Jan".into(),
+                    ..Default::default()
+                },
+            )?;
+            crate::db::customers::insert_customer(
+                conn,
+                &crate::validation::CustomerDraft {
+                    name: "Klient".into(),
+                    ..Default::default()
+                },
+            )?;
+            conn.execute(
+                "INSERT INTO purchases (purchase_date, vendor) VALUES ('2024-07-10', 'Test')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO issue_counters (year, last_n) VALUES (2026, 3)",
+                [],
+            )?;
+            wipe_business_data(conn)?;
+            assert!(!connected_accounts_status(conn)?.rebrickable.connected);
+            assert_eq!(get_seller_profile(conn)?.name, "");
+            let customers: i64 =
+                conn.query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))?;
+            assert_eq!(customers, 0);
+            let locations: i64 =
+                conn.query_row("SELECT COUNT(*) FROM locations", [], |row| row.get(0))?;
+            assert_eq!(locations, 0);
+            let photos: i64 =
+                conn.query_row("SELECT COUNT(*) FROM inventory_photos", [], |row| row.get(0))?;
+            assert_eq!(photos, 0);
+            let purchases: i64 =
+                conn.query_row("SELECT COUNT(*) FROM purchases", [], |row| row.get(0))?;
+            assert_eq!(purchases, 0);
+            let issue_n: i64 =
+                conn.query_row("SELECT COUNT(*) FROM issue_counters", [], |row| row.get(0))?;
+            assert_eq!(issue_n, 0);
+            let limits: i64 =
+                conn.query_row("SELECT COUNT(*) FROM activity_limits", [], |row| row.get(0))?;
+            assert_eq!(limits, 1);
+            assert!(!has_reset_password(conn)?);
+            assert!(!verify_reset_password(conn, "sekret12")?);
+            assert!(get_setting(conn, RESET_PASSWORD_PLAIN_KEY)?.is_none());
+            assert!(phrase_allows_wipe(WIPE_CONFIRM_PHRASE));
+            assert!(phrase_allows_wipe("  USUN MAGAZYN  "));
+            assert!(!phrase_allows_wipe("usun magazyn"));
+            assert!(!phrase_allows_wipe("USUN  MAGAZYN"));
+
+            save_rebrickable_account(
+                conn,
+                &RebrickableAccount {
+                    api_key: "key".into(),
+                    username: "user".into(),
+                    password: "secret".into(),
+                },
+            )?;
+            let stored = get_setting(conn, ACCOUNT_REBRICKABLE)?.expect("blob");
+            assert!(!stored.contains("secret"));
+            assert!(stored.starts_with("lw1."));
+            let status = connected_accounts_status(conn)?;
+            assert!(status.rebrickable.connected);
+            assert_eq!(status.rebrickable.username.as_deref(), Some("user"));
+            clear_rebrickable_account(conn)?;
+            assert!(!connected_accounts_status(conn)?.rebrickable.connected);
+
+            assert_eq!(get_currency(conn)?, "PLN");
+            assert_eq!(set_currency(conn, "eur")?, "EUR");
+            assert_eq!(get_currency(conn)?, "EUR");
+            assert_eq!(set_currency(conn, "xxx")?, "PLN");
+            assert!(!get_fx_enabled(conn)?);
+            assert_eq!(get_display_currency(conn)?, "PLN");
+            set_fx_enabled(conn, true)?;
+            set_display_currency(conn, "usd")?;
+            assert!(get_fx_enabled(conn)?);
+            assert_eq!(get_display_currency(conn)?, "USD");
+            assert_eq!(get_fx_interval_min(conn)?, 60);
+            assert_eq!(set_fx_interval_min(conn, 15)?, 15);
+            assert_eq!(get_fx_interval_min(conn)?, 15);
+            assert_eq!(set_fx_interval_min(conn, 7)?, 60);
+
+            save_klockoradar_account(
+                conn,
+                &KlockoradarAccount {
+                    email: "a@b.pl".into(),
+                    public_url: "klockoradar.pl/u/x".into(),
+                },
+            )?;
+            let kr = connected_accounts_status(conn)?.klockoradar;
+            assert!(kr.connected);
+            assert_eq!(kr.username.as_deref(), Some("a@b.pl"));
+            assert_eq!(
+                kr.public_url.as_deref(),
+                Some("https://klockoradar.pl/u/x")
+            );
+            set_setting(conn, ACCOUNT_KLOCKORADAR, r#"{"email":"old@x.pl"}"#)?;
+            let kr_old = connected_accounts_status(conn)?.klockoradar;
+            assert_eq!(kr_old.username.as_deref(), Some("old@x.pl"));
+            assert!(kr_old.public_url.is_none());
+            Ok(())
+        })
+        .unwrap();
+    }
+}

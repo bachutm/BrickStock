@@ -1,0 +1,768 @@
+use super::purchases::{self, PurchaseSummary};
+use super::sales::{self, SaleSummary};
+use super::DbError;
+
+/// Wirtualny magazyn Wanted w raportach (nie ma wiersza w `locations`).
+pub const WANTED_WAREHOUSE_ID: i64 = -1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriceSource {
+    Stored,
+    Bricklink,
+    Brickowl,
+}
+
+impl PriceSource {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("bricklink") => Self::Bricklink,
+            Some("brickowl") => Self::Brickowl,
+            _ => Self::Stored,
+        }
+    }
+}
+use lego_domain::{unrealized_spread, ItemStatus};
+use rusqlite::{Connection, OptionalExtension};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardStats {
+    pub product_count: i64,
+    pub in_warehouse_count: i64,
+    pub sold_count: i64,
+    pub stock_purchase_value_grosze: i64,
+    pub stock_market_value_grosze: i64,
+    pub unrealized_spread_grosze: i64,
+    pub realized_profit_grosze: i64,
+    pub recent_purchases: Vec<PurchaseSummary>,
+    pub recent_sales: Vec<SaleSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinancialReport {
+    pub location_id: Option<i64>,
+    pub location_name: Option<String>,
+    pub stock_purchase_value_grosze: i64,
+    pub stock_market_value_grosze: i64,
+    pub unrealized_spread_grosze: i64,
+    pub realized_profit_grosze: i64,
+    pub sales_count: i64,
+    pub sales_revenue_grosze: i64,
+    pub sales_commission_grosze: i64,
+    pub sales_shipping_grosze: i64,
+    pub sales_packaging_grosze: i64,
+    pub sales_other_grosze: i64,
+    pub in_warehouse_count: i64,
+    pub sold_count: i64,
+    pub by_channel: Vec<ChannelStat>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WarehouseReportRow {
+    pub location_id: Option<i64>,
+    pub location_name: String,
+    pub in_warehouse_count: i64,
+    pub sold_count: i64,
+    pub stock_purchase_value_grosze: i64,
+    pub stock_market_value_grosze: i64,
+    pub unrealized_spread_grosze: i64,
+    pub realized_profit_grosze: i64,
+    pub sales_count: i64,
+    pub sales_revenue_grosze: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelStat {
+    pub channel: String,
+    pub sales_count: i64,
+    pub revenue_grosze: i64,
+    pub result_grosze: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StockMovementRow {
+    pub id: i64,
+    pub inventory_item_id: i64,
+    pub instance_number: String,
+    pub product_sku: String,
+    pub product_name: String,
+    pub movement_type: String,
+    pub from_status: Option<String>,
+    pub to_status: Option<String>,
+    pub from_location_id: Option<i64>,
+    pub from_location_name: Option<String>,
+    pub to_location_id: Option<i64>,
+    pub to_location_name: Option<String>,
+    pub reference_type: Option<String>,
+    pub reference_id: Option<i64>,
+    pub is_csv_import: bool,
+    pub note: Option<String>,
+    pub created_at: String,
+    #[serde(default)]
+    pub doc_number: Option<String>,
+}
+
+pub fn dashboard_stats(conn: &Connection) -> Result<DashboardStats, DbError> {
+    let product_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM products", [], |row| row.get(0))?;
+    let counts = stock_counts(conn, LocationScope::All)?;
+    let values = stock_values(conn, LocationScope::All, PriceSource::Stored)?;
+    let realized_profit_grosze: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(si.result_grosze), 0)
+         FROM sale_items si
+         JOIN sales s ON s.id = si.sale_id
+         WHERE s.reversed_at IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    let unrealized_spread_grosze = unrealized_spread(
+        values.market_grosze,
+        values.purchase_grosze,
+    )
+    .map_err(|_| DbError::Business("Przepełnienie obliczeń potencjalnego zysku".into()))?;
+
+    Ok(DashboardStats {
+        product_count,
+        in_warehouse_count: counts.in_warehouse,
+        sold_count: counts.sold,
+        stock_purchase_value_grosze: values.purchase_grosze,
+        stock_market_value_grosze: values.market_grosze,
+        unrealized_spread_grosze,
+        realized_profit_grosze,
+        recent_purchases: purchases::list_purchases(conn, 5)?,
+        recent_sales: sales::list_sales(conn, 5)?,
+    })
+}
+
+pub fn financial_report(
+    conn: &Connection,
+    location_id: Option<i64>,
+    price_source: PriceSource,
+) -> Result<FinancialReport, DbError> {
+    if location_id == Some(WANTED_WAREHOUSE_ID) {
+        return wanted_financial_report(conn, price_source);
+    }
+
+    let location_name = match location_id {
+        Some(id) => {
+            let name: Option<String> = conn
+                .query_row("SELECT name FROM locations WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if name.is_none() {
+                return Err(DbError::Business(format!("Nie znaleziono magazynu #{id}")));
+            }
+            name
+        }
+        None => None,
+    };
+
+    let scope = match location_id {
+        Some(id) => LocationScope::Location(id),
+        None => LocationScope::All,
+    };
+    let counts = stock_counts(conn, scope)?;
+    let values = stock_values(conn, scope, price_source)?;
+    let unrealized_spread_grosze = unrealized_spread(
+        values.market_grosze,
+        values.purchase_grosze,
+    )
+    .map_err(|_| DbError::Business("Przepełnienie obliczeń potencjalnego zysku".into()))?;
+
+    let sales = sales_stats(conn, scope)?;
+    let by_channel = channel_stats(conn, scope)?;
+
+    Ok(FinancialReport {
+        location_id,
+        location_name,
+        stock_purchase_value_grosze: values.purchase_grosze,
+        stock_market_value_grosze: values.market_grosze,
+        unrealized_spread_grosze,
+        realized_profit_grosze: sales.realized_profit_grosze,
+        sales_count: sales.sales_count,
+        sales_revenue_grosze: sales.sales_revenue_grosze,
+        sales_commission_grosze: sales.commission_grosze,
+        sales_shipping_grosze: sales.shipping_grosze,
+        sales_packaging_grosze: sales.packaging_grosze,
+        sales_other_grosze: sales.other_grosze,
+        in_warehouse_count: counts.in_warehouse,
+        sold_count: counts.sold,
+        by_channel,
+    })
+}
+
+pub fn warehouse_reports(
+    conn: &Connection,
+    price_source: PriceSource,
+) -> Result<Vec<WarehouseReportRow>, DbError> {
+    let mut out = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT id, name FROM locations ORDER BY name COLLATE NOCASE ASC",
+    )?;
+    let locations = stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for location in locations {
+        let (id, name) = location?;
+        out.push(warehouse_row(
+            conn,
+            Some(id),
+            name,
+            LocationScope::Location(id),
+            price_source,
+        )?);
+    }
+
+    let null_counts = stock_counts(conn, LocationScope::Unassigned)?;
+    let null_sales = sales_stats(conn, LocationScope::Unassigned)?;
+    if null_counts.in_warehouse > 0 || null_counts.sold > 0 || null_sales.sales_count > 0 {
+        out.push(warehouse_row(
+            conn,
+            None,
+            "Bez magazynu".into(),
+            LocationScope::Unassigned,
+            price_source,
+        )?);
+    }
+    out.push(wanted_warehouse_row(conn, price_source)?);
+    Ok(out)
+}
+
+fn wanted_financial_report(
+    conn: &Connection,
+    price_source: PriceSource,
+) -> Result<FinancialReport, DbError> {
+    let row = wanted_warehouse_row(conn, price_source)?;
+    Ok(FinancialReport {
+        location_id: Some(WANTED_WAREHOUSE_ID),
+        location_name: Some(row.location_name),
+        stock_purchase_value_grosze: row.stock_purchase_value_grosze,
+        stock_market_value_grosze: row.stock_market_value_grosze,
+        unrealized_spread_grosze: row.unrealized_spread_grosze,
+        realized_profit_grosze: row.realized_profit_grosze,
+        sales_count: row.sales_count,
+        sales_revenue_grosze: row.sales_revenue_grosze,
+        sales_commission_grosze: 0,
+        sales_shipping_grosze: 0,
+        sales_packaging_grosze: 0,
+        sales_other_grosze: 0,
+        in_warehouse_count: row.in_warehouse_count,
+        sold_count: row.sold_count,
+        by_channel: Vec::new(),
+    })
+}
+
+fn wanted_warehouse_row(
+    conn: &Connection,
+    price_source: PriceSource,
+) -> Result<WarehouseReportRow, DbError> {
+    let market_col = match price_source {
+        PriceSource::Brickowl => "bo_price_grosze",
+        _ => "bl_price_grosze",
+    };
+    let sql = format!(
+        "SELECT COALESCE(SUM(wanted_qty), 0),
+                COALESCE(SUM(wanted_price_grosze * wanted_qty), 0),
+                COALESCE(SUM({market_col} * wanted_qty), 0)
+         FROM products WHERE wanted = 1"
+    );
+    let (count, planned, bl): (i64, i64, i64) = conn.query_row(&sql, [], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    Ok(WarehouseReportRow {
+        location_id: Some(WANTED_WAREHOUSE_ID),
+        location_name: "Lista życzeń".into(),
+        in_warehouse_count: count,
+        sold_count: 0,
+        stock_purchase_value_grosze: planned,
+        stock_market_value_grosze: bl,
+        unrealized_spread_grosze: 0,
+        realized_profit_grosze: 0,
+        sales_count: 0,
+        sales_revenue_grosze: 0,
+    })
+}
+
+fn warehouse_row(
+    conn: &Connection,
+    location_id: Option<i64>,
+    location_name: String,
+    scope: LocationScope,
+    price_source: PriceSource,
+) -> Result<WarehouseReportRow, DbError> {
+    let counts = stock_counts(conn, scope)?;
+    let values = stock_values(conn, scope, price_source)?;
+    let sales = sales_stats(conn, scope)?;
+    let unrealized_spread_grosze = unrealized_spread(values.market_grosze, values.purchase_grosze)
+        .map_err(|_| DbError::Business("Przepełnienie obliczeń potencjalnego zysku".into()))?;
+    Ok(WarehouseReportRow {
+        location_id,
+        location_name,
+        in_warehouse_count: counts.in_warehouse,
+        sold_count: counts.sold,
+        stock_purchase_value_grosze: values.purchase_grosze,
+        stock_market_value_grosze: values.market_grosze,
+        unrealized_spread_grosze,
+        realized_profit_grosze: sales.realized_profit_grosze,
+        sales_count: sales.sales_count,
+        sales_revenue_grosze: sales.sales_revenue_grosze,
+    })
+}
+
+pub fn list_stock_movements(
+    conn: &Connection,
+    limit: i64,
+    inventory_item_id: Option<i64>,
+) -> Result<Vec<StockMovementRow>, DbError> {
+    let mut sql = String::from(
+        "SELECT m.id, m.inventory_item_id, i.instance_number, p.sku, p.name, m.movement_type,
+                m.from_status, m.to_status, m.from_location_id, fl.name, m.to_location_id, tl.name,
+                m.reference_type, m.reference_id,
+                CASE
+                  WHEN m.reference_type = 'purchase'
+                       AND (purch.order_number LIKE 'IMPORT-%' OR purch.order_number LIKE 'CSV %' OR purch.order_number LIKE 'XML %')
+                  THEN 1 ELSE 0
+                END AS is_csv_import,
+                m.note, m.created_at,
+                CASE
+                  WHEN m.reference_type = 'purchase' THEN purch.order_number
+                  WHEN m.movement_type = 'SALE' THEN sale.issue_number
+                  WHEN m.reference_type = 'sale_undo' THEN sale.reverse_number
+                  ELSE NULL
+                END AS doc_number
+         FROM stock_movements m
+         JOIN inventory_items i ON i.id = m.inventory_item_id
+         JOIN products p ON p.id = i.product_id
+         LEFT JOIN locations fl ON fl.id = m.from_location_id
+         LEFT JOIN locations tl ON tl.id = m.to_location_id
+         LEFT JOIN purchases purch
+           ON m.reference_type = 'purchase' AND purch.id = m.reference_id
+         LEFT JOIN sales sale
+           ON sale.id = m.reference_id
+          AND m.reference_type IN ('sale', 'sale_undo', 'sale_edit')
+         WHERE 1 = 1",
+    );
+    let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+    if let Some(item_id) = inventory_item_id {
+        sql.push_str(" AND m.inventory_item_id = ?");
+        values.push(Box::new(item_id));
+    }
+    sql.push_str(" ORDER BY m.created_at DESC, m.id DESC LIMIT ?");
+    values.push(Box::new(limit));
+
+    let mut stmt = conn.prepare(&sql)?;
+    let params_refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
+    let rows = stmt.query_map(params_refs.as_slice(), |row| {
+        let is_csv: i64 = row.get(14)?;
+        Ok(StockMovementRow {
+            id: row.get(0)?,
+            inventory_item_id: row.get(1)?,
+            instance_number: row.get(2)?,
+            product_sku: row.get(3)?,
+            product_name: row.get(4)?,
+            movement_type: row.get(5)?,
+            from_status: row.get(6)?,
+            to_status: row.get(7)?,
+            from_location_id: row.get(8)?,
+            from_location_name: row.get(9)?,
+            to_location_id: row.get(10)?,
+            to_location_name: row.get(11)?,
+            reference_type: row.get(12)?,
+            reference_id: row.get(13)?,
+            is_csv_import: is_csv != 0,
+            note: row.get(15)?,
+            created_at: row.get(16)?,
+            doc_number: row.get(17)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+pub fn delete_stock_movement(conn: &Connection, id: i64) -> Result<bool, DbError> {
+    let changed = conn.execute("DELETE FROM stock_movements WHERE id = ?1", [id])?;
+    Ok(changed > 0)
+}
+
+pub fn update_market_value(
+    conn: &Connection,
+    inventory_item_id: i64,
+    market_value_grosze: i64,
+    note: Option<&str>,
+) -> Result<(), DbError> {
+    if market_value_grosze < 0 {
+        return Err(DbError::Business(
+            "Wartość rynkowa nie może być ujemna".into(),
+        ));
+    }
+
+    let (status, current): (String, i64) = conn.query_row(
+        "SELECT status, market_value_grosze FROM inventory_items WHERE id = ?1",
+        [inventory_item_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    let parsed = ItemStatus::parse(&status)
+        .ok_or_else(|| DbError::Business(format!("Nieprawidłowy status: {status}")))?;
+    if parsed == ItemStatus::Sold {
+        return Err(DbError::Business(
+            "Nie można wyceniać sprzedanego egzemplarza".into(),
+        ));
+    }
+
+    if current == market_value_grosze {
+        return Ok(());
+    }
+
+    let effective_note = note.unwrap_or("aktualizacja wyceny rynkowej");
+
+    conn.execute(
+        "UPDATE inventory_items
+         SET market_value_grosze = ?1, updated_at = datetime('now')
+         WHERE id = ?2",
+        rusqlite::params![market_value_grosze, inventory_item_id],
+    )?;
+    conn.execute(
+        "INSERT INTO price_history (inventory_item_id, market_value_grosze, note)
+         VALUES (?1, ?2, ?3)",
+        rusqlite::params![
+            inventory_item_id,
+            market_value_grosze,
+            effective_note
+        ],
+    )?;
+    // Żeby "Historia" pokazywała całą aktywność również od strony wycen.
+    conn.execute(
+        "INSERT INTO stock_movements (
+            inventory_item_id, movement_type,
+            reference_type, reference_id, note
+         ) VALUES (?1, 'ADJUSTMENT', 'market_value', ?1, ?2)",
+        rusqlite::params![inventory_item_id, effective_note],
+    )?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum LocationScope {
+    All,
+    Location(i64),
+    Unassigned,
+}
+
+struct StockCounts {
+    in_warehouse: i64,
+    sold: i64,
+}
+
+struct StockValues {
+    purchase_grosze: i64,
+    market_grosze: i64,
+}
+
+struct SalesStats {
+    realized_profit_grosze: i64,
+    sales_count: i64,
+    sales_revenue_grosze: i64,
+    commission_grosze: i64,
+    shipping_grosze: i64,
+    packaging_grosze: i64,
+    other_grosze: i64,
+}
+
+fn location_clause(scope: LocationScope, alias: &str) -> (String, Option<i64>) {
+    match scope {
+        LocationScope::All => (String::new(), None),
+        LocationScope::Location(id) => (format!(" AND {alias}.location_id = ?"), Some(id)),
+        LocationScope::Unassigned => (format!(" AND {alias}.location_id IS NULL"), None),
+    }
+}
+
+fn stock_counts(conn: &Connection, scope: LocationScope) -> Result<StockCounts, DbError> {
+    let (clause, param) = location_clause(scope, "inventory_items");
+    let in_sql = format!(
+        "SELECT COUNT(*) FROM inventory_items WHERE status IN ('IN_STOCK', 'RESERVED'){clause}"
+    );
+    let sold_sql =
+        format!("SELECT COUNT(*) FROM inventory_items WHERE status = 'SOLD'{clause}");
+    let in_warehouse: i64 = match param {
+        Some(id) => conn.query_row(&in_sql, [id], |row| row.get(0))?,
+        None => conn.query_row(&in_sql, [], |row| row.get(0))?,
+    };
+    let sold: i64 = match param {
+        Some(id) => conn.query_row(&sold_sql, [id], |row| row.get(0))?,
+        None => conn.query_row(&sold_sql, [], |row| row.get(0))?,
+    };
+    Ok(StockCounts {
+        in_warehouse,
+        sold,
+    })
+}
+
+fn stock_values(
+    conn: &Connection,
+    scope: LocationScope,
+    price_source: PriceSource,
+) -> Result<StockValues, DbError> {
+    let (clause, param) = location_clause(scope, "inventory_items");
+    let market = match price_source {
+        PriceSource::Bricklink => {
+            "COALESCE(products.bl_price_grosze, inventory_items.market_value_grosze)"
+        }
+        PriceSource::Brickowl => {
+            "COALESCE(products.bo_price_grosze, inventory_items.market_value_grosze)"
+        }
+        PriceSource::Stored => "inventory_items.market_value_grosze",
+    };
+    let sql = format!(
+        "SELECT COALESCE(SUM(inventory_items.purchase_price_grosze), 0),
+                COALESCE(SUM({market}), 0)
+         FROM inventory_items
+         JOIN products ON products.id = inventory_items.product_id
+         WHERE inventory_items.status IN ('IN_STOCK', 'RESERVED'){clause}"
+    );
+    let (purchase_grosze, market_grosze): (i64, i64) = match param {
+        Some(id) => conn.query_row(&sql, [id], |row| Ok((row.get(0)?, row.get(1)?)))?,
+        None => conn.query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?,
+    };
+    Ok(StockValues {
+        purchase_grosze,
+        market_grosze,
+    })
+}
+
+fn sales_stats(conn: &Connection, scope: LocationScope) -> Result<SalesStats, DbError> {
+    let (clause, param) = location_clause(scope, "i");
+    let sql = format!(
+        "SELECT COALESCE(SUM(si.result_grosze), 0),
+                COUNT(*),
+                COALESCE(SUM(si.sale_price_grosze), 0),
+                COALESCE(SUM(si.commission_grosze), 0),
+                COALESCE(SUM(si.shipping_cost_grosze), 0),
+                COALESCE(SUM(si.packaging_cost_grosze), 0),
+                COALESCE(SUM(si.other_costs_grosze), 0)
+         FROM sale_items si
+         JOIN inventory_items i ON i.id = si.inventory_item_id
+         JOIN sales s ON s.id = si.sale_id
+         WHERE s.reversed_at IS NULL{clause}"
+    );
+    let row_vals = |row: &rusqlite::Row<'_>| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+            row.get(6)?,
+        ))
+    };
+    let (
+        realized_profit_grosze,
+        sales_count,
+        sales_revenue_grosze,
+        commission_grosze,
+        shipping_grosze,
+        packaging_grosze,
+        other_grosze,
+    ): (i64, i64, i64, i64, i64, i64, i64) = match param {
+        Some(id) => conn.query_row(&sql, [id], row_vals)?,
+        None => conn.query_row(&sql, [], row_vals)?,
+    };
+    Ok(SalesStats {
+        realized_profit_grosze,
+        sales_count,
+        sales_revenue_grosze,
+        commission_grosze,
+        shipping_grosze,
+        packaging_grosze,
+        other_grosze,
+    })
+}
+
+fn channel_stats(conn: &Connection, scope: LocationScope) -> Result<Vec<ChannelStat>, DbError> {
+    let (clause, param) = location_clause(scope, "i");
+    let sql = format!(
+        "SELECT COALESCE(NULLIF(TRIM(s.channel), ''), 'bez kanału') AS channel,
+                COUNT(*) AS sales_count,
+                COALESCE(SUM(si.sale_price_grosze), 0) AS revenue,
+                COALESCE(SUM(si.result_grosze), 0) AS result
+         FROM sales s
+         JOIN sale_items si ON si.sale_id = s.id
+         JOIN inventory_items i ON i.id = si.inventory_item_id
+         WHERE s.reversed_at IS NULL{clause}
+         GROUP BY channel
+         ORDER BY result DESC, channel ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let map_row = |row: &rusqlite::Row<'_>| {
+        Ok(ChannelStat {
+            channel: row.get(0)?,
+            sales_count: row.get(1)?,
+            revenue_grosze: row.get(2)?,
+            result_grosze: row.get(3)?,
+        })
+    };
+    let mut by_channel = Vec::new();
+    if let Some(id) = param {
+        for row in stmt.query_map([id], map_row)? {
+            by_channel.push(row?);
+        }
+    } else {
+        for row in stmt.query_map([], map_row)? {
+            by_channel.push(row?);
+        }
+    }
+    Ok(by_channel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::inventory::{allocate_instance_number, insert_item};
+    use crate::db::products::insert_product;
+    use crate::db::sales::create_sale;
+    use crate::db::Database;
+    use crate::validation::{
+        validate_inventory_create, validate_product_input, validate_sale_input, CustomerDraft,
+        InventoryCreateInput, ProductInput, SaleInput,
+    };
+
+    #[test]
+    fn dashboard_separates_realized_and_unrealized() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let product_id = insert_product(
+                conn,
+                &validate_product_input(&ProductInput {
+                    sku: "75301".into(),
+                    name: "X-Wing".into(),
+                    product_type: "SET".into(),
+                    series: None,
+                    release_year: None,
+                    piece_count: None,
+                    image_path: None,
+                    description: None,
+                    notes: None,
+                    wanted: false,
+                    wanted_price_grosze: None,
+                    wanted_qty: None,
+                })
+                .unwrap(),
+            )?;
+
+            let make_item = |conn: &Connection, cost: i64, market: i64| -> Result<i64, DbError> {
+                let number = allocate_instance_number(conn, product_id)?;
+                let input = validate_inventory_create(&InventoryCreateInput {
+                    product_id,
+                    purchase_price_grosze: cost,
+                    purchase_date: Some("2024-01-01".into()),
+                    purchase_source: None,
+                    condition_label: None,
+                    market_value_grosze: market,
+                    location_id: None,
+                    status: Some("IN_STOCK".into()),
+                    notes: None,
+                })
+                .unwrap();
+                insert_item(conn, &input, &number)
+            };
+
+            let sold_id = make_item(conn, 10_000, 12_000)?;
+            make_item(conn, 5_000, 8_000)?; // stays in stock
+
+            create_sale(
+                conn,
+                &validate_sale_input(&SaleInput {
+                    inventory_item_id: sold_id,
+                    sale_date: "2024-09-01".into(),
+                    channel: Some("Allegro".into()),
+                    sale_price_grosze: 20_000,
+                    commission_grosze: 1_000,
+                    shipping_cost_grosze: 500,
+                    packaging_cost_grosze: 0,
+                    other_costs_grosze: 0,
+                    notes: None,
+                    customer_id: None,
+                    customer: Some(CustomerDraft {
+                        name: "Klient test".into(),
+                        ..Default::default()
+                    }),
+                    gift_inventory_item_ids: vec![],
+                    payment_method: None,
+                    shipping_method: None,
+                })
+                .unwrap(),
+            )?;
+
+            let stats = dashboard_stats(conn)?;
+            assert_eq!(stats.in_warehouse_count, 1);
+            assert_eq!(stats.sold_count, 1);
+            assert_eq!(stats.stock_purchase_value_grosze, 5_000);
+            assert_eq!(stats.stock_market_value_grosze, 8_000);
+            assert_eq!(stats.unrealized_spread_grosze, 3_000);
+            // 20000 - 10000 - 1000 - 500 = 8500
+            assert_eq!(stats.realized_profit_grosze, 8_500);
+
+            let report = financial_report(conn, None, PriceSource::Stored)?;
+            assert_eq!(report.by_channel.len(), 1);
+            assert_eq!(report.by_channel[0].result_grosze, 8_500);
+            assert_eq!(report.sales_revenue_grosze, 20_000);
+            assert_eq!(report.sales_commission_grosze, 1_000);
+            assert_eq!(report.sales_shipping_grosze, 500);
+            assert_eq!(report.sales_packaging_grosze, 0);
+            assert_eq!(report.sales_other_grosze, 0);
+
+            let err = update_market_value(conn, sold_id, 1, None).unwrap_err();
+            assert!(matches!(err, DbError::Business(_)));
+
+            let stock_id: i64 = conn.query_row(
+                "SELECT id FROM inventory_items WHERE status = 'IN_STOCK'",
+                [],
+                |row| row.get(0),
+            )?;
+            update_market_value(conn, stock_id, 9_000, Some("test"))?;
+            let stats2 = dashboard_stats(conn)?;
+            assert_eq!(stats2.stock_market_value_grosze, 9_000);
+            assert_eq!(stats2.unrealized_spread_grosze, 4_000);
+
+            crate::db::products::mark_wanted(conn, product_id, true, Some(4_200))?;
+            let warehouses = warehouse_reports(conn, PriceSource::Stored)?;
+            let wanted = warehouses
+                .iter()
+                .find(|row| row.location_id == Some(WANTED_WAREHOUSE_ID))
+                .expect("wanted warehouse");
+            assert_eq!(wanted.in_warehouse_count, 1);
+            assert_eq!(wanted.stock_purchase_value_grosze, 4_200);
+            assert_eq!(wanted.stock_market_value_grosze, 0);
+            let wanted_report = financial_report(conn, Some(WANTED_WAREHOUSE_ID), PriceSource::Stored)?;
+            assert_eq!(wanted_report.in_warehouse_count, 1);
+            assert_eq!(wanted_report.stock_purchase_value_grosze, 4_200);
+
+            conn.execute(
+                "UPDATE products SET wanted_qty = 2 WHERE id = ?1",
+                [product_id],
+            )?;
+            let wanted_qty = warehouse_reports(conn, PriceSource::Stored)?
+                .into_iter()
+                .find(|row| row.location_id == Some(WANTED_WAREHOUSE_ID))
+                .expect("wanted warehouse");
+            assert_eq!(wanted_qty.in_warehouse_count, 2);
+            assert_eq!(wanted_qty.stock_purchase_value_grosze, 8_400);
+            let wanted_qty_report =
+                financial_report(conn, Some(WANTED_WAREHOUSE_ID), PriceSource::Stored)?;
+            assert_eq!(wanted_qty_report.in_warehouse_count, 2);
+            assert_eq!(wanted_qty_report.stock_purchase_value_grosze, 8_400);
+            Ok(())
+        })
+        .unwrap();
+    }
+}

@@ -1,0 +1,197 @@
+mod commands;
+mod db;
+mod services;
+mod validation;
+
+pub use lego_domain::{realized_result, ItemStatus};
+
+use db::Database;
+use tauri::{Emitter, Manager};
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
+            std::fs::create_dir_all(&data_dir)?;
+            let config_dir = app.path().app_config_dir().map_err(|err| err.to_string())?;
+            std::fs::create_dir_all(&config_dir)?;
+            let layout = db::layout::resolve(&config_dir, &data_dir);
+            let db_path = std::path::PathBuf::from(&layout.db_path);
+            let secrets_dir = std::path::PathBuf::from(&layout.secrets_dir);
+            let backups_dir = std::path::PathBuf::from(&layout.backups_dir);
+            if let Some(parent) = db_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+            }
+            std::fs::create_dir_all(&secrets_dir).map_err(|err| err.to_string())?;
+            std::fs::create_dir_all(&backups_dir).map_err(|err| err.to_string())?;
+            let database = Database::open_with_layout(&db_path, &secrets_dir, &backups_dir)
+                .map_err(|err| err.to_string())?;
+            if let Err(err) = database.create_startup_backup() {
+                eprintln!("auto-backup przy starcie: {err}");
+            }
+            app.manage(database);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.maximize();
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.emit("app-close-requested", ());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::db_status,
+            commands::open_external_url,
+            commands::products::count_products,
+            commands::products::list_products,
+            commands::products::list_wishlist,
+            commands::products::mark_wanted,
+            commands::products::get_product,
+            commands::products::create_product,
+            commands::products::update_product,
+            commands::products::delete_product,
+            commands::products::list_custom_product_types,
+            commands::products::create_custom_product_type,
+            commands::products::delete_custom_product_type,
+            commands::inventory::inventory_counts,
+            commands::inventory::list_inventory,
+            commands::inventory::get_inventory_item,
+            commands::inventory::preview_instance_number,
+            commands::inventory::create_inventory_item,
+            commands::inventory::update_inventory_item,
+            commands::inventory::delete_inventory_item,
+            commands::inventory::list_inventory_photos,
+            commands::inventory::get_inventory_photo,
+            commands::inventory::read_catalog_image,
+            commands::inventory::add_inventory_photo,
+            commands::inventory::delete_inventory_photo,
+            commands::inventory::list_item_price_history,
+            commands::inventory::list_product_price_history,
+            commands::purchases::list_purchases,
+            commands::purchases::get_purchase,
+            commands::purchases::create_purchase,
+            commands::purchases::update_purchase_meta,
+            commands::receipts::create_receipt,
+            commands::sales::list_sales,
+            commands::sales::get_sale,
+            commands::sales::create_sale,
+            commands::sales::update_sale,
+            commands::sales::undo_sale,
+            commands::sales::realized_profit_total,
+            commands::customers::list_customers,
+            commands::customers::create_customer,
+            commands::customers::update_customer,
+            commands::customers::delete_customer,
+            commands::customers::set_customer_banned,
+            commands::customers::list_customer_sales,
+            commands::customers::set_sale_customer_rating,
+            commands::reports::dashboard_stats,
+            commands::reports::financial_report,
+            commands::reports::warehouse_reports,
+            commands::reports::list_stock_movements,
+            commands::reports::delete_stock_movement,
+            commands::reports::update_market_value,
+            commands::locations::list_locations,
+            commands::locations::create_location,
+            commands::locations::update_location,
+            commands::locations::delete_location,
+            commands::locations::move_item_location,
+            commands::backup::data_paths,
+            commands::backup::export_database,
+            commands::backup::create_local_backup,
+            commands::backup::create_auto_backup,
+            commands::backup::list_local_backups,
+            commands::backup::delete_local_backup,
+            commands::backup::restore_database,
+            commands::backup::set_backups_dir,
+            commands::backup::set_catalog_images_dir,
+            commands::backup::get_backup_keep,
+            commands::backup::set_backup_keep,
+            commands::backup::apply_data_paths,
+            commands::accounting::accounting_config,
+            commands::accounting::set_accounting_config,
+            commands::accounting::accounting_dashboard,
+            commands::accounting::list_accounting_sales,
+            commands::accounting::update_accounting_sale,
+            commands::accounting::list_accounting_purchases,
+            commands::accounting::update_accounting_purchase,
+            commands::accounting::delete_accounting_purchase,
+            commands::accounting::delete_accounting_purchases,
+            commands::accounting::delete_accounting_purchases_filtered,
+            commands::accounting::list_accounting_costs,
+            commands::accounting::create_accounting_cost,
+            commands::accounting::update_accounting_cost,
+            commands::accounting::delete_accounting_cost,
+            commands::accounting::accounting_profitability,
+            commands::accounting::simulate_accounting_price,
+            commands::accounting::pit36_report,
+            commands::accounting::export_pit36,
+            commands::accounting::list_activity_limits,
+            commands::accounting::upsert_activity_limit,
+            commands::accounting::list_accounting_docs,
+            commands::accounting::add_accounting_doc,
+            commands::accounting::delete_accounting_doc,
+            commands::accounting::list_accounting_audit,
+            commands::import_csv::preview_klockoradar_csv,
+            commands::import_csv::import_klockoradar_csv,
+            commands::import_csv::undo_csv_import,
+            commands::import_csv::export_klockoradar_csv,
+            commands::import_csv::list_csv_imports,
+            commands::exchange::export_rebrickable_csv,
+            commands::exchange::preview_rebrickable_csv,
+            commands::exchange::import_rebrickable_csv,
+            commands::exchange::export_bricklink_xml,
+            commands::exchange::preview_bricklink_xml,
+            commands::exchange::import_bricklink_xml,
+            commands::settings::has_reset_password,
+            commands::settings::set_reset_password,
+            commands::settings::issue_reset_recovery_code,
+            commands::settings::reset_application,
+            commands::settings::reset_application_forgot,
+            commands::settings::get_app_currency,
+            commands::settings::set_app_currency,
+            commands::settings::get_display_currency,
+            commands::settings::set_display_currency,
+            commands::settings::get_fx_enabled,
+            commands::settings::set_fx_enabled,
+            commands::settings::get_fx_interval_min,
+            commands::settings::set_fx_interval_min,
+            commands::settings::fetch_fx_quote,
+            commands::settings::connected_accounts_status,
+            commands::settings::save_bricklink_account,
+            commands::settings::clear_bricklink_account,
+            commands::settings::save_rebrickable_account,
+            commands::settings::clear_rebrickable_account,
+            commands::settings::save_brickowl_account,
+            commands::settings::clear_brickowl_account,
+            commands::settings::save_klockoradar_account,
+            commands::settings::clear_klockoradar_account,
+            commands::settings::test_bricklink_connection,
+            commands::settings::test_rebrickable_connection,
+            commands::settings::test_brickowl_connection,
+            commands::settings::get_seller_profile,
+            commands::settings::set_seller_profile,
+            commands::settings::fetch_catalog_photos_for_skus,
+            commands::settings::fetch_import_minifig_skus,
+            commands::settings::lookup_catalog_sku,
+            commands::settings::lookup_set_minifigs,
+            commands::settings::add_minifigs_from_sets,
+            commands::settings::refresh_wanted_prices,
+            commands::settings::refresh_wanted_prices_brickowl,
+            commands::settings::refresh_inventory_prices,
+            commands::settings::refresh_inventory_prices_brickowl,
+            commands::settings::save_price_correction,
+            commands::settings::list_price_corrections,
+            commands::settings::request_api_cancel,
+            commands::settings::clear_api_cancel,
+            commands::settings::get_api_quota_status,
+        ])
+        .run(tauri::generate_context!())
+        .expect("błąd startu aplikacji");
+}

@@ -1,0 +1,426 @@
+use crate::commands::CommandError;
+use crate::db::Database;
+use crate::services::external_api::{
+    self, CatalogLookupResult, ConnectionTestResult, FxQuote, MinifigAddResult, SetMinifig,
+    SetMinifigJob,
+};
+use crate::services::settings::{
+    self, BrickLinkAccount, BrickOwlAccount, ConnectedAccountsStatus, KlockoradarAccount,
+    RebrickableAccount, SellerProfile,
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiProgressPayload {
+    current: i64,
+    total: i64,
+    sku: String,
+    kind: String,
+}
+
+fn emit_api_progress(app: &AppHandle, current: i64, total: i64, sku: &str, kind: &str) {
+    let _ = app.emit(
+        "api-progress",
+        ApiProgressPayload {
+            current,
+            total,
+            sku: sku.to_string(),
+            kind: kind.to_string(),
+        },
+    );
+}
+
+#[tauri::command]
+pub fn request_api_cancel() -> Result<(), CommandError> {
+    crate::db::api_cancel::request_cancel();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_api_cancel() -> Result<(), CommandError> {
+    crate::db::api_cancel::clear_cancel();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_api_quota_status(
+    db: State<'_, Database>,
+) -> Result<Vec<crate::db::api_quota::QuotaStatus>, CommandError> {
+    Ok(db.with_conn(crate::db::api_quota::status_all)?)
+}
+
+#[tauri::command]
+pub fn has_reset_password(db: State<'_, Database>) -> Result<bool, CommandError> {
+    Ok(settings::has_reset_password(&db)?)
+}
+
+#[tauri::command]
+pub fn set_reset_password(
+    db: State<'_, Database>,
+    password: String,
+    current_password: Option<String>,
+) -> Result<(), CommandError> {
+    Ok(settings::set_reset_password(&db, password, current_password)?)
+}
+
+#[tauri::command]
+pub fn issue_reset_recovery_code(
+    db: State<'_, Database>,
+    current_password: String,
+) -> Result<String, CommandError> {
+    Ok(settings::issue_reset_recovery_code(&db, current_password)?)
+}
+
+#[tauri::command]
+pub fn reset_application(
+    db: State<'_, Database>,
+    password: String,
+    delete_backups: bool,
+) -> Result<(), CommandError> {
+    Ok(settings::reset_application(&db, password, delete_backups)?)
+}
+
+#[tauri::command]
+pub fn reset_application_forgot(
+    db: State<'_, Database>,
+    phrase: String,
+    delete_backups: bool,
+) -> Result<(), CommandError> {
+    Ok(settings::reset_application_forgot(
+        &db,
+        phrase,
+        delete_backups,
+    )?)
+}
+
+#[tauri::command]
+pub fn get_app_currency(db: State<'_, Database>) -> Result<String, CommandError> {
+    Ok(settings::get_currency(&db)?)
+}
+
+#[tauri::command]
+pub fn set_app_currency(
+    db: State<'_, Database>,
+    code: String,
+) -> Result<String, CommandError> {
+    Ok(settings::set_currency(&db, code)?)
+}
+
+#[tauri::command]
+pub fn get_display_currency(db: State<'_, Database>) -> Result<String, CommandError> {
+    Ok(settings::get_display_currency(&db)?)
+}
+
+#[tauri::command]
+pub fn set_display_currency(
+    db: State<'_, Database>,
+    code: String,
+) -> Result<String, CommandError> {
+    Ok(settings::set_display_currency(&db, code)?)
+}
+
+#[tauri::command]
+pub fn get_fx_enabled(db: State<'_, Database>) -> Result<bool, CommandError> {
+    Ok(settings::get_fx_enabled(&db)?)
+}
+
+#[tauri::command]
+pub fn set_fx_enabled(db: State<'_, Database>, enabled: bool) -> Result<bool, CommandError> {
+    Ok(settings::set_fx_enabled(&db, enabled)?)
+}
+
+#[tauri::command]
+pub fn get_fx_interval_min(db: State<'_, Database>) -> Result<i64, CommandError> {
+    Ok(settings::get_fx_interval_min(&db)?)
+}
+
+#[tauri::command]
+pub fn set_fx_interval_min(
+    db: State<'_, Database>,
+    minutes: i64,
+) -> Result<i64, CommandError> {
+    Ok(settings::set_fx_interval_min(&db, minutes)?)
+}
+
+#[tauri::command]
+pub async fn fetch_fx_quote(from: String, to: String) -> Result<FxQuote, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || external_api::fetch_fx_quote(&from, &to))
+        .await
+        .map_err(|err| CommandError {
+            message: err.to_string(),
+        })?
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub fn connected_accounts_status(
+    db: State<'_, Database>,
+) -> Result<ConnectedAccountsStatus, CommandError> {
+    Ok(settings::connected_accounts_status(&db)?)
+}
+
+#[tauri::command]
+pub fn save_bricklink_account(
+    db: State<'_, Database>,
+    account: BrickLinkAccount,
+) -> Result<(), CommandError> {
+    Ok(settings::save_bricklink_account(&db, account)?)
+}
+
+#[tauri::command]
+pub fn clear_bricklink_account(db: State<'_, Database>) -> Result<(), CommandError> {
+    Ok(settings::clear_bricklink_account(&db)?)
+}
+
+#[tauri::command]
+pub fn save_rebrickable_account(
+    db: State<'_, Database>,
+    account: RebrickableAccount,
+) -> Result<(), CommandError> {
+    Ok(settings::save_rebrickable_account(&db, account)?)
+}
+
+#[tauri::command]
+pub fn clear_rebrickable_account(db: State<'_, Database>) -> Result<(), CommandError> {
+    Ok(settings::clear_rebrickable_account(&db)?)
+}
+
+#[tauri::command]
+pub fn save_brickowl_account(
+    db: State<'_, Database>,
+    account: BrickOwlAccount,
+) -> Result<(), CommandError> {
+    Ok(settings::save_brickowl_account(&db, account)?)
+}
+
+#[tauri::command]
+pub fn clear_brickowl_account(db: State<'_, Database>) -> Result<(), CommandError> {
+    Ok(settings::clear_brickowl_account(&db)?)
+}
+
+#[tauri::command]
+pub fn save_klockoradar_account(
+    db: State<'_, Database>,
+    account: KlockoradarAccount,
+) -> Result<(), CommandError> {
+    Ok(settings::save_klockoradar_account(&db, account)?)
+}
+
+#[tauri::command]
+pub fn clear_klockoradar_account(db: State<'_, Database>) -> Result<(), CommandError> {
+    Ok(settings::clear_klockoradar_account(&db)?)
+}
+
+#[tauri::command]
+pub fn test_bricklink_connection(
+    db: State<'_, Database>,
+) -> Result<ConnectionTestResult, CommandError> {
+    Ok(external_api::test_bricklink(&db)?)
+}
+
+#[tauri::command]
+pub fn test_brickowl_connection(
+    db: State<'_, Database>,
+) -> Result<ConnectionTestResult, CommandError> {
+    Ok(external_api::test_brickowl(&db)?)
+}
+
+#[tauri::command]
+pub fn test_rebrickable_connection(
+    db: State<'_, Database>,
+) -> Result<ConnectionTestResult, CommandError> {
+    Ok(external_api::test_rebrickable(&db)?)
+}
+
+#[tauri::command]
+pub fn get_seller_profile(db: State<'_, Database>) -> Result<SellerProfile, CommandError> {
+    Ok(settings::get_seller_profile(&db)?)
+}
+
+#[tauri::command]
+pub fn set_seller_profile(
+    db: State<'_, Database>,
+    profile: SellerProfile,
+) -> Result<SellerProfile, CommandError> {
+    Ok(settings::set_seller_profile(&db, profile)?)
+}
+
+fn join_api<T, E: std::fmt::Display>(
+    result: Result<Result<T, CommandError>, E>,
+) -> Result<T, CommandError> {
+    result
+        .map_err(|err| CommandError {
+            message: err.to_string(),
+        })?
+}
+
+#[tauri::command]
+pub async fn fetch_import_minifig_skus(
+    app: AppHandle,
+    purchase_id: Option<i64>,
+) -> Result<i64, CommandError> {
+    join_api(
+        tauri::async_runtime::spawn_blocking(move || {
+            let db = app.state::<Database>();
+            let result =
+                external_api::fetch_import_minifig_skus(&db, purchase_id, |current, total, sku| {
+                    emit_api_progress(&app, current, total, sku, "sku");
+                });
+            emit_api_progress(&app, 0, 0, "", "sku");
+            Ok(result?)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn fetch_catalog_photos_for_skus(
+    app: AppHandle,
+    skus: Vec<String>,
+) -> Result<i64, CommandError> {
+    join_api(
+        tauri::async_runtime::spawn_blocking(move || {
+            let db = app.state::<Database>();
+            let result =
+                external_api::fetch_catalog_photos_for_skus(&db, skus, |current, total, sku| {
+                    emit_api_progress(&app, current, total, sku, "photos");
+                });
+            emit_api_progress(&app, 0, 0, "", "photos");
+            Ok(result?)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub fn lookup_catalog_sku(
+    db: State<'_, Database>,
+    sku: String,
+    product_type: Option<String>,
+) -> Result<CatalogLookupResult, CommandError> {
+    Ok(external_api::lookup_catalog_sku(
+        &db,
+        &sku,
+        product_type.as_deref(),
+    )?)
+}
+
+#[tauri::command]
+pub fn lookup_set_minifigs(
+    db: State<'_, Database>,
+    sku: String,
+) -> Result<Vec<SetMinifig>, CommandError> {
+    Ok(external_api::lookup_set_minifigs(&db, &sku)?)
+}
+
+#[tauri::command]
+pub fn add_minifigs_from_sets(
+    db: State<'_, Database>,
+    jobs: Vec<SetMinifigJob>,
+    location_id: Option<i64>,
+    purchase_id: Option<i64>,
+) -> Result<MinifigAddResult, CommandError> {
+    Ok(external_api::add_minifigs_from_sets(
+        &db,
+        &jobs,
+        location_id,
+        purchase_id,
+    )?)
+}
+
+#[tauri::command]
+pub async fn refresh_wanted_prices(
+    app: AppHandle,
+    used: Option<bool>,
+) -> Result<external_api::WantedPriceRefresh, CommandError> {
+    let used = used.unwrap_or(false);
+    join_api(
+        tauri::async_runtime::spawn_blocking(move || {
+            let db = app.state::<Database>();
+            let result = external_api::refresh_wanted_prices(&db, used, |current, total, sku| {
+                emit_api_progress(&app, current, total, sku, "prices");
+            });
+            emit_api_progress(&app, 0, 0, "", "prices");
+            Ok(result?)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn refresh_wanted_prices_brickowl(
+    app: AppHandle,
+    used: bool,
+) -> Result<external_api::WantedPriceRefresh, CommandError> {
+    join_api(
+        tauri::async_runtime::spawn_blocking(move || {
+            let db = app.state::<Database>();
+            let result =
+                external_api::refresh_wanted_prices_brickowl(&db, used, |current, total, sku| {
+                    emit_api_progress(&app, current, total, sku, "prices");
+                });
+            emit_api_progress(&app, 0, 0, "", "prices");
+            Ok(result?)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn refresh_inventory_prices(
+    app: AppHandle,
+) -> Result<external_api::WantedPriceRefresh, CommandError> {
+    join_api(
+        tauri::async_runtime::spawn_blocking(move || {
+            let db = app.state::<Database>();
+            let result = external_api::refresh_inventory_prices(&db, |current, total, sku| {
+                emit_api_progress(&app, current, total, sku, "prices");
+            });
+            emit_api_progress(&app, 0, 0, "", "prices");
+            Ok(result?)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn refresh_inventory_prices_brickowl(
+    app: AppHandle,
+) -> Result<external_api::WantedPriceRefresh, CommandError> {
+    join_api(
+        tauri::async_runtime::spawn_blocking(move || {
+            let db = app.state::<Database>();
+            let result =
+                external_api::refresh_inventory_prices_brickowl(&db, |current, total, sku| {
+                    emit_api_progress(&app, current, total, sku, "prices");
+                });
+            emit_api_progress(&app, 0, 0, "", "prices");
+            Ok(result?)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub fn save_price_correction(
+    db: State<Database>,
+    lines: Vec<external_api::PriceChangeLine>,
+) -> Result<String, CommandError> {
+    if lines.is_empty() {
+        return Err(CommandError::from(crate::db::DbError::Business(
+            "Brak zmian cen".into(),
+        )));
+    }
+    let json = serde_json::to_string(&lines).map_err(|err| {
+        CommandError::from(crate::db::DbError::Business(err.to_string()))
+    })?;
+    Ok(db.with_conn(|conn| crate::db::products::save_price_correction(conn, &json))?)
+}
+
+#[tauri::command]
+pub fn list_price_corrections(
+    db: State<Database>,
+) -> Result<Vec<crate::db::products::PriceCorrectionDoc>, CommandError> {
+    Ok(db.with_conn(crate::db::products::list_price_corrections)?)
+}

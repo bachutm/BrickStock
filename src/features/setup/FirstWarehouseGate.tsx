@@ -1,0 +1,915 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { LOCALES, localeLabel, useI18n } from "../../i18n";
+import { open } from "@tauri-apps/plugin-dialog";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { errorMessage } from "../../lib/api";
+import {
+  applyDataPaths,
+  BACKUP_KEEP_OPTIONS,
+  createLocalBackup,
+  fetchDataPaths,
+  setBackupKeep,
+  setCatalogImagesDir,
+  type BackupKeep,
+} from "../../lib/backupApi";
+import { hasDisplayName, loadDisplayName, saveDisplayName } from "../../lib/displayName";
+import { createLocation } from "../../lib/locationsApi";
+import { AccountsConnectSection } from "../settings/AccountsConnectSection";
+import { setAccountingConfig } from "../../lib/accountingApi";
+import { loadNavAutoClose, saveNavAutoClose } from "../../lib/navPrefs";
+import { AddressFields } from "../../components/AddressFields";
+import { loadLaunchFetch, saveLaunchFetch } from "../../lib/launchFetchPrefs";
+import {
+  EMPTY_SELLER,
+  FX_INTERVALS,
+  hasResetPassword,
+  setResetPassword,
+  setSellerProfile,
+  type FxIntervalMin,
+  type SellerProfile,
+} from "../../lib/settingsApi";
+import {
+  loadSkuLinkTarget,
+  saveSkuLinkTarget,
+  type SkuLinkTarget,
+} from "../../lib/skuLinks";
+import { useMoney } from "../../lib/CurrencyProvider";
+import { CURRENCIES, currencySuffix, type Currency } from "../../lib/money";
+import { isStarWarsUnlocked, type ThemePreference } from "../../lib/theme";
+import {
+  applyUiScale,
+  loadUiScale,
+  saveUiScale,
+  UI_SCALES,
+  type UiScale,
+} from "../../lib/uiScale";
+
+type Props = {
+  themePref: ThemePreference;
+  onThemeChange: (value: ThemePreference) => void;
+  onCreated: () => void;
+};
+
+type StepId =
+  | "who"
+  | "seller"
+  | "paths"
+  | "wh"
+  | "theme"
+  | "sku"
+  | "pw"
+  | "origin"
+  | "acc"
+  | "accountsAsk"
+  | "accounts"
+  | "sum";
+
+
+function parentDir(filePath: string): string {
+  const i = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  return i > 0 ? filePath.slice(0, i) : filePath;
+}
+
+function joinDbFile(dir: string): string {
+  if (/\.sqlite$/i.test(dir)) return dir;
+  const sep = dir.includes("\\") && !dir.includes("/") ? "\\" : "/";
+  return `${dir.replace(/[\\/]$/, "")}${sep}warehouse.sqlite`;
+}
+
+export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Props) {
+  const { t, locale, setLocale } = useI18n();
+  const {
+    bookCurrency,
+    setBookCurrency,
+    displayCurrency,
+    setDisplayCurrency,
+    fxEnabled,
+    setFxEnabled,
+    fxIntervalMin,
+    setFxIntervalMin,
+  } = useMoney();
+  const [step, setStep] = useState(0);
+  const [nick, setNick] = useState(() => (hasDisplayName() ? loadDisplayName() : ""));
+  const [seller, setSeller] = useState<SellerProfile>(EMPTY_SELLER);
+  const [launchFetch, setLaunchFetch] = useState(() => loadLaunchFetch());
+  const [backupKeep, setBackupKeepState] = useState<BackupKeep>(14);
+  const [dbDir, setDbDir] = useState("");
+  const [secretsDir, setSecretsDir] = useState("");
+  const [backupsDir, setBackupsDir] = useState("");
+  const [catalogImagesDir, setCatalogImagesDirState] = useState("");
+  const [name, setName] = useState("");
+  const [secondWarehouse, setSecondWarehouse] = useState("");
+  const [promoAsk, setPromoAsk] = useState<boolean | null>(null);
+  const [promoName, setPromoName] = useState("");
+  const [password, setPassword] = useState("");
+  const [passwordConfirm, setPasswordConfirm] = useState("");
+  const [skuLink, setSkuLink] = useState<SkuLinkTarget>(() => loadSkuLinkTarget());
+  const [autoBackupNote, setAutoBackupNote] = useState(true);
+  const [navAutoClose, setNavAutoClose] = useState(() => loadNavAutoClose());
+  const [uiScale, setUiScale] = useState<UiScale>(() => loadUiScale());
+  const [originPl, setOriginPl] = useState<boolean | null>(null);
+  const [accountsNow, setAccountsNow] = useState<boolean | null>(null);
+  const [accEnable, setAccEnable] = useState(true);
+  const [taxYear, setTaxYear] = useState(String(new Date().getFullYear()));
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [passwordSet, setPasswordSet] = useState(false);
+  const warehouseCreated = useRef(false);
+  const flow: StepId[] = [
+    "who",
+    "seller",
+    "paths",
+    "wh",
+    "theme",
+    "sku",
+    "pw",
+    "origin",
+    ...(originPl === true ? (["acc"] as const) : []),
+    "accountsAsk",
+    ...(accountsNow === true ? (["accounts"] as const) : []),
+    "sum",
+  ];
+  const stepId = flow[step] ?? "who";
+  const STEPS = flow.length;
+
+  useEffect(() => {
+    hasResetPassword().then(setPasswordSet).catch(() => setPasswordSet(false));
+    fetchDataPaths()
+      .then((paths) => {
+        setDbDir((current) => current || parentDir(paths.dbPath));
+        setSecretsDir((current) => current || paths.secretsDir);
+        setBackupsDir((current) => current || paths.backupsDir);
+        setCatalogImagesDirState((current) => current || paths.catalogImagesDir);
+      })
+      .catch(() => {});
+  }, []);
+
+  function passwordError(): string | null {
+    if (passwordSet) return null;
+    if (password.trim().length < 8) return t("setup.passwordMin");
+    if (password !== passwordConfirm) return t("setup.passwordMismatch");
+    return null;
+  }
+
+  async function pickFolder(setter: (value: string) => void) {
+    const dir = await open({ directory: true, multiple: false });
+    if (typeof dir === "string" && dir) setter(dir);
+  }
+
+  function goNext() {
+    if (stepId === "who" && !nick.trim()) {
+      setError(t("setup.nickRequired"));
+      return;
+    }
+    if (stepId === "paths" && (!dbDir.trim() || !secretsDir.trim() || !backupsDir.trim())) {
+      setError(t("setup.pathsHint"));
+      return;
+    }
+    if (stepId === "wh" && !name.trim()) {
+      setError(t("setup.nameRequired"));
+      return;
+    }
+    if (stepId === "wh" && promoAsk === null) {
+      setError(t("setup.accountsRequired"));
+      return;
+    }
+    if (stepId === "pw") {
+      const err = passwordError();
+      if (err) {
+        setError(err);
+        return;
+      }
+    }
+    if (stepId === "origin" && originPl === null) {
+      setError(t("setup.originRequired"));
+      return;
+    }
+    if (stepId === "accountsAsk" && accountsNow === null) {
+      setError(t("setup.accountsRequired"));
+      return;
+    }
+    setError(null);
+    setStep((s) => Math.min(s + 1, STEPS - 1));
+  }
+
+  async function finish(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!nick.trim()) {
+      setError(t("setup.nickRequired"));
+      setStep(Math.max(0, flow.indexOf("who")));
+      return;
+    }
+    if (!trimmed) {
+      setError(t("setup.nameRequired"));
+      setStep(Math.max(0, flow.indexOf("wh")));
+      return;
+    }
+    if (promoAsk === null) {
+      setError(t("setup.accountsRequired"));
+      setStep(Math.max(0, flow.indexOf("wh")));
+      return;
+    }
+    const already = await hasResetPassword();
+    const err = already ? null : passwordError();
+    if (err) {
+      setError(err);
+      setStep(Math.max(0, flow.indexOf("pw")));
+      return;
+    }
+
+    setSaving(true);
+    try {
+      saveDisplayName(nick);
+      saveSkuLinkTarget(skuLink);
+      saveNavAutoClose(navAutoClose);
+      saveLaunchFetch(launchFetch);
+      await setBackupKeep(backupKeep);
+      setBookCurrency(bookCurrency);
+      if (!fxEnabled) setDisplayCurrency(bookCurrency);
+      await setSellerProfile(seller);
+      await setAccountingConfig({
+        originPl: originPl === true,
+        accountingEnabled: originPl === true && accEnable,
+        taxYear: Number(taxYear) || new Date().getFullYear(),
+      });
+      if (!already) await setResetPassword(password);
+      if (!warehouseCreated.current) {
+        const used = new Set([trimmed.toLowerCase()]);
+        await createLocation({
+          name: trimmed,
+          parentId: null,
+          notes: null,
+          kind: "STOCK",
+        });
+        const second = secondWarehouse.trim();
+        if (second && !used.has(second.toLowerCase())) {
+          used.add(second.toLowerCase());
+          await createLocation({
+            name: second,
+            parentId: null,
+            notes: null,
+            kind: "STOCK",
+          });
+        }
+        if (promoAsk === true) {
+          const promo = promoName.trim() || t("locations.promo");
+          if (!used.has(promo.toLowerCase())) {
+            await createLocation({
+              name: promo,
+              parentId: null,
+              notes: null,
+              kind: "PROMO",
+            });
+          }
+        }
+        warehouseCreated.current = true;
+      }
+      if (catalogImagesDir.trim()) {
+        await setCatalogImagesDir(catalogImagesDir.trim());
+      }
+      const applied = await applyDataPaths({
+        dbPath: joinDbFile(dbDir.trim()),
+        secretsDir: secretsDir.trim(),
+        backupsDir: backupsDir.trim(),
+      });
+      if (autoBackupNote && !applied.needsRelaunch) {
+        try {
+          await createLocalBackup();
+        } catch (err) {
+          setError(t("setup.backupFailed", { error: errorMessage(err) }));
+          return;
+        }
+      }
+      setError(null);
+      if (applied.needsRelaunch) {
+        await relaunch();
+        return;
+      }
+      onCreated();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="app-shell app-setup-gate">
+      <form
+        onSubmit={finish}
+        className={`app-card app-setup-card p-6 ${stepId === "accounts" ? "is-accounts" : ""}`}
+      >
+        <div className="app-setup-body">
+        <img
+          src="/app-icon.png"
+          alt=""
+          className="app-brand-icon mb-3"
+          width={56}
+          height={56}
+          decoding="async"
+        />
+        <p className="text-xs font-semibold tracking-wide text-[var(--accent)] uppercase">
+          {t("setup.firstRun")}
+        </p>
+        <h1 className="mt-2 text-xl font-semibold tracking-tight">{t("app.name")}</h1>
+        <p className="app-muted mt-1 text-sm">{t("setup.config")}</p>
+        <p className="app-muted mt-2 text-sm">
+          {t("setup.step", { current: step + 1, total: STEPS })}
+        </p>
+
+        <ol className="mt-4 flex gap-2" aria-label={t("setup.config")}>
+          {Array.from({ length: STEPS }, (_, i) => (
+            <li
+              key={i}
+              className="h-1.5 flex-1 rounded-full"
+              style={{
+                background:
+                  i <= step
+                    ? "var(--accent)"
+                    : "color-mix(in srgb, var(--text-secondary) 25%, transparent)",
+              }}
+            />
+          ))}
+        </ol>
+
+        {error ? <p className="app-error mt-3">{error}</p> : null}
+
+        {stepId === "who" ? (
+          <div className="mt-4 flex flex-col gap-3 text-sm">
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.nick")}</span>
+              <input
+                className="app-input"
+                value={nick}
+                onChange={(e) => setNick(e.target.value)}
+                autoFocus
+                required
+              />
+            </label>
+          </div>
+        ) : null}
+
+        {stepId === "seller" ? (
+          <div className="mt-4 flex flex-col gap-3 text-sm">
+            <p className="font-medium">{t("settings.seller")}</p>
+            <p className="app-muted">{t("settings.sellerHint")}</p>
+            {(
+              [
+                ["name", t("settings.sellerName")],
+                ["nip", t("field.nip")],
+                ["phone", t("field.phone")],
+                ["email", t("field.email")],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="flex flex-col gap-1">
+                <span className="app-muted">{label}</span>
+                <input
+                  className="app-input"
+                  value={seller[key]}
+                  onChange={(e) => setSeller((current) => ({ ...current, [key]: e.target.value }))}
+                  autoFocus={key === "name"}
+                />
+              </label>
+            ))}
+            <AddressFields
+              value={{
+                street: seller.street,
+                postalCode: seller.postalCode,
+                city: seller.city,
+                country: seller.country,
+              }}
+              onChange={(next) => setSeller((current) => ({ ...current, ...next }))}
+            />
+          </div>
+        ) : null}
+
+        {stepId === "paths" ? (
+          <div className="mt-4 flex flex-col gap-3 text-sm">
+            <p className="font-medium">{t("setup.paths")}</p>
+            <p className="app-muted">{t("setup.pathsHint")}</p>
+            <div className="grid gap-3 md:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.dbFile")}</span>
+              <div className="flex gap-2">
+                <input className="app-input flex-1" value={dbDir ? joinDbFile(dbDir) : ""} readOnly />
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary"
+                  onClick={() => void pickFolder(setDbDir)}
+                >
+                  {t("setup.pickFolder")}
+                </button>
+              </div>
+              <span className="app-muted text-xs">{joinDbFile(dbDir || "…")}</span>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.secretsDir")}</span>
+              <div className="flex gap-2">
+                <input className="app-input flex-1" value={secretsDir} readOnly />
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary"
+                  onClick={() => void pickFolder(setSecretsDir)}
+                >
+                  {t("setup.pickFolder")}
+                </button>
+              </div>
+              <span className="app-muted text-xs">{secretsDir || "…"}</span>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.backupsDir")}</span>
+              <div className="flex gap-2">
+                <input className="app-input flex-1" value={backupsDir} readOnly />
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary"
+                  onClick={() => void pickFolder(setBackupsDir)}
+                >
+                  {t("setup.pickFolder")}
+                </button>
+              </div>
+              <span className="app-muted text-xs">{backupsDir || "…"}</span>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("settings.catalogImagesDir")}</span>
+              <div className="flex gap-2">
+                <input className="app-input flex-1" value={catalogImagesDir} readOnly />
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary"
+                  onClick={() => void pickFolder(setCatalogImagesDirState)}
+                >
+                  {t("setup.pickFolder")}
+                </button>
+              </div>
+              <span className="app-muted text-xs">{catalogImagesDir || "…"}</span>
+            </label>
+            </div>
+          </div>
+        ) : null}
+
+        {stepId === "wh" ? (
+          <div className="mt-4 flex flex-col gap-3 text-sm">
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("app.language")}</span>
+              <select
+                className="app-input"
+                value={locale}
+                onChange={(e) => setLocale(e.target.value as (typeof LOCALES)[number])}
+              >
+                {LOCALES.map((code) => (
+                  <option key={code} value={code}>
+                    {localeLabel(code)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.mainWarehouse")}</span>
+              <input
+                className="app-input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                autoFocus
+                required
+                placeholder={t("setup.warehousePlaceholder")}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.secondWarehouse")}</span>
+              <input
+                className="app-input"
+                value={secondWarehouse}
+                onChange={(e) => setSecondWarehouse(e.target.value)}
+              />
+            </label>
+            <p className="font-medium">{t("setup.promoWarehouse")}</p>
+            <p className="app-muted">{t("setup.promoWarehouseHint")}</p>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="promo-ask"
+                checked={promoAsk === true}
+                onChange={() => setPromoAsk(true)}
+              />
+              {t("common.yes")}
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="promo-ask"
+                checked={promoAsk === false}
+                onChange={() => setPromoAsk(false)}
+              />
+              {t("common.no")}
+            </label>
+            {promoAsk === true ? (
+              <>
+                <label className="flex flex-col gap-1">
+                  <span className="app-muted">{t("setup.promoWarehouseName")}</span>
+                  <input
+                    className="app-input"
+                    value={promoName}
+                    onChange={(e) => setPromoName(e.target.value)}
+                    placeholder={t("setup.promoWarehousePlaceholder")}
+                  />
+                </label>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+
+        {stepId === "theme" ? (
+          <div className="mt-4 flex flex-col gap-3 text-sm">
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.theme")}</span>
+              <select
+                className="app-input"
+                value={themePref}
+                onChange={(e) => onThemeChange(e.target.value as ThemePreference)}
+                autoFocus
+              >
+                <option value="auto">{t("app.theme.auto")}</option>
+                <option value="light">{t("app.theme.light")}</option>
+                <option value="dark">{t("app.theme.dark")}</option>
+                <option value="xmas">{t("app.theme.xmas")}</option>
+                <option value="halloween">{t("app.theme.halloween")}</option>
+                <option value="starwars" disabled={!isStarWarsUnlocked()}>
+                  {isStarWarsUnlocked() ? t("app.theme.starwars") : t("app.theme.starwarsLocked")}
+                </option>
+              </select>
+            </label>
+            <p className="font-medium">{t("settings.launchFetch")}</p>
+            <p className="app-muted">{t("settings.launchFetchHint")}</p>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={launchFetch.prices}
+                onChange={(e) => setLaunchFetch((current) => ({ ...current, prices: e.target.checked }))}
+              />
+              {t("settings.launchFetchPrices")}
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={launchFetch.photos}
+                onChange={(e) => setLaunchFetch((current) => ({ ...current, photos: e.target.checked }))}
+              />
+              {t("settings.launchFetchPhotos")}
+            </label>
+            <p className="font-medium">{t("settings.backupKeep")}</p>
+            <p className="app-muted">{t("settings.backupKeepHint")}</p>
+            <select
+              className="app-input"
+              value={backupKeep}
+              onChange={(e) => setBackupKeepState(Number(e.target.value) as BackupKeep)}
+            >
+              {BACKUP_KEEP_OPTIONS.map((n) => (
+                <option key={n} value={n}>
+                  {t(`settings.backupKeep.${n}` as "settings.backupKeep.0")}
+                </option>
+              ))}
+            </select>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("app.scale")}</span>
+              <select
+                className="app-input"
+                value={String(uiScale)}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  const value: UiScale = raw === "auto" ? "auto" : (Number(raw) as UiScale);
+                  saveUiScale(value);
+                  applyUiScale(value);
+                  setUiScale(value);
+                }}
+              >
+                {UI_SCALES.map((value) => (
+                  <option key={String(value)} value={String(value)}>
+                    {value === "auto" ? t("app.scale.auto") : `${value}%`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("settings.currency")}</span>
+              <select
+                className="app-input"
+                value={bookCurrency}
+                onChange={(e) => {
+                  const code = e.target.value as Currency;
+                  setBookCurrency(code);
+                  if (!fxEnabled) setDisplayCurrency(code);
+                }}
+              >
+                {CURRENCIES.map((code) => (
+                  <option key={code} value={code}>
+                    {code} ({currencySuffix(code)})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="app-muted">{t("setup.currencyHint")}</p>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={fxEnabled}
+                onChange={(e) => setFxEnabled(e.target.checked)}
+              />
+              <span>
+                {t("settings.fx")}
+                <span className="app-muted mt-1 block">{t("settings.fxHint")}</span>
+              </span>
+            </label>
+            {fxEnabled ? (
+              <>
+                <label className="flex flex-col gap-1">
+                  <span className="app-muted">{t("settings.displayCurrency")}</span>
+                  <select
+                    className="app-input"
+                    value={displayCurrency}
+                    onChange={(e) => setDisplayCurrency(e.target.value as Currency)}
+                  >
+                    {CURRENCIES.map((code) => (
+                      <option key={code} value={code}>
+                        {code} ({currencySuffix(code)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="app-muted">{t("settings.fxInterval")}</span>
+                  <select
+                    className="app-input"
+                    value={fxIntervalMin}
+                    onChange={(e) =>
+                      setFxIntervalMin(Number(e.target.value) as FxIntervalMin)
+                    }
+                  >
+                    {FX_INTERVALS.map((minutes) => (
+                      <option key={minutes} value={minutes}>
+                        {t(`settings.fxInterval.${minutes}` as "settings.fxInterval.15")}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            ) : null}
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={navAutoClose}
+                onChange={(e) => {
+                  const value = e.target.checked;
+                  setNavAutoClose(value);
+                  saveNavAutoClose(value);
+                }}
+              />
+              <span>{t("settings.navAutoClose")}</span>
+            </label>
+          </div>
+        ) : null}
+
+        {stepId === "sku" ? (
+          <div className="mt-4 flex flex-col gap-3 text-sm">
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.skuLink")}</span>
+              <select
+                className="app-input"
+                value={skuLink}
+                onChange={(e) => setSkuLink(e.target.value as SkuLinkTarget)}
+                autoFocus
+              >
+                <option value="bricklink">BrickLink</option>
+                <option value="rebrickable">Rebrickable</option>
+                <option value="brickowl">BrickOwl</option>
+                <option value="both">BrickLink + Rebrickable</option>
+                <option value="all">{t("settings.skuOpensAll")}</option>
+                <option value="ask">{t("settings.skuOpensAsk")}</option>
+              </select>
+            </label>
+            <p className="app-muted">{t("setup.skuLinkHint")}</p>
+          </div>
+        ) : null}
+
+        {stepId === "pw" ? (
+          <div className="mt-4 flex flex-col gap-3 text-sm">
+            <p className="app-muted">
+              {passwordSet ? t("setup.passwordKept") : t("setup.passwordHint")}
+            </p>
+            {passwordSet ? null : (
+            <>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.password")}</span>
+              <input
+                type="password"
+                className="app-input"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoFocus
+                minLength={4}
+                required
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.passwordConfirm")}</span>
+              <input
+                type="password"
+                className="app-input"
+                value={passwordConfirm}
+                onChange={(e) => setPasswordConfirm(e.target.value)}
+                minLength={4}
+                required
+              />
+            </label>
+            </>
+            )}
+          </div>
+        ) : null}
+
+        {stepId === "origin" ? (
+          <div className="mt-4 flex flex-col gap-3 text-sm">
+            <p className="font-medium">{t("setup.originPl")}</p>
+            <p className="app-muted">{t("setup.originHint")}</p>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="origin-pl"
+                checked={originPl === true}
+                onChange={() => setOriginPl(true)}
+              />
+              {t("setup.originYes")}
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="origin-pl"
+                checked={originPl === false}
+                onChange={() => setOriginPl(false)}
+              />
+              {t("setup.originNo")}
+            </label>
+          </div>
+        ) : null}
+
+        {stepId === "acc" ? (
+          <div className="mt-4 flex flex-col gap-3 text-sm">
+            <p className="font-medium">{t("setup.accounting")}</p>
+            <p className="app-muted">{t("setup.accountingHint")}</p>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={accEnable}
+                onChange={(e) => setAccEnable(e.target.checked)}
+              />
+              {t("setup.accountingEnable")}
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("acc.year")}</span>
+              <input
+                className="app-input"
+                type="number"
+                value={taxYear}
+                onChange={(e) => setTaxYear(e.target.value)}
+              />
+            </label>
+          </div>
+        ) : null}
+
+        {stepId === "accountsAsk" ? (
+          <div className="mt-4 flex flex-col gap-3 text-sm">
+            <p className="font-medium">{t("setup.accountsNow")}</p>
+            <p className="app-muted">{t("setup.accountsNowHint")}</p>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="accounts-now"
+                checked={accountsNow === true}
+                onChange={() => setAccountsNow(true)}
+              />
+              {t("setup.originYes")}
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="accounts-now"
+                checked={accountsNow === false}
+                onChange={() => setAccountsNow(false)}
+              />
+              {t("setup.originNo")}
+            </label>
+          </div>
+        ) : null}
+
+        {stepId === "accounts" ? (
+          <div className="mt-4">
+            <p className="font-medium text-sm">{t("settings.accounts")}</p>
+            <AccountsConnectSection compact />
+          </div>
+        ) : null}
+
+        {stepId === "sum" ? (
+          <div className="mt-4 space-y-3 text-sm">
+            <p className="font-medium">{t("setup.summary")}</p>
+            <ul className="app-muted list-disc space-y-1 pl-5">
+              {seller.name.trim() ? (
+                <li>
+                  {t("settings.seller")}:{" "}
+                  <strong className="text-[var(--text)]">{seller.name.trim()}</strong>
+                </li>
+              ) : null}
+              <li>
+                {t("setup.summaryWarehouse", { name: name.trim() || "—" })}
+                {secondWarehouse.trim()
+                  ? ` · ${t("setup.summarySecond", { name: secondWarehouse.trim() })}`
+                  : ""}
+                {promoAsk === true
+                  ? ` · ${t("setup.summaryPromo", { name: promoName.trim() || t("locations.promo") })}`
+                  : ""}
+              </li>
+              <li>
+                {t("app.theme")}:{" "}
+                <strong className="text-[var(--text)]">
+                  {themePref === "auto"
+                    ? t("app.theme.auto")
+                    : themePref === "light"
+                      ? t("app.theme.light")
+                      : themePref === "xmas"
+                        ? t("app.theme.xmas")
+                        : themePref === "halloween"
+                          ? t("app.theme.halloween")
+                          : themePref === "starwars"
+                            ? t("app.theme.starwars")
+                            : t("app.theme.dark")}
+                </strong>
+              </li>
+              <li>
+                {t("app.scale")}:{" "}
+                <strong className="text-[var(--text)]">
+                  {uiScale === "auto" ? t("app.scale.auto") : `${uiScale}%`}
+                </strong>
+              </li>
+              <li>
+                {t("app.language")}:{" "}
+                <strong className="text-[var(--text)]">{localeLabel(locale)}</strong>
+              </li>
+              <li>
+                {t("settings.currency")}:{" "}
+                <strong className="text-[var(--text)]">
+                  {bookCurrency} ({currencySuffix(bookCurrency)})
+                </strong>
+              </li>
+            </ul>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={autoBackupNote}
+                onChange={(e) => setAutoBackupNote(e.target.checked)}
+              />
+              <span className="app-muted">{t("setup.autoBackup")}</span>
+            </label>
+          </div>
+        ) : null}
+
+        </div>
+        <div className="mt-5 flex shrink-0 gap-2">
+          {step > 0 ? (
+            <button
+              type="button"
+              className="app-btn app-btn-secondary flex-1"
+              disabled={saving}
+              onClick={() => {
+                setError(null);
+                setStep((s) => s - 1);
+              }}
+            >
+              {t("common.back")}
+            </button>
+          ) : null}
+          {step < STEPS - 1 ? (
+            <button
+              type="button"
+              className="app-btn app-btn-primary flex-1"
+              disabled={saving}
+              onClick={goNext}
+            >
+              {t("common.next")}
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={saving}
+              className="app-btn app-btn-primary flex-1"
+            >
+              {saving ? t("common.loading") : t("common.finish")}
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}

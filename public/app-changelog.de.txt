@@ -1,0 +1,35 @@
+v0.1.1 — 2026-12-16
+
+Neu seit 0.1.0:
+
+Belege
+- Jahresnummern, getrennter Codedruck, Zugabe zum Preis null
+- Wareneingang in einem Fenster bearbeiten
+- Storno behält den Ausgangsbeleg und schreibt eine Rückgabe dazu
+- Korrekturen im Verlauf, auch eine automatische Preiskorrektur
+
+Preise und Konten
+- Durchschnitt und günstigstes Angebot, auch auf der Wunschliste
+- Fehlender Preis ist „keine Angabe“, nicht null
+- Automatischer Preisabruf und Kontenprüfung getrennt einstellbar
+- Ein Status für Update und Konten
+
+Lager
+- Katalog-Import, mehr Produkttypen, eigene Namen im Werbelager
+- Ungenutzter Typ weg sofort, benutzter Typ gesperrt
+- Listen passen ins Fenster, Fotos, Spaltensortierung
+- Das Formular klappt zu, wenn du den Tab verlässt. Der Text bleibt
+
+Finanzen
+- Rentabilität mit Suche und Wunschliste
+- Einkäufe löschen: einen, die Auswahl oder alle im Filter. Die App fragt. Lagerbestand bleibt
+
+Kunden und Sicherungen
+- Einfacheres Kundenformular
+- Manuelle Sicherungen bleiben, automatische nur bis zum Limit
+- Beenden mit Wahl: mit Sicherung oder ohne
+
+Übersicht
+- Motive nach Tageszeit, Feiertage und ein verstecktes Star-Wars-Motiv
+- Tasten: Übersichtskarten ausblenden und Tabs schließen
+- Tätigkeitslimit. Verkauf mit Gratisartikel bricht das Speichern nicht ab

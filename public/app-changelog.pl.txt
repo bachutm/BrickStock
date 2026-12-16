@@ -1,0 +1,35 @@
+v0.1.1 — 2026-12-16
+
+Co doszło od 0.1.0:
+
+Dokumenty
+- Numeracja z rokiem, osobny druk kodów, gratis za zero
+- Edycja przyjęcia w jednym oknie
+- Cofnięcie sprzedaży zostawia wydanie i dopisuje zwrot
+- Korekty w historii, także automatyczna korekta cen
+
+Ceny i konta
+- Średnia i najtańsza oferta, także na liście życzeń
+- Brak ceny to brak informacji, nie zero
+- Auto-pobranie cen i sprawdzanie kont da się ustawić osobno
+- Jeden status aktualizacji i kont
+
+Magazyn
+- Import z katalogów, więcej typów, własne nazwy w magazynie reklamowym
+- Nieużywany typ schodzi od razu, użyty jest zablokowany
+- Listy dopasowane do okna, zdjęcia, sortowanie kolumn
+- Formularz dodawania zwija się po wyjściu z karty, treść zostaje
+
+Finanse
+- Opłacalność z wyszukiwaniem i listą życzeń
+- Usuwanie zakupów: jeden, zaznaczone albo wszystkie z filtra. Program pyta. Magazyn zostaje
+
+Klienci i kopie
+- Prostszy formularz klienta
+- Ręczne kopie zostają, automatyczne schodzą do limitu
+- Wyjście z wyborem: z kopią albo bez
+
+Pulpit
+- Motywy według pory dnia, święta i ukryty Star Wars
+- Skróty: schowanie okien pulpitu i zamykanie kart
+- Ewidencja limitu działalności. Sprzedaż z gratisem nie przerywa zapisu

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "LEGO Warehouse",
+  "version": "0.1.1",
+  "identifier": "pl.local.legowarehouse",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "LEGO Warehouse",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 640,
+        "maximized": true,
+        "center": true,
+        "backgroundColor": "#f5f5f7"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://api.frankfurter.app https://api.bricklink.com https://rebrickable.com https://api.brickowl.com https://api.github.com; img-src 'self' data: asset: http://asset.localhost https://asset.localhost blob:; style-src 'self' 'unsafe-inline'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["**"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["appimage"],
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/256x256.png",
+      "icons/icon.png"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU0RjU2QzcwRjRGNTNGRkUKUldUK1AvWDBjR3oxVkFmTE9jWGlQWEd3dlZnZHdzQlhhNGVFelVMeHZwVFBOTFdWUzFERzNRdWUK",
+      "endpoints": [
+        "https://github.com/bachutm/Lego-Warehouse/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

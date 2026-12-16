@@ -1,0 +1,340 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type AccountingConfig = {
+  originPl: boolean;
+  accountingEnabled: boolean;
+  taxYear: number;
+  costMethod: "incurred" | "on_sale" | string;
+  baseCurrency: string;
+  platforms: string[];
+  alertThresholds: number[];
+};
+
+export type AccountingConfigPatch = {
+  originPl?: boolean;
+  accountingEnabled?: boolean;
+  taxYear?: number;
+  costMethod?: string;
+  baseCurrency?: string;
+  platforms?: string[];
+  alertThresholds?: number[];
+};
+
+export type ActivityLimit = {
+  id: number;
+  year: number;
+  minWageGrosze: number;
+  multiplierPct: number;
+  quarterlyLimitGrosze: number;
+  notes: string | null;
+};
+
+export type AccountingDashboard = {
+  fromDate: string;
+  toDate: string;
+  dueRevenueGrosze: number;
+  dueRevenueQuarterGrosze: number;
+  taxRevenueGrosze: number;
+  cashReceivedGrosze: number;
+  taxCostsGrosze: number;
+  operatingCostsGrosze: number;
+  taxIncomeGrosze: number;
+  warehouseValueGrosze: number;
+  orderCount: number;
+  setsSold: number;
+  yearDueGrosze: number;
+  yearTaxCostsGrosze: number;
+  limit: ActivityLimit;
+  usagePct: number;
+  remainingGrosze: number;
+  alertLevel: number | null;
+  ceidgRequired: boolean;
+  quarter: number;
+  limitYear: number;
+};
+
+export type AccountingSaleRow = {
+  id: number;
+  saleId: number | null;
+  saleDate: string;
+  paymentDate: string | null;
+  platform: string;
+  orderNumber: string | null;
+  buyer: string | null;
+  sku: string;
+  setName: string;
+  qty: number;
+  unitPriceGrosze: number;
+  lineTotalGrosze: number;
+  shippingChargedGrosze: number;
+  paymentStatus: string;
+  orderStatus: string;
+  fulfilledDate: string | null;
+  cashReceivedGrosze: number;
+  discountGrosze: number;
+  cancelled: boolean;
+  dueRevenueGrosze: number;
+  taxRevenueGrosze: number;
+};
+
+export type AccountingPurchaseRow = {
+  id: number;
+  purchaseId: number | null;
+  purchaseDate: string;
+  vendor: string | null;
+  sku: string | null;
+  setName: string | null;
+  ean: string | null;
+  qty: number;
+  unitCostGrosze: number;
+  lineTotalGrosze: number;
+  documentNumber: string | null;
+  documentType: string;
+  paymentDate: string | null;
+  taxDeductible: boolean;
+  stockStatus: string | null;
+  notes: string | null;
+};
+
+export type AccountingCostRow = {
+  id: number;
+  incurredDate: string;
+  category: string;
+  amountGrosze: number;
+  currency: string;
+  fxRateBps: number | null;
+  amountPlnGrosze: number;
+  vendor: string | null;
+  documentNumber: string | null;
+  description: string | null;
+  saleId: number | null;
+  settlementStatus: string;
+  taxDeductible: boolean;
+};
+
+export type AccountingCostInput = {
+  incurredDate: string;
+  category: string;
+  amountGrosze: number;
+  currency?: string;
+  fxRateBps?: number | null;
+  vendor?: string | null;
+  documentNumber?: string | null;
+  description?: string | null;
+  saleId?: number | null;
+  settlementStatus?: string;
+  taxDeductible?: boolean;
+};
+
+export type ProfitabilityRow = {
+  sku: string;
+  name: string;
+  purchaseGrosze: number;
+  saleGrosze: number;
+  blCommissionGrosze: number;
+  paymentFeeGrosze: number;
+  packagingGrosze: number;
+  shippingGrosze: number;
+  otherGrosze: number;
+  grossProfitGrosze: number;
+  operatingProfitGrosze: number;
+  marginBps: number | null;
+  minPriceGrosze: number;
+};
+
+export type Pit36Report = {
+  year: number;
+  taxRevenueGrosze: number;
+  taxCostsGrosze: number;
+  taxIncomeGrosze: number;
+  costsByCategory: Array<{ category: string; amountGrosze: number }>;
+  sales: AccountingSaleRow[];
+  purchases: AccountingPurchaseRow[];
+  disclaimer: string;
+};
+
+export type AccountingDocRow = {
+  id: number;
+  docDate: string;
+  docType: string;
+  amountGrosze: number | null;
+  filePath: string;
+  originalName: string | null;
+  saleId: number | null;
+  purchaseId: number | null;
+  costId: number | null;
+};
+
+export const COST_CATEGORIES = [
+  "lego_sets",
+  "packaging",
+  "cartons",
+  "protective",
+  "bl_commission",
+  "payment_fee",
+  "shipping",
+  "courier_label",
+  "other",
+] as const;
+
+export async function getAccountingConfig(): Promise<AccountingConfig> {
+  return invoke("accounting_config");
+}
+
+export async function setAccountingConfig(
+  patch: AccountingConfigPatch,
+): Promise<AccountingConfig> {
+  return invoke("set_accounting_config", { patch });
+}
+
+export async function fetchAccountingDashboard(
+  fromDate: string,
+  toDate: string,
+): Promise<AccountingDashboard> {
+  return invoke("accounting_dashboard", { fromDate, toDate });
+}
+
+export async function listAccountingSales(args: {
+  fromDate?: string;
+  toDate?: string;
+  query?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<AccountingSaleRow[]> {
+  return invoke("list_accounting_sales", args);
+}
+
+export async function updateAccountingSale(
+  id: number,
+  patch: Partial<AccountingSaleRow> & {
+    shippingChargedGrosze?: number;
+    cashReceivedGrosze?: number;
+    discountGrosze?: number;
+    cancelled?: boolean;
+  },
+): Promise<AccountingSaleRow> {
+  return invoke("update_accounting_sale", { id, patch });
+}
+
+export async function listAccountingPurchases(args: {
+  fromDate?: string;
+  toDate?: string;
+  query?: string;
+  limit?: number;
+}): Promise<AccountingPurchaseRow[]> {
+  return invoke("list_accounting_purchases", args);
+}
+
+export async function deleteAccountingPurchase(id: number): Promise<void> {
+  return invoke("delete_accounting_purchase", { id });
+}
+
+export async function deleteAccountingPurchases(ids: number[]): Promise<number> {
+  return invoke("delete_accounting_purchases", { ids });
+}
+
+export async function deleteAccountingPurchasesFiltered(args: {
+  fromDate?: string;
+  toDate?: string;
+  query?: string;
+}): Promise<number> {
+  return invoke("delete_accounting_purchases_filtered", args);
+}
+
+export async function updateAccountingPurchase(
+  id: number,
+  patch: {
+    ean?: string;
+    documentNumber?: string;
+    documentType?: string;
+    paymentDate?: string;
+    taxDeductible?: boolean;
+    notes?: string;
+  },
+): Promise<AccountingPurchaseRow> {
+  return invoke("update_accounting_purchase", { id, patch });
+}
+
+export async function listAccountingCosts(args: {
+  fromDate?: string;
+  toDate?: string;
+  limit?: number;
+}): Promise<AccountingCostRow[]> {
+  return invoke("list_accounting_costs", args);
+}
+
+export async function createAccountingCost(
+  input: AccountingCostInput,
+): Promise<AccountingCostRow> {
+  return invoke("create_accounting_cost", { input });
+}
+
+export async function deleteAccountingCost(id: number): Promise<void> {
+  return invoke("delete_accounting_cost", { id });
+}
+
+export async function fetchProfitability(
+  query?: string,
+  includeWanted = false,
+): Promise<ProfitabilityRow[]> {
+  return invoke("accounting_profitability", {
+    query: query || null,
+    includeWanted,
+  });
+}
+
+export async function simulateAccountingPrice(
+  sku: string,
+  salePriceGrosze: number,
+): Promise<ProfitabilityRow> {
+  return invoke("simulate_accounting_price", { input: { sku, salePriceGrosze } });
+}
+
+export async function fetchPit36(year: number): Promise<Pit36Report> {
+  return invoke("pit36_report", { year });
+}
+
+export async function exportPit36(
+  year: number,
+  path: string,
+  format: "csv" | "xlsx",
+): Promise<string> {
+  return invoke("export_pit36", { year, path, format });
+}
+
+export async function listActivityLimits(): Promise<ActivityLimit[]> {
+  return invoke("list_activity_limits");
+}
+
+export async function upsertActivityLimit(input: {
+  year: number;
+  minWageGrosze: number;
+  multiplierPct: number;
+  notes?: string | null;
+}): Promise<ActivityLimit> {
+  return invoke("upsert_activity_limit", { input });
+}
+
+export async function listAccountingDocs(): Promise<AccountingDocRow[]> {
+  return invoke("list_accounting_docs", { limit: 200 });
+}
+
+export async function addAccountingDoc(input: {
+  docDate: string;
+  docType: string;
+  amountGrosze?: number | null;
+  sourcePath: string;
+  saleId?: number | null;
+  purchaseId?: number | null;
+  costId?: number | null;
+}): Promise<AccountingDocRow> {
+  return invoke("add_accounting_doc", { input });
+}
+
+export async function deleteAccountingDoc(id: number): Promise<void> {
+  return invoke("delete_accounting_doc", { id });
+}
+
+export async function setBackupsDir(path: string | null): Promise<string> {
+  return invoke("set_backups_dir", { path });
+}
