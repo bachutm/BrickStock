@@ -35,9 +35,12 @@ fi
 
 TAG="v${VERSION}"
 
-# Tag tej wersji już jest na GitHubie — to nie jest nowe wydanie. Podbij patch i idź dalej.
-if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-  echo "Release $TAG już jest. Podbijam patch."
+if [[ ! -t 0 ]]; then
+  echo "STOP: odpal w terminalu: ./scripts/update.sh"
+  exit 1
+fi
+
+bump_patch() {
   DATE="$(date +%F)"
   VERSION="$(VERSION="$VERSION" DATE="$DATE" node <<'NODE'
 const fs = require("fs");
@@ -67,11 +70,11 @@ replaceAll("package-lock.json", jsonNeedle, jsonNext);
 replaceAll("src/lib/appMeta.ts", `APP_VERSION = "${from}"`, `APP_VERSION = "${next}"`);
 const metaPath = "src/lib/appMeta.ts";
 const meta = fs.readFileSync(metaPath, "utf8");
-const dated = meta.replace(/APP_RELEASE_DATE = "[^"]+"/, `APP_RELEASE_DATE = "${date}"`);
-if (dated === meta) {
+if (!/APP_RELEASE_DATE = "[^"]+"/.test(meta)) {
   console.error("STOP: brak APP_RELEASE_DATE w " + metaPath);
   process.exit(1);
 }
+const dated = meta.replace(/APP_RELEASE_DATE = "[^"]+"/, `APP_RELEASE_DATE = "${date}"`);
 fs.writeFileSync(metaPath, dated);
 replaceAll("src-tauri/Cargo.toml", `version = "${from}"`, `version = "${next}"`);
 replaceAll(
@@ -83,11 +86,104 @@ console.log(next);
 NODE
 )"
   TAG="v${VERSION}"
-  if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-    echo "STOP: $TAG też już jest. Podbij wersję ręcznie."
-    exit 1
+}
+
+delete_newest() {
+  local tag confirm
+  tag="$(gh release list --repo "$REPO" --limit 1 --json tagName --jq '.[0].tagName // empty')"
+  if [[ -z "$tag" ]]; then
+    echo "Nie ma wydań."
+    return
   fi
-  echo "Nowa wersja $TAG ($(date +%F))"
+  echo "Usunę wydanie i tag $tag. Kod na main zostaje."
+  read -r -p "Wpisz $tag żeby potwierdzić: " confirm
+  if [[ "$confirm" != "$tag" ]]; then
+    echo "Anulowane."
+    return
+  fi
+  gh release delete "$tag" --repo "$REPO" --yes --cleanup-tag
+  echo "Usunięte: $tag"
+}
+
+commit_push() {
+  local msg
+  if [[ -z "$(git status --porcelain)" ]]; then
+    echo "Nie ma zmian do commita."
+    return
+  fi
+  git status -sb
+  read -r -p "Opis commita (pusty = anuluj): " msg
+  if [[ -z "$msg" ]]; then
+    echo "Anulowane."
+    return
+  fi
+  git add -A
+  if git diff --cached --name-only | grep -E '(^|/)\.env$|credentials\.json$' >/dev/null; then
+    echo "STOP: w commicie jest plik z sekretem. Nic nie wysyłam."
+    git reset
+    return
+  fi
+  local name email
+  name="$(git log -1 --format='%an')"
+  email="$(git log -1 --format='%ae')"
+  if [[ -z "$name" || -z "$email" ]]; then
+    echo "STOP: brak autora w ostatnim commicie. Nic nie wysyłam."
+    git reset
+    return
+  fi
+  GIT_AUTHOR_NAME="$name" GIT_AUTHOR_EMAIL="$email" \
+    GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL="$email" \
+    git commit -m "$msg"
+  git push origin HEAD:main
+  echo "Wysłane na main."
+}
+
+MODE=""
+while [[ -z "$MODE" ]]; do
+  echo
+  echo "Wersja w plikach: $TAG"
+  if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+    echo "GitHub: $TAG jest."
+  else
+    echo "GitHub: $TAG nie ma."
+  fi
+  echo "1  wrzuć $TAG bez podbijania numeru"
+  echo "2  podbij patch i wrzuć nowszą"
+  echo "3  usuń najnowsze wydanie"
+  echo "4  commit i push na main"
+  echo "5  koniec"
+  read -r -p "Wybór [1-5]: " CHOICE
+  case "$CHOICE" in
+    1) MODE=same ;;
+    2) MODE=bump ;;
+    3) delete_newest ;;
+    4) commit_push ;;
+    5) exit 0 ;;
+    *) echo "Wpisz 1, 2, 3, 4 albo 5." ;;
+  esac
+done
+
+REPLACE_TAG=0
+if [[ "$MODE" == "bump" ]]; then
+  if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+    echo "Release $TAG już jest. Podbijam patch."
+    bump_patch
+    if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+      echo "STOP: $TAG też już jest. Podbij wersję ręcznie."
+      exit 1
+    fi
+    echo "Nowa wersja $TAG ($(date +%F))"
+  else
+    echo "Na GitHubie nie ma $TAG. Wrzucam tę wersję, bez podbijania."
+  fi
+elif gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+  echo "Zastąpię $TAG. Numer zostaje. Windows z tego wydania spadnie, dopóki nie odpalisz workflow."
+  read -r -p "Wpisz $TAG żeby potwierdzić: " confirm
+  if [[ "$confirm" != "$TAG" ]]; then
+    echo "Anulowane."
+    exit 0
+  fi
+  REPLACE_TAG=1
 fi
 
 if [[ "${SKIP_BUILD:-}" != "1" ]]; then
@@ -181,6 +277,10 @@ if git rev-parse --verify HEAD >/dev/null 2>&1; then
 else
   echo "Uwaga: lokalnie zero commitów. Tag wskaże branch main na GitHubie."
   GH_CREATE+=(--target main)
+fi
+
+if [[ "$REPLACE_TAG" == "1" ]]; then
+  gh release delete "$TAG" --repo "$REPO" --yes --cleanup-tag
 fi
 
 gh "${GH_CREATE[@]}" "${ASSETS[@]}"

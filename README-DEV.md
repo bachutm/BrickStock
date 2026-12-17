@@ -74,7 +74,7 @@ GitHub turns a space in an asset name into a dot. `scripts/update.sh` writes the
 2. Release notes are `changelog.txt`, `changelog.en.txt` and `changelog.de.txt`, each in a collapsed `<details>` block. In-app history is `public/app-changelog.{pl,en,de}.txt`.
 3. `./scripts/build-appimage.sh` (`tauri build --bundles appimage`). Signing key: `~/.tauri/lego-warehouse.key` or `TAURI_SIGNING_PRIVATE_KEY`.
 4. `latest.json` lists `linux-x86_64` and `linux-x86_64-appimage`.
-5. `gh release create` on `bachutm/BrickStock`. It stops if that tag already exists.
+5. `gh release create` on `bachutm/BrickStock`. The menu can replace the same tag, bump the patch, delete the newest release, or commit and push to `main`.
 
 `GithubUpdateDock` calls `check()` from `@tauri-apps/plugin-updater`. On port `1420` it shows the badge and does not download. Otherwise it downloads and relaunches. `SKIP_BUILD=1` reuses the existing bundle. There is no tag workflow in CI, because it would overwrite the changelog.
 
@@ -104,7 +104,7 @@ sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev \
 ```bash
 ./scripts/test-all.sh          # Vitest, domain tests, app tests, tsc, cargo check
 ./scripts/build-appimage.sh    # local AppImage, no upload
-./scripts/update.sh            # build + GitHub Release
+./scripts/update.sh            # menu: same tag, newer tag, delete, or commit and push
 ```
 
 `dev.sh` drops a broken incremental artifact when `rustc` hits an ICE.

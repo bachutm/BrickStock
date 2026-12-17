@@ -1,6 +1,12 @@
 import { APP_VERSION } from "./appMeta";
-import { compareSemver } from "./githubUpdate";
+import { compareSemver, GITHUB_REPO } from "./githubUpdate";
 import type { Locale } from "../i18n/locale";
+
+const RELEASE_SECTION: Record<Locale, string> = {
+  pl: "Polski",
+  en: "English",
+  de: "Deutsch",
+};
 
 const SEEN_KEY = "lego-warehouse-seen-version";
 
@@ -23,7 +29,17 @@ export function parseChangelog(raw: string): ChangelogEntry[] {
   });
 }
 
-export async function loadChangelog(locale: Locale = "pl"): Promise<ChangelogEntry[]> {
+export function extractReleaseNotes(body: string, locale: Locale): string | null {
+  const title = RELEASE_SECTION[locale];
+  const match = body.match(
+    new RegExp(`<details>\\s*<summary>\\s*${title}\\s*</summary>([\\s\\S]*?)</details>`, "i"),
+  );
+  const text = match?.[1]?.trim() ?? "";
+  if (!/^v\d/m.test(text)) return null;
+  return text;
+}
+
+async function loadBundledChangelog(locale: Locale): Promise<ChangelogEntry[]> {
   const res = await fetch(`/app-changelog.${locale}.txt`);
   if (!res.ok && locale !== "en") {
     const fallback = await fetch("/app-changelog.en.txt");
@@ -32,6 +48,31 @@ export async function loadChangelog(locale: Locale = "pl"): Promise<ChangelogEnt
   }
   if (!res.ok) return [];
   return parseChangelog(await res.text());
+}
+
+async function loadRemoteChangelog(locale: Locale): Promise<ChangelogEntry[] | null> {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "BrickStock",
+      },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { body?: string };
+    const text = extractReleaseNotes(data.body ?? "", locale);
+    if (!text) return null;
+    const entries = parseChangelog(text);
+    return entries.length > 0 ? entries : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadChangelog(locale: Locale = "pl"): Promise<ChangelogEntry[]> {
+  const remote = await loadRemoteChangelog(locale);
+  if (remote) return remote;
+  return loadBundledChangelog(locale);
 }
 
 export function readSeenVersion(): string | null {
