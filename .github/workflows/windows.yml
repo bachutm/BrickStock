@@ -45,9 +45,8 @@ jobs:
         with:
           name: brickstock-windows
           path: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/nsis/*.nsis.zip
-            src-tauri/target/release/bundle/nsis/*.sig
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.exe.sig
 
       - name: dopisz update
         shell: bash
@@ -58,13 +57,13 @@ jobs:
           VERSION="$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')).version")"
           TAG="v${VERSION}"
           REPO="bachutm/BrickStock"
-          ZIP=""
+          EXE=""
           shopt -s nullglob
-          for file in src-tauri/target/release/bundle/nsis/*.nsis.zip; do
-            ZIP="$file"
+          for file in target/release/bundle/nsis/*.exe; do
+            EXE="$file"
           done
-          if [ -z "$ZIP" ] || [ ! -f "${ZIP}.sig" ]; then
-            echo "STOP: brak ${ZIP:-nsis.zip} albo podpisu."
+          if [ -z "$EXE" ] || [ ! -f "${EXE}.sig" ]; then
+            echo "STOP: brak ${EXE:-setup.exe} albo podpisu."
             exit 1
           fi
           if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
@@ -73,9 +72,7 @@ jobs:
           fi
           DIR="$(mktemp -d)"
           gh release download "$TAG" --repo "$REPO" --pattern latest.json --dir "$DIR"
-          node scripts/merge-windows-update.mjs "$DIR/latest.json" "$ZIP" "$VERSION"
-          ASSETS=("$ZIP" "${ZIP}.sig" "$DIR/latest.json")
-          EXE="${ZIP%.nsis.zip}"
-          if [ -f "$EXE" ]; then ASSETS+=("$EXE"); fi
+          node scripts/merge-windows-update.mjs "$DIR/latest.json" "$EXE" "$VERSION"
+          ASSETS=("$EXE" "${EXE}.sig" "$DIR/latest.json")
           gh release upload "$TAG" --repo "$REPO" --clobber "${ASSETS[@]}"
           echo "OK windows-x86_64 na $TAG"

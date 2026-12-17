@@ -28,7 +28,7 @@ function run(latestPath, zipPath, version) {
 if (process.argv[2] === "--self-check") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brickstock-win-"));
   const latestPath = path.join(dir, "latest.json");
-  const zipPath = path.join(dir, "BrickStock_0.1.2_x64-setup.exe.nsis.zip");
+  const zipPath = path.join(dir, "BrickStock_0.1.2_x64-setup.exe");
   fs.writeFileSync(
     latestPath,
     JSON.stringify({
@@ -57,7 +57,7 @@ if (process.argv[2] === "--self-check") {
 } else {
   const [latestPath, zipPath, version] = process.argv.slice(2);
   if (!latestPath || !zipPath || !version) {
-    console.error("uzycie: merge-windows-update.mjs <latest.json> <plik.nsis.zip> <wersja>");
+    console.error("uzycie: merge-windows-update.mjs <latest.json> <plik-setup.exe> <wersja>");
     process.exit(1);
   }
   run(latestPath, zipPath, version);
