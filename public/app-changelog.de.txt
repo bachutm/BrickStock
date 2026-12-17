@@ -1,3 +1,34 @@
+v0.1.3 — 2026-12-17
+
+Neu seit 0.1.2:
+
+Name
+- Die App heißt BrickStock
+- Fußzeile: unabhängig von der LEGO Group, BrickLink, Rebrickable, BrickOwl und KlockoRadar
+
+Lager
+- Jedes Lager hat eine Nummer. Listen, Filter und Verlauf zeigen „1 · Regal“
+- Die Einrichtung fragt zuerst nach der Nummer, dann nach dem Namen. Ebenso beim zweiten Lager und beim Werbelager
+- Ein Lager aus der vorigen Version bekommt die alte Id als Nummer. Du kannst sie ändern
+
+Profil und Reset
+- Das Profilpasswort ist optional
+- Eine Hilfsfrage. Die richtige Antwort setzt ein neues Passwort. Das alte wird nicht gezeigt
+- Zum Ändern der Frage brauchst du das aktuelle Passwort. Ein Symbol zeigt, ob es stimmt
+- Reset löscht die Datenbank und den Konto- und Kundenschlüssel und geht auf die Standardpfade und das Motiv Auto zurück
+- Reset beendet die App nicht
+- Standard sind 5 automatische Sicherungen
+
+Erster Start
+- Motiv und Vollbild stehen in der Ecke, wie in der Seitenleiste
+- Das Scrollen sitzt in einem eigenen Feld
+- Dateipfade stehen in einer Spalte
+- Ordner wählen stürzt die App nicht ab
+
+Bewertung und Anfragen
+- Eine leere Bewertung bleibt in den Fenstern „Mit Preis“ und „Ohne Preis“
+- Zähler für BrickLink-, BrickOwl- und Rebrickable-Anfragen. Am Limit Stopp, Reset um Mitternacht UTC
+
 v0.1.1 — 2026-12-16
 
 Neu seit 0.1.0:

@@ -38,3 +38,59 @@ pub fn save(config_dir: &Path, paths: &StoredPaths) -> Result<(), DbError> {
 pub fn resolve(config_dir: &Path, data_dir: &Path) -> StoredPaths {
     load(config_dir).unwrap_or_else(|| defaults(data_dir, config_dir))
 }
+
+fn reset_delete_file(config_dir: &Path) -> PathBuf {
+    config_dir.join("reset-delete.txt")
+}
+
+pub fn db_sidecars(path: &Path) -> Vec<PathBuf> {
+    let raw = path.display().to_string();
+    vec![
+        path.to_path_buf(),
+        PathBuf::from(format!("{raw}-wal")),
+        PathBuf::from(format!("{raw}-shm")),
+        PathBuf::from(format!("{raw}.before-restore")),
+        PathBuf::from(format!("{raw}.restore-tmp")),
+    ]
+}
+
+/// Lista plików do skasowania przy następnym starcie, zanim baza się otworzy.
+pub fn schedule_reset_deletes(config_dir: &Path, files: &[PathBuf]) -> Result<(), DbError> {
+    std::fs::create_dir_all(config_dir)?;
+    let mut lines: Vec<String> = files
+        .iter()
+        .map(|path| path.display().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines.sort();
+    lines.dedup();
+    std::fs::write(reset_delete_file(config_dir), lines.join("\n"))?;
+    Ok(())
+}
+
+pub fn consume_reset_deletes(config_dir: &Path) -> Result<(), DbError> {
+    let marker = reset_delete_file(config_dir);
+    let Ok(raw) = std::fs::read_to_string(&marker) else {
+        return Ok(());
+    };
+    let mut left = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = Path::new(trimmed);
+        if path.is_dir() {
+            continue;
+        }
+        if path.is_file() && std::fs::remove_file(path).is_err() {
+            left.push(trimmed.to_string());
+        }
+    }
+    if left.is_empty() {
+        let _ = std::fs::remove_file(&marker);
+    } else {
+        std::fs::write(&marker, left.join("\n"))?;
+    }
+    Ok(())
+}

@@ -12,6 +12,7 @@ import { rebrickableSkuFromDescription } from "../../lib/skuLinks";
 import { type MessageKey, useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { notifyDataChanged, useDataReload } from "../../lib/dataEvents";
+import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
@@ -1031,7 +1032,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
                           >
                             {locations.map((location) => (
                               <option key={location.id} value={location.id}>
-                                {location.name}
+                                {locationLabel(location)}
                               </option>
                             ))}
                           </select>

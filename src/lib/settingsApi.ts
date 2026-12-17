@@ -50,6 +50,10 @@ export async function hasResetPassword(): Promise<boolean> {
   return invoke<boolean>("has_reset_password");
 }
 
+export async function checkResetPassword(password: string): Promise<boolean> {
+  return invoke<boolean>("check_reset_password", { password });
+}
+
 export type CatalogLookupResult = {
   sku: string;
   name: string;
@@ -217,11 +221,22 @@ export async function refreshInventoryPricesBrickowl(): Promise<WantedPriceRefre
 export async function setResetPassword(
   password: string,
   currentPassword?: string | null,
+  hint?: { question: string; answer: string } | null,
 ): Promise<void> {
   return invoke<void>("set_reset_password", {
     password,
     currentPassword: currentPassword ?? null,
+    hintQuestion: hint?.question ?? null,
+    hintAnswer: hint?.answer ?? null,
   });
+}
+
+export async function getResetHintQuestion(): Promise<string | null> {
+  return invoke<string | null>("get_reset_hint_question");
+}
+
+export async function recoverResetPassword(answer: string, newPassword: string): Promise<void> {
+  return invoke<void>("recover_reset_password", { answer, newPassword });
 }
 
 export async function issueResetRecoveryCode(currentPassword: string): Promise<string> {

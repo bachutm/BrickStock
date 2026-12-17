@@ -151,9 +151,14 @@ pub fn financial_report(
     let location_name = match location_id {
         Some(id) => {
             let name: Option<String> = conn
-                .query_row("SELECT name FROM locations WHERE id = ?1", [id], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    &format!(
+                        "SELECT {} FROM locations l WHERE l.id = ?1",
+                        crate::db::locations::location_label_expr("l")
+                    ),
+                    [id],
+                    |row| row.get(0),
+                )
                 .optional()?;
             if name.is_none() {
                 return Err(DbError::Business(format!("Nie znaleziono magazynu #{id}")));
@@ -202,9 +207,10 @@ pub fn warehouse_reports(
     price_source: PriceSource,
 ) -> Result<Vec<WarehouseReportRow>, DbError> {
     let mut out = Vec::new();
-    let mut stmt = conn.prepare(
-        "SELECT id, name FROM locations ORDER BY name COLLATE NOCASE ASC",
-    )?;
+    let label = crate::db::locations::location_label_expr("l");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT l.id, {label} FROM locations l ORDER BY l.code COLLATE NOCASE ASC, l.name COLLATE NOCASE ASC",
+    ))?;
     let locations = stmt.query_map([], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -320,9 +326,11 @@ pub fn list_stock_movements(
     limit: i64,
     inventory_item_id: Option<i64>,
 ) -> Result<Vec<StockMovementRow>, DbError> {
-    let mut sql = String::from(
+    let from_label = crate::db::locations::location_label_expr("fl");
+    let to_label = crate::db::locations::location_label_expr("tl");
+    let mut sql = format!(
         "SELECT m.id, m.inventory_item_id, i.instance_number, p.sku, p.name, m.movement_type,
-                m.from_status, m.to_status, m.from_location_id, fl.name, m.to_location_id, tl.name,
+                m.from_status, m.to_status, m.from_location_id, {from_label}, m.to_location_id, {to_label},
                 m.reference_type, m.reference_id,
                 CASE
                   WHEN m.reference_type = 'purchase'

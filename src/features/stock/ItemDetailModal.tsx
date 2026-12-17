@@ -20,6 +20,7 @@ import {
 } from "../../lib/inventoryApi";
 import { fetchCatalogPhotosForSkus } from "../../lib/settingsApi";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
+import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
 import type { Location } from "../../types/location";
@@ -320,7 +321,7 @@ export function ItemDetailModal({
                   <option value="">—</option>
                   {locations.map((location) => (
                     <option key={location.id} value={location.id}>
-                      {location.name}
+                      {locationLabel(location)}
                     </option>
                   ))}
                 </select>

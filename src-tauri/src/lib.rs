@@ -10,6 +10,10 @@ use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Okno GTK w procesie pada na „Ostatnich” (GFileInfo bez size). Portal jest osobnym procesem.
+    if std::env::var_os("GTK_USE_PORTAL").is_none() {
+        std::env::set_var("GTK_USE_PORTAL", "1");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
@@ -19,6 +23,7 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let config_dir = app.path().app_config_dir().map_err(|err| err.to_string())?;
             std::fs::create_dir_all(&config_dir)?;
+            db::layout::consume_reset_deletes(&config_dir).map_err(|err| err.to_string())?;
             let layout = db::layout::resolve(&config_dir, &data_dir);
             let db_path = std::path::PathBuf::from(&layout.db_path);
             let secrets_dir = std::path::PathBuf::from(&layout.secrets_dir);
@@ -150,7 +155,10 @@ pub fn run() {
             commands::exchange::preview_bricklink_xml,
             commands::exchange::import_bricklink_xml,
             commands::settings::has_reset_password,
+            commands::settings::check_reset_password,
             commands::settings::set_reset_password,
+            commands::settings::get_reset_hint_question,
+            commands::settings::recover_reset_password,
             commands::settings::issue_reset_recovery_code,
             commands::settings::reset_application,
             commands::settings::reset_application_forgot,

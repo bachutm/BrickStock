@@ -35,7 +35,9 @@ import {
 } from "../../lib/skuLinks";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { CURRENCIES, currencySuffix, type Currency } from "../../lib/money";
+import { locationLabel } from "../../lib/locationLabel";
 import { isStarWarsUnlocked, type ThemePreference } from "../../lib/theme";
+import { SetupCornerTools } from "../../components/SidebarFooter";
 import {
   applyUiScale,
   loadUiScale,
@@ -92,17 +94,23 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
   const [nick, setNick] = useState(() => (hasDisplayName() ? loadDisplayName() : ""));
   const [seller, setSeller] = useState<SellerProfile>(EMPTY_SELLER);
   const [launchFetch, setLaunchFetch] = useState(() => loadLaunchFetch());
-  const [backupKeep, setBackupKeepState] = useState<BackupKeep>(14);
+  const [backupKeep, setBackupKeepState] = useState<BackupKeep>(5);
   const [dbDir, setDbDir] = useState("");
   const [secretsDir, setSecretsDir] = useState("");
   const [backupsDir, setBackupsDir] = useState("");
   const [catalogImagesDir, setCatalogImagesDirState] = useState("");
+  const [code, setCode] = useState("");
   const [name, setName] = useState("");
+  const [secondCode, setSecondCode] = useState("");
   const [secondWarehouse, setSecondWarehouse] = useState("");
   const [promoAsk, setPromoAsk] = useState<boolean | null>(null);
+  const [promoCode, setPromoCode] = useState("");
   const [promoName, setPromoName] = useState("");
+  const [usePassword, setUsePassword] = useState(false);
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
+  const [hintQuestion, setHintQuestion] = useState("");
+  const [hintAnswer, setHintAnswer] = useState("");
   const [skuLink, setSkuLink] = useState<SkuLinkTarget>(() => loadSkuLinkTarget());
   const [autoBackupNote, setAutoBackupNote] = useState(true);
   const [navAutoClose, setNavAutoClose] = useState(() => loadNavAutoClose());
@@ -115,14 +123,17 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
   const [saving, setSaving] = useState(false);
   const [passwordSet, setPasswordSet] = useState(false);
   const warehouseCreated = useRef(false);
+  useEffect(() => {
+    if (themePref === "starwars" && !isStarWarsUnlocked()) onThemeChange("auto");
+  }, [themePref, onThemeChange]);
   const flow: StepId[] = [
     "who",
+    "pw",
     "seller",
     "paths",
     "wh",
     "theme",
     "sku",
-    "pw",
     "origin",
     ...(originPl === true ? (["acc"] as const) : []),
     "accountsAsk",
@@ -145,15 +156,26 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
   }, []);
 
   function passwordError(): string | null {
-    if (passwordSet) return null;
+    if (passwordSet || !usePassword) return null;
     if (password.trim().length < 8) return t("setup.passwordMin");
     if (password !== passwordConfirm) return t("setup.passwordMismatch");
+    if (hintQuestion.trim().length < 3 || hintAnswer.trim().length < 3) {
+      return t("setup.hintRequired");
+    }
     return null;
   }
 
-  async function pickFolder(setter: (value: string) => void) {
-    const dir = await open({ directory: true, multiple: false });
-    if (typeof dir === "string" && dir) setter(dir);
+  async function pickFolder(current: string, setter: (value: string) => void) {
+    try {
+      const dir = await open({
+        directory: true,
+        multiple: false,
+        defaultPath: current.trim() || undefined,
+      });
+      if (typeof dir === "string" && dir) setter(dir);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
   }
 
   function goNext() {
@@ -165,8 +187,20 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
       setError(t("setup.pathsHint"));
       return;
     }
+    if (stepId === "wh" && !code.trim()) {
+      setError(t("setup.numberRequired"));
+      return;
+    }
     if (stepId === "wh" && !name.trim()) {
       setError(t("setup.nameRequired"));
+      return;
+    }
+    if (stepId === "wh" && (secondCode.trim() || secondWarehouse.trim()) && (!secondCode.trim() || !secondWarehouse.trim())) {
+      setError(t("setup.numberRequired"));
+      return;
+    }
+    if (stepId === "wh" && promoAsk === true && !promoCode.trim()) {
+      setError(t("setup.numberRequired"));
       return;
     }
     if (stepId === "wh" && promoAsk === null) {
@@ -195,9 +229,15 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
   async function finish(event: FormEvent) {
     event.preventDefault();
     const trimmed = name.trim();
+    const mainCode = code.trim();
     if (!nick.trim()) {
       setError(t("setup.nickRequired"));
       setStep(Math.max(0, flow.indexOf("who")));
+      return;
+    }
+    if (!mainCode) {
+      setError(t("setup.numberRequired"));
+      setStep(Math.max(0, flow.indexOf("wh")));
       return;
     }
     if (!trimmed) {
@@ -233,19 +273,27 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
         accountingEnabled: originPl === true && accEnable,
         taxYear: Number(taxYear) || new Date().getFullYear(),
       });
-      if (!already) await setResetPassword(password);
+      if (!already && usePassword) {
+        await setResetPassword(password, null, {
+          question: hintQuestion,
+          answer: hintAnswer,
+        });
+      }
       if (!warehouseCreated.current) {
         const used = new Set([trimmed.toLowerCase()]);
         await createLocation({
+          code: mainCode,
           name: trimmed,
           parentId: null,
           notes: null,
           kind: "STOCK",
         });
         const second = secondWarehouse.trim();
-        if (second && !used.has(second.toLowerCase())) {
+        const secondNo = secondCode.trim();
+        if (second && secondNo && !used.has(second.toLowerCase())) {
           used.add(second.toLowerCase());
           await createLocation({
+            code: secondNo,
             name: second,
             parentId: null,
             notes: null,
@@ -254,8 +302,10 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
         }
         if (promoAsk === true) {
           const promo = promoName.trim() || t("locations.promo");
-          if (!used.has(promo.toLowerCase())) {
+          const promoNo = promoCode.trim();
+          if (promoNo && !used.has(promo.toLowerCase())) {
             await createLocation({
+              code: promoNo,
               name: promo,
               parentId: null,
               notes: null,
@@ -333,7 +383,8 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
           ))}
         </ol>
 
-        {error ? <p className="app-error mt-3">{error}</p> : null}
+        <div className="app-setup-scroll">
+        {error ? <p className="app-error">{error}</p> : null}
 
         {stepId === "who" ? (
           <div className="mt-4 flex flex-col gap-3 text-sm">
@@ -388,63 +439,27 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
           <div className="mt-4 flex flex-col gap-3 text-sm">
             <p className="font-medium">{t("setup.paths")}</p>
             <p className="app-muted">{t("setup.pathsHint")}</p>
-            <div className="grid gap-3 md:grid-cols-2">
-            <label className="flex flex-col gap-1">
-              <span className="app-muted">{t("setup.dbFile")}</span>
-              <div className="flex gap-2">
-                <input className="app-input flex-1" value={dbDir ? joinDbFile(dbDir) : ""} readOnly />
-                <button
-                  type="button"
-                  className="app-btn app-btn-secondary"
-                  onClick={() => void pickFolder(setDbDir)}
-                >
-                  {t("setup.pickFolder")}
-                </button>
-              </div>
-              <span className="app-muted text-xs">{joinDbFile(dbDir || "…")}</span>
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="app-muted">{t("setup.secretsDir")}</span>
-              <div className="flex gap-2">
-                <input className="app-input flex-1" value={secretsDir} readOnly />
-                <button
-                  type="button"
-                  className="app-btn app-btn-secondary"
-                  onClick={() => void pickFolder(setSecretsDir)}
-                >
-                  {t("setup.pickFolder")}
-                </button>
-              </div>
-              <span className="app-muted text-xs">{secretsDir || "…"}</span>
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="app-muted">{t("setup.backupsDir")}</span>
-              <div className="flex gap-2">
-                <input className="app-input flex-1" value={backupsDir} readOnly />
-                <button
-                  type="button"
-                  className="app-btn app-btn-secondary"
-                  onClick={() => void pickFolder(setBackupsDir)}
-                >
-                  {t("setup.pickFolder")}
-                </button>
-              </div>
-              <span className="app-muted text-xs">{backupsDir || "…"}</span>
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="app-muted">{t("settings.catalogImagesDir")}</span>
-              <div className="flex gap-2">
-                <input className="app-input flex-1" value={catalogImagesDir} readOnly />
-                <button
-                  type="button"
-                  className="app-btn app-btn-secondary"
-                  onClick={() => void pickFolder(setCatalogImagesDirState)}
-                >
-                  {t("setup.pickFolder")}
-                </button>
-              </div>
-              <span className="app-muted text-xs">{catalogImagesDir || "…"}</span>
-            </label>
+            <div className="flex flex-col gap-3">
+              {(
+                [
+                  [t("setup.dbFile"), dbDir ? joinDbFile(dbDir) : "…", () => void pickFolder(dbDir, setDbDir)],
+                  [t("setup.secretsDir"), secretsDir || "…", () => void pickFolder(secretsDir, setSecretsDir)],
+                  [t("setup.backupsDir"), backupsDir || "…", () => void pickFolder(backupsDir, setBackupsDir)],
+                  [
+                    t("settings.catalogImagesDir"),
+                    catalogImagesDir || "…",
+                    () => void pickFolder(catalogImagesDir, setCatalogImagesDirState),
+                  ],
+                ] as const
+              ).map(([title, value, onPick]) => (
+                <div key={title} className="app-path-row">
+                  <span className="app-muted">{title}</span>
+                  <span className="app-path-value">{value}</span>
+                  <button type="button" className="app-btn app-btn-secondary w-fit" onClick={onPick}>
+                    {t("setup.pickFolder")}
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         ) : null}
@@ -466,14 +481,33 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
               </select>
             </label>
             <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.warehouseNumber")}</span>
+              <input
+                className="app-input"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                autoFocus
+                required
+                placeholder={t("setup.warehouseNumberPlaceholder")}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
               <span className="app-muted">{t("setup.mainWarehouse")}</span>
               <input
                 className="app-input"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                autoFocus
                 required
                 placeholder={t("setup.warehousePlaceholder")}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("field.warehouseNumber")}</span>
+              <input
+                className="app-input"
+                value={secondCode}
+                onChange={(e) => setSecondCode(e.target.value)}
+                placeholder={t("setup.warehouseNumberPlaceholder")}
               />
             </label>
             <label className="flex flex-col gap-1">
@@ -507,6 +541,15 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
             {promoAsk === true ? (
               <>
                 <label className="flex flex-col gap-1">
+                  <span className="app-muted">{t("field.warehouseNumber")}</span>
+                  <input
+                    className="app-input"
+                    value={promoCode}
+                    onChange={(e) => setPromoCode(e.target.value)}
+                    placeholder={t("setup.warehouseNumberPlaceholder")}
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
                   <span className="app-muted">{t("setup.promoWarehouseName")}</span>
                   <input
                     className="app-input"
@@ -522,24 +565,6 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
 
         {stepId === "theme" ? (
           <div className="mt-4 flex flex-col gap-3 text-sm">
-            <label className="flex flex-col gap-1">
-              <span className="app-muted">{t("setup.theme")}</span>
-              <select
-                className="app-input"
-                value={themePref}
-                onChange={(e) => onThemeChange(e.target.value as ThemePreference)}
-                autoFocus
-              >
-                <option value="auto">{t("app.theme.auto")}</option>
-                <option value="light">{t("app.theme.light")}</option>
-                <option value="dark">{t("app.theme.dark")}</option>
-                <option value="xmas">{t("app.theme.xmas")}</option>
-                <option value="halloween">{t("app.theme.halloween")}</option>
-                <option value="starwars" disabled={!isStarWarsUnlocked()}>
-                  {isStarWarsUnlocked() ? t("app.theme.starwars") : t("app.theme.starwarsLocked")}
-                </option>
-              </select>
-            </label>
             <p className="font-medium">{t("settings.launchFetch")}</p>
             <p className="app-muted">{t("settings.launchFetchHint")}</p>
             <label className="flex items-center gap-2">
@@ -675,7 +700,7 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
         {stepId === "sku" ? (
           <div className="mt-4 flex flex-col gap-3 text-sm">
             <label className="flex flex-col gap-1">
-              <span className="app-muted">{t("setup.skuLink")}</span>
+              <span className="app-muted">{t("setup.skuLinkHint")}</span>
               <select
                 className="app-input"
                 value={skuLink}
@@ -690,7 +715,6 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                 <option value="ask">{t("settings.skuOpensAsk")}</option>
               </select>
             </label>
-            <p className="app-muted">{t("setup.skuLinkHint")}</p>
           </div>
         ) : null}
 
@@ -700,6 +724,17 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
               {passwordSet ? t("setup.passwordKept") : t("setup.passwordHint")}
             </p>
             {passwordSet ? null : (
+            <>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={usePassword}
+                onChange={(e) => setUsePassword(e.target.checked)}
+              />
+              <span>{t("setup.passwordUse", { nick: nick.trim() || "…" })}</span>
+            </label>
+            {usePassword ? (
             <>
             <label className="flex flex-col gap-1">
               <span className="app-muted">{t("setup.password")}</span>
@@ -724,6 +759,29 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                 required
               />
             </label>
+            <p className="app-muted">{t("setup.hintHint")}</p>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.hintQuestion")}</span>
+              <input
+                className="app-input"
+                value={hintQuestion}
+                onChange={(e) => setHintQuestion(e.target.value)}
+                required
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("setup.hintAnswer")}</span>
+              <input
+                type="password"
+                className="app-input"
+                value={hintAnswer}
+                onChange={(e) => setHintAnswer(e.target.value)}
+                autoComplete="off"
+                required
+              />
+            </label>
+            </>
+            ) : null}
             </>
             )}
           </div>
@@ -822,12 +880,21 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                 </li>
               ) : null}
               <li>
-                {t("setup.summaryWarehouse", { name: name.trim() || "—" })}
+                {t("setup.summaryWarehouse", {
+                  name: locationLabel({ code, name: name.trim() || "—" }),
+                })}
                 {secondWarehouse.trim()
-                  ? ` · ${t("setup.summarySecond", { name: secondWarehouse.trim() })}`
+                  ? ` · ${t("setup.summarySecond", {
+                      name: locationLabel({ code: secondCode, name: secondWarehouse.trim() }),
+                    })}`
                   : ""}
                 {promoAsk === true
-                  ? ` · ${t("setup.summaryPromo", { name: promoName.trim() || t("locations.promo") })}`
+                  ? ` · ${t("setup.summaryPromo", {
+                      name: locationLabel({
+                        code: promoCode,
+                        name: promoName.trim() || t("locations.promo"),
+                      }),
+                    })}`
                   : ""}
               </li>
               <li>
@@ -876,6 +943,7 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
         ) : null}
 
         </div>
+        </div>
         <div className="mt-5 flex shrink-0 gap-2">
           {step > 0 ? (
             <button
@@ -910,6 +978,7 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
           )}
         </div>
       </form>
+      <SetupCornerTools themePref={themePref} onThemeChange={onThemeChange} />
     </div>
   );
 }

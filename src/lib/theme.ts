@@ -40,6 +40,14 @@ export function lockStarWars(): ThemePreference {
   return next;
 }
 
+export function resetThemeAfterWipe(): void {
+  localStorage.removeItem(STARWARS_KEY);
+  saveThemePreference("auto");
+  applyTheme(resolveTheme("auto"));
+  window.dispatchEvent(new Event("lego-warehouse-starwars"));
+  window.dispatchEvent(new Event("lego-warehouse-theme-reset"));
+}
+
 export function loadThemePreference(): ThemePreference {
   const raw = localStorage.getItem(STORAGE_KEY);
   if (raw && (PREFS as string[]).includes(raw)) return raw as ThemePreference;

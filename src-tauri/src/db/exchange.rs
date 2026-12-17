@@ -899,6 +899,7 @@ mod tests {
             let location_id = create_location(
                 conn,
                 &validate_location_input(&LocationInput {
+                    code: "1".into(),
                     name: "Dom".into(),
                     parent_id: None,
                     notes: None,
@@ -951,6 +952,7 @@ mod tests {
             let location_id = create_location(
                 conn,
                 &validate_location_input(&LocationInput {
+                    code: "1".into(),
                     name: "Dom".into(),
                     parent_id: None,
                     notes: None,

@@ -111,6 +111,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "019_accounting_purchase_dismiss",
         sql: include_str!("../../migrations/019_accounting_purchase_dismiss.sql"),
     },
+    Migration {
+        version: 20,
+        name: "020_location_code",
+        sql: include_str!("../../migrations/020_location_code.sql"),
+    },
 ];
 
 pub fn migrate(conn: &Connection) -> Result<i64, MigrationError> {
@@ -168,14 +173,14 @@ mod tests {
     fn second_migrate_is_noop() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(migrate(&conn).unwrap(), 17);
-        assert_eq!(migrate(&conn).unwrap(), 17);
+        assert_eq!(migrate(&conn).unwrap(), 20);
+        assert_eq!(migrate(&conn).unwrap(), 20);
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(rows, 17);
+        assert_eq!(rows, 20);
     }
 
     #[test]
@@ -222,7 +227,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(migrate(&conn).unwrap(), 17);
+        assert_eq!(migrate(&conn).unwrap(), 20);
 
         let (price, extra): (i64, i64) = conn
             .query_row(
@@ -305,7 +310,7 @@ mod tests {
         );
         assert!(part_before.is_err());
 
-        assert_eq!(migrate(&conn).unwrap(), 17);
+        assert_eq!(migrate(&conn).unwrap(), 20);
 
         conn.execute(
             "INSERT INTO products (sku, name, product_type) VALUES ('3001', 'Brick', 'PART')",

@@ -254,6 +254,91 @@ export function SidebarFooter({
   );
 }
 
+export function SetupCornerTools({
+  themePref,
+  onThemeChange,
+}: {
+  themePref: ThemePreference;
+  onThemeChange: (value: ThemePreference) => void;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [starwars, setStarwars] = useState(() => isStarWarsUnlocked());
+  const [windowMode, setWindowMode] = useState<WindowMode>(() => loadWindowMode());
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    function onWars() {
+      setStarwars(isStarWarsUnlocked());
+    }
+    window.addEventListener("lego-warehouse-starwars", onWars);
+    return () => window.removeEventListener("lego-warehouse-starwars", onWars);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    function onDoc(event: MouseEvent) {
+      const target = event.target as Node;
+      if (rootRef.current?.contains(target)) return;
+      if ((target as HTMLElement).closest?.(".app-popover")) return;
+      setOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className="app-setup-theme">
+      <IconMenu
+        open={open}
+        label={`${t("app.theme")}: ${themeLabel(t, themePref)}`}
+        onToggle={() => setOpen((value) => !value)}
+        icon={<ThemeGlyph pref={themePref} />}
+      >
+        {(["auto", "light", "dark", "xmas", "halloween", "starwars"] as const).map((value) => {
+          const locked = value === "starwars" && !starwars;
+          return (
+            <MenuItem
+              key={value}
+              selected={themePref === value}
+              disabled={locked}
+              onPick={() => {
+                if (locked) return;
+                onThemeChange(value);
+                setOpen(false);
+              }}
+            >
+              <ThemeGlyph pref={value} />
+              {locked ? t("app.theme.starwarsLocked") : themeLabel(t, value)}
+            </MenuItem>
+          );
+        })}
+      </IconMenu>
+      <button
+        type="button"
+        className="app-icon-btn"
+        title={windowModeLabel(t, windowMode)}
+        aria-label={windowModeLabel(t, windowMode)}
+        onClick={() => {
+          const next = nextWindowMode(windowMode);
+          setWindowMode(next);
+          saveWindowMode(next);
+          void applyWindowMode(next);
+        }}
+      >
+        {windowMode === "exclusive" ? <IconExclusive /> : <IconFullscreen />}
+      </button>
+    </div>
+  );
+}
+
 function windowModeLabel(
   t: (
     key: "window.mode.windowed" | "window.mode.fullscreen" | "window.mode.exclusive",
@@ -308,8 +393,13 @@ function IconMenu({
       return;
     }
     const rect = btnRef.current.getBoundingClientRect();
+    const menuWidth = 16 * 16;
+    let left = rect.left;
+    if (left + menuWidth > window.innerWidth - 8) {
+      left = Math.max(8, rect.right - menuWidth);
+    }
     setPos({
-      left: rect.left,
+      left,
       bottom: window.innerHeight - rect.top + 6,
     });
   }, [open]);

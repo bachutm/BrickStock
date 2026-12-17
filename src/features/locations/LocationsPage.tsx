@@ -11,6 +11,7 @@ import { StatusOk } from "../../components/StatusOk";
 import { ItemDetailModal } from "../stock/ItemDetailModal";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { groupMoves } from "../../lib/moveGroups";
+import { locationLabel } from "../../lib/locationLabel";
 import { matchMoveQuery, suggestMoveItems, type MoveCandidate } from "../../lib/moveMatch";
 import { listStockMovements } from "../../lib/reportsApi";
 import { type StockMovementRow } from "../../types/reports";
@@ -50,6 +51,7 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
   const [locations, setLocations] = useState<Location[]>([]);
   const locationSort = useClientSort<Location>();
   const [items, setItems] = useState<InventoryItem[]>([]);
+  const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [parentId, setParentId] = useState("");
   const [notes, setNotes] = useState("");
@@ -115,6 +117,7 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
   useDataReload(load);
 
   function resetForm() {
+    setCode("");
     setName("");
     setParentId("");
     setNotes("");
@@ -125,6 +128,7 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
   function startEdit(location: Location) {
     setWarehouseOpen(true);
     setEditingId(location.id);
+    setCode(location.code);
     setName(location.name);
     setParentId(location.parentId ? String(location.parentId) : "");
     setNotes(location.notes ?? "");
@@ -136,6 +140,7 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
     setSaving(true);
     try {
       const input = {
+        code: code.trim(),
         name: name.trim(),
         parentId: parentId ? Number(parentId) : null,
         notes: notes.trim() || null,
@@ -203,7 +208,7 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
   async function onDelete(location: Location) {
     const ok = await confirm({
       title: t("locations.deleteTitle"),
-      message: t("confirm.deleteLocationMsg", { name: location.name }),
+      message: t("confirm.deleteLocationMsg", { name: locationLabel(location) }),
       confirmLabel: t("common.delete"),
       danger: true,
     });
@@ -211,7 +216,7 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
     try {
       await deleteLocation(location.id);
       if (editingId === location.id) resetForm();
-      setMessage(t("msg.locationDeleted", { name: location.name }));
+      setMessage(t("msg.locationDeleted", { name: locationLabel(location) }));
       setError(null);
       await load();
     } catch (err) {
@@ -397,22 +402,28 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
               locationSort
                 .apply(locations, (location, key) =>
                   key === "parent"
-                    ? location.parentName ?? ""
+                    ? location.parentName
+                      ? locationLabel({ code: location.parentCode, name: location.parentName })
+                      : ""
                     : key === "items"
                       ? location.itemCount
                       : key === "notes"
                         ? location.notes ?? ""
-                        : location.name,
+                        : locationLabel(location),
                 )
                 .map((location) => (
                 <tr key={location.id}>
                   <td className="px-3 py-2 font-medium">
-                    {location.name}
+                    {locationLabel(location)}
                     {location.kind === "PROMO" ? (
                       <span className="app-muted ml-2 text-xs">{t("locations.promoBadge")}</span>
                     ) : null}
                   </td>
-                  <td className="px-3 py-2">{location.parentName ?? "—"}</td>
+                  <td className="px-3 py-2">
+                    {location.parentName
+                      ? locationLabel({ code: location.parentCode, name: location.parentName })
+                      : "—"}
+                  </td>
                   <td className="px-3 py-2">{location.itemCount}</td>
                   <td className="px-3 py-2">{location.notes ?? "—"}</td>
                   <td className="px-3 py-2">
@@ -468,8 +479,8 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
             {locations.map((location) => (
               <option key={location.id} value={location.id}>
                 {location.kind === "PROMO"
-                  ? `${location.name} (${t("locations.promoBadge")})`
-                  : location.name}
+                  ? `${locationLabel(location)} (${t("locations.promoBadge")})`
+                  : locationLabel(location)}
               </option>
             ))}
           </select>
@@ -483,8 +494,8 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
             {locations.map((location) => (
               <option key={location.id} value={location.id}>
                 {location.kind === "PROMO"
-                  ? `${location.name} (${t("locations.promoBadge")})`
-                  : location.name}
+                  ? `${locationLabel(location)} (${t("locations.promoBadge")})`
+                  : locationLabel(location)}
               </option>
             ))}
           </select>
@@ -735,6 +746,15 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
         onSubmit={onSubmit}
         className="grid gap-3 border-t border-[var(--border)] p-4 md:grid-cols-2"
       >
+        <Field label={t("field.warehouseNumber")}>
+          <input
+            className={inputClass}
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder={t("setup.warehouseNumberPlaceholder")}
+            required
+          />
+        </Field>
         <Field label={t("field.name")}>
           <input
             className={inputClass}
@@ -755,7 +775,7 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
               .filter((location) => location.id !== editingId)
               .map((location) => (
                 <option key={location.id} value={location.id}>
-                  {location.name}
+                  {locationLabel(location)}
                 </option>
               ))}
           </select>

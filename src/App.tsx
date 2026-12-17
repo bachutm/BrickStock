@@ -48,6 +48,7 @@ import {
   refreshWantedPrices,
   refreshWantedPricesBrickowl,
   savePriceCorrection,
+  type ConnectedAccountsStatus,
   type PriceChangeLine,
 } from "./lib/settingsApi";
 import { isWantedDeal, quotedMarketGrosze, type Product } from "./types/product";
@@ -58,6 +59,7 @@ import { BusyOverlay } from "./components/BusyOverlay";
 import { useConfirm } from "./components/ConfirmDialog";
 import { hideAppSplash, SplashScreen } from "./components/SplashScreen";
 import { InfoHover } from "./components/InfoHover";
+import { ApiQuotaBar } from "./components/ApiQuotaBar";
 import { SidebarFooter } from "./components/SidebarFooter";
 import { etaSeconds, subscribeApiProgress, type ApiProgress } from "./lib/apiProgress";
 import {
@@ -131,6 +133,8 @@ export default function App() {
     pending: [],
     cancelling: false,
   });
+  const [quotaRows, setQuotaRows] = useState<QuotaStatus[]>([]);
+  const [quotaAccounts, setQuotaAccounts] = useState<ConnectedAccountsStatus | null>(null);
   const [quotaHint, setQuotaHint] = useState<QuotaStatus | null>(null);
   const [needsWarehouse, setNeedsWarehouse] = useState<boolean | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
@@ -379,8 +383,13 @@ export default function App() {
     let alive = true;
     async function refreshQuota() {
       try {
-        const rows = await getApiQuotaStatus();
+        const [rows, accounts] = await Promise.all([
+          getApiQuotaStatus(),
+          connectedAccountsStatus(),
+        ]);
         if (!alive) return;
+        setQuotaRows(rows);
+        setQuotaAccounts(accounts);
         setQuotaHint(worstQuota(rows));
       } catch {
         if (alive) setQuotaHint(null);
@@ -471,6 +480,14 @@ export default function App() {
 
   useEffect(() => {
     void applyWindowMode(loadWindowMode());
+  }, []);
+
+  useEffect(() => {
+    function onThemeReset() {
+      setThemePref("auto");
+    }
+    window.addEventListener("lego-warehouse-theme-reset", onThemeReset);
+    return () => window.removeEventListener("lego-warehouse-theme-reset", onThemeReset);
   }, []);
 
   useEffect(() => {
@@ -917,6 +934,7 @@ export default function App() {
               );
             })}
           </div>
+          <ApiQuotaBar rows={quotaRows} accounts={quotaAccounts} />
           <div className="flex shrink-0 items-center gap-2 px-2 pb-2">
             {view !== "settings" ? (
               <button
@@ -1349,6 +1367,7 @@ function Dashboard({
       </section>
       </div>
       </div>
+      <p className="app-legal">{t("app.legal")}</p>
     </div>
   );
 }

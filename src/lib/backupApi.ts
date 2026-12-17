@@ -41,7 +41,7 @@ export async function setCatalogImagesDir(path: string): Promise<string> {
   return invoke<string>("set_catalog_images_dir", { path });
 }
 
-export const BACKUP_KEEP_OPTIONS = [0, 3, 7, 14, 30] as const;
+export const BACKUP_KEEP_OPTIONS = [0, 3, 5, 7, 14, 30] as const;
 export type BackupKeep = (typeof BACKUP_KEEP_OPTIONS)[number];
 
 export function isBackupKeep(value: number): value is BackupKeep {
@@ -50,7 +50,7 @@ export function isBackupKeep(value: number): value is BackupKeep {
 
 export async function getBackupKeep(): Promise<BackupKeep> {
   const raw = await invoke<number>("get_backup_keep");
-  return isBackupKeep(raw) ? raw : 14;
+  return isBackupKeep(raw) ? raw : 5;
 }
 
 export async function setBackupKeep(keep: BackupKeep): Promise<BackupKeep> {

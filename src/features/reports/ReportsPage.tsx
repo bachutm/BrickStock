@@ -3,6 +3,7 @@ import { SortTh, useClientSort } from "../../components/SortTh";
 import type { ReactNode } from "react";
 import { errorMessage } from "../../lib/api";
 import { useDataReload } from "../../lib/dataEvents";
+import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
 import {
@@ -150,7 +151,7 @@ export function ReportsPage() {
           <option value="-1">{t("reports.wantedWarehouse")}</option>
           {locations.map((location) => (
             <option key={location.id} value={location.id}>
-              {location.name}
+              {locationLabel(location)}
             </option>
           ))}
         </select>

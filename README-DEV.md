@@ -1,4 +1,4 @@
-# LEGO Warehouse — for developers
+# BrickStock — for developers
 
 User-facing page: **[README.md](README.md)**.
 
@@ -15,7 +15,7 @@ Money and copy numbers live in the `lego-domain` crate, with no I/O, so the UI a
 crates/domain/           minor units, SKU.NNN, the PL activity-limit math
 src/features/            screens
 src/lib/                 invoke wrappers, i18n, FX
-src-tauri/migrations/    one SQL file = one schema version (now 001–019)
+src-tauri/migrations/    one SQL file = one schema version (now 001–020)
 src-tauri/src/db/        SQLite
 src-tauri/src/services/  rules
 src-tauri/src/commands/  IPC
@@ -64,7 +64,7 @@ Import (Settings → warehouse → preview → confirm): KlockoRadar CSV, BrickL
 
 The AppImage checks:
 
-`https://github.com/bachutm/Lego-Warehouse/releases/latest/download/latest.json`
+`https://github.com/bachutm/BrickStock/releases/latest/download/latest.json`
 
 GitHub turns a space in an asset name into a dot. `scripts/update.sh` writes the dotted name into `latest.json`. A space there 404s, and the dock reports that GitHub could not be checked, because download failure uses the same catch as a failed check.
 
@@ -74,7 +74,7 @@ GitHub turns a space in an asset name into a dot. `scripts/update.sh` writes the
 2. Release notes are `changelog.txt`, `changelog.en.txt` and `changelog.de.txt`, each in a collapsed `<details>` block. In-app history is `public/app-changelog.{pl,en,de}.txt`.
 3. `./scripts/build-appimage.sh` (`tauri build --bundles appimage`). Signing key: `~/.tauri/lego-warehouse.key` or `TAURI_SIGNING_PRIVATE_KEY`.
 4. `latest.json` lists `linux-x86_64` and `linux-x86_64-appimage`.
-5. `gh release create` on `bachutm/Lego-Warehouse`. It stops if that tag already exists.
+5. `gh release create` on `bachutm/BrickStock`. It stops if that tag already exists.
 
 `GithubUpdateDock` calls `check()` from `@tauri-apps/plugin-updater`. On port `1420` it shows the badge and does not download. Otherwise it downloads and relaunches. `SKIP_BUILD=1` reuses the existing bundle. There is no tag workflow in CI, because it would overwrite the changelog.
 
@@ -118,6 +118,12 @@ Intentional limits: Linux AppImage only, no live sync of a BrickLink or BrickOwl
 <details>
 <summary>Disclaimer</summary>
 
-LEGO® is a trademark of the LEGO Group. This project is not sponsored or endorsed. Marketplace names belong to their owners. Shop credentials stay on the machine that stored them.
+BrickStock — an offline inventory manager for LEGO sets, minifigures, and parts.
+
+BrickLink, Rebrickable, BrickOwl, KlockoRadar, and LEGO are separate names and trademarks owned by their respective holders. Any license granted for BrickStock applies exclusively to this software and does not grant any rights to these names, trademarks, logos, or other intellectual property. BrickStock is not affiliated with or endorsed by the LEGO Group, BrickLink, Rebrickable, BrickOwl, or KlockoRadar.
+
+The product name is BrickStock. The GitHub repo is `bachutm/BrickStock`. The data directory stays `pl.local.legowarehouse`. Renaming the data directory would orphan the warehouse file.
+
+Shop credentials stay on the machine that stored them.
 
 </details>

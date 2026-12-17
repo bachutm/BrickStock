@@ -8,8 +8,10 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct Location {
     pub id: i64,
+    pub code: String,
     pub name: String,
     pub parent_id: Option<i64>,
+    pub parent_code: Option<String>,
     pub parent_name: Option<String>,
     pub notes: Option<String>,
     pub kind: String,
@@ -26,12 +28,12 @@ pub enum DeleteLocationOutcome {
 
 pub fn list_locations(conn: &Connection) -> Result<Vec<Location>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT l.id, l.name, l.parent_id, p.name, l.notes, l.created_at,
+        "SELECT l.id, l.code, l.name, l.parent_id, p.code, p.name, l.notes, l.created_at,
                 COALESCE(l.kind, 'STOCK'),
                 (SELECT COUNT(*) FROM inventory_items i WHERE i.location_id = l.id) AS item_count
          FROM locations l
          LEFT JOIN locations p ON p.id = l.parent_id
-         ORDER BY l.name COLLATE NOCASE ASC",
+         ORDER BY l.code COLLATE NOCASE ASC, l.name COLLATE NOCASE ASC",
     )?;
     let rows = stmt.query_map([], map_location)?;
     let mut out = Vec::new();
@@ -44,7 +46,7 @@ pub fn list_locations(conn: &Connection) -> Result<Vec<Location>, DbError> {
 pub fn get_location(conn: &Connection, id: i64) -> Result<Option<Location>, DbError> {
     let location = conn
         .query_row(
-            "SELECT l.id, l.name, l.parent_id, p.name, l.notes, l.created_at,
+            "SELECT l.id, l.code, l.name, l.parent_id, p.code, p.name, l.notes, l.created_at,
                     COALESCE(l.kind, 'STOCK'),
                     (SELECT COUNT(*) FROM inventory_items i WHERE i.location_id = l.id) AS item_count
              FROM locations l
@@ -61,9 +63,12 @@ pub fn create_location(conn: &Connection, input: &ValidatedLocation) -> Result<i
     if let Some(parent_id) = input.parent_id {
         ensure_location_exists(conn, parent_id)?;
     }
+    if code_taken(conn, &input.code, None)? {
+        return Err(DbError::Business("Numer magazynu jest już użyty".into()));
+    }
     conn.execute(
-        "INSERT INTO locations (name, parent_id, notes, kind) VALUES (?1, ?2, ?3, ?4)",
-        params![input.name, input.parent_id, input.notes, input.kind],
+        "INSERT INTO locations (code, name, parent_id, notes, kind) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![input.code, input.name, input.parent_id, input.notes, input.kind],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -89,9 +94,12 @@ pub fn update_location(
             ));
         }
     }
+    if code_taken(conn, &input.code, Some(id))? {
+        return Err(DbError::Business("Numer magazynu jest już użyty".into()));
+    }
     let changed = conn.execute(
-        "UPDATE locations SET name = ?1, parent_id = ?2, notes = ?3, kind = ?4 WHERE id = ?5",
-        params![input.name, input.parent_id, input.notes, input.kind, id],
+        "UPDATE locations SET code = ?1, name = ?2, parent_id = ?3, notes = ?4, kind = ?5 WHERE id = ?6",
+        params![input.code, input.name, input.parent_id, input.notes, input.kind, id],
     )?;
     Ok(changed > 0)
 }
@@ -191,7 +199,10 @@ pub fn move_item_location(
     let path = match (&item.location_name, to_location_id) {
         (Some(from), Some(to_id)) => {
             let to_name: String = tx.query_row(
-                "SELECT name FROM locations WHERE id = ?1",
+                &format!(
+                    "SELECT {} FROM locations l WHERE l.id = ?1",
+                    location_label_expr("l")
+                ),
                 [to_id],
                 |row| row.get(0),
             )?;
@@ -200,7 +211,10 @@ pub fn move_item_location(
         (Some(from), None) => format!("{} → (brak)", from),
         (None, Some(to_id)) => {
             let to_name: String = tx.query_row(
-                "SELECT name FROM locations WHERE id = ?1",
+                &format!(
+                    "SELECT {} FROM locations l WHERE l.id = ?1",
+                    location_label_expr("l")
+                ),
                 [to_id],
                 |row| row.get(0),
             )?;
@@ -226,6 +240,21 @@ pub fn move_item_location(
 
     tx.commit()?;
     Ok(())
+}
+
+pub(crate) fn location_label_expr(alias: &str) -> String {
+    format!(
+        "CASE WHEN TRIM(COALESCE({alias}.code, '')) = '' THEN {alias}.name ELSE {alias}.code || ' · ' || {alias}.name END"
+    )
+}
+
+fn code_taken(conn: &Connection, code: &str, except_id: Option<i64>) -> Result<bool, DbError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM locations WHERE code = ?1 COLLATE NOCASE AND id != ?2",
+        params![code, except_id.unwrap_or(0)],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
 }
 
 fn ensure_location_exists(conn: &Connection, id: i64) -> Result<(), DbError> {
@@ -261,13 +290,15 @@ fn would_create_cycle(conn: &Connection, location_id: i64, new_parent_id: i64) -
 fn map_location(row: &rusqlite::Row<'_>) -> rusqlite::Result<Location> {
     Ok(Location {
         id: row.get(0)?,
-        name: row.get(1)?,
-        parent_id: row.get(2)?,
-        parent_name: row.get(3)?,
-        notes: row.get(4)?,
-        created_at: row.get(5)?,
-        kind: row.get(6)?,
-        item_count: row.get(7)?,
+        code: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        name: row.get(2)?,
+        parent_id: row.get(3)?,
+        parent_code: row.get(4)?,
+        parent_name: row.get(5)?,
+        notes: row.get(6)?,
+        created_at: row.get(7)?,
+        kind: row.get(8)?,
+        item_count: row.get(9)?,
     })
 }
 
@@ -289,6 +320,7 @@ mod tests {
             let shelf = create_location(
                 conn,
                 &validate_location_input(&LocationInput {
+                    code: "1".into(),
                     name: "Regał A".into(),
                     parent_id: None,
                     notes: None,
@@ -299,6 +331,7 @@ mod tests {
             let box_id = create_location(
                 conn,
                 &validate_location_input(&LocationInput {
+                    code: "2".into(),
                     name: "Pudełko 001".into(),
                     parent_id: Some(shelf),
                     notes: None,
@@ -346,7 +379,7 @@ mod tests {
             move_item_location(conn, item_id, Some(box_id))?;
             let item = inventory::get_item(conn, item_id)?.unwrap();
             assert_eq!(item.location_id, Some(box_id));
-            assert_eq!(item.location_name.as_deref(), Some("Pudełko 001"));
+            assert_eq!(item.location_name.as_deref(), Some("2 · Pudełko 001"));
 
             let moves: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM stock_movements WHERE movement_type = 'LOCATION_CHANGE'",

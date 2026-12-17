@@ -25,6 +25,7 @@ fn ten_steps_on_separate_file_db() {
         let home_wh = locations::create_location(
             &db,
             LocationInput {
+                code: "1".into(),
                 name: "E2E Dom".into(),
                 parent_id: None,
                 notes: None,
@@ -35,6 +36,7 @@ fn ten_steps_on_separate_file_db() {
         let shelf_wh = locations::create_location(
             &db,
             LocationInput {
+                code: "2".into(),
                 name: "E2E Półka".into(),
                 parent_id: None,
                 notes: None,
@@ -90,7 +92,7 @@ fn ten_steps_on_separate_file_db() {
         let moved = inventory::get_inventory_item(&db, first_id)
             .expect("get moved");
         assert_eq!(moved.location_id, Some(shelf_wh.id));
-        assert_eq!(moved.location_name.as_deref(), Some("E2E Półka"));
+        assert_eq!(moved.location_name.as_deref(), Some("2 · E2E Półka"));
 
         let sale = sales::create_sale(
             &db,

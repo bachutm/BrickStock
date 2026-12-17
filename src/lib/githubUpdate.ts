@@ -1,10 +1,10 @@
 import { APP_RELEASE_DATE, APP_VERSION, GITHUB_URL } from "./appMeta";
 
-export const GITHUB_REPO = "bachutm/Lego-Warehouse";
+export const GITHUB_REPO = "bachutm/BrickStock";
 const API = `https://api.github.com/repos/${GITHUB_REPO}`;
 const HEADERS = {
   Accept: "application/vnd.github+json",
-  "User-Agent": "LEGO-Warehouse",
+  "User-Agent": "BrickStock",
 };
 
 export type GithubUpdateStatus = "current" | "available" | "unknown";

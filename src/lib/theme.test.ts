@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { resolveTheme } from "./theme";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { isStarWarsUnlocked, loadThemePreference, resetThemeAfterWipe, resolveTheme } from "./theme";
 
 describe("resolveTheme", () => {
   it("forces light/dark preference", () => {
@@ -16,5 +16,27 @@ describe("resolveTheme", () => {
     expect(resolveTheme("xmas")).toBe("xmas");
     expect(resolveTheme("halloween")).toBe("halloween");
     expect(resolveTheme("starwars")).toBe("starwars");
+  });
+});
+
+describe("resetThemeAfterWipe", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("drops the star wars unlock and stores auto", () => {
+    const mem = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => mem.get(key) ?? null,
+      setItem: (key: string, value: string) => mem.set(key, value),
+      removeItem: (key: string) => mem.delete(key),
+    });
+    vi.stubGlobal("document", { documentElement: { dataset: {}, style: {} } });
+    vi.stubGlobal("window", { dispatchEvent: () => true });
+    localStorage.setItem("lego-warehouse-starwars", "1");
+    localStorage.setItem("lego-warehouse-theme", "starwars");
+    resetThemeAfterWipe();
+    expect(isStarWarsUnlocked()).toBe(false);
+    expect(loadThemePreference()).toBe("auto");
   });
 });

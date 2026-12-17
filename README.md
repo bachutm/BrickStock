@@ -1,19 +1,21 @@
-# LEGO Warehouse
+# BrickStock
 
 Know which copy you own, what it cost, and what a sale actually left you.
 
 A warehouse for LEGO sets, minifigures and parts, on your computer. It runs **offline**. No account with us, no cloud, no server. The file stays on this machine.
 
 <p align="center">
-  <img src="public/app-icon.png" width="128" height="128" alt="LEGO Warehouse">
+  <img src="public/app-icon.png" width="128" height="128" alt="BrickStock">
 </p>
 
 <p align="center">
-  <a href="https://github.com/bachutm/Lego-Warehouse/releases/latest"><strong>Download for Linux</strong></a>
+  <a href="https://github.com/bachutm/BrickStock/releases/latest"><strong>Download for Linux</strong></a>
   · Polish, English, German
 </p>
 
-Not affiliated with the LEGO Group, BrickLink, Rebrickable, BrickOwl, or KlockoRadar.
+BrickStock — an offline inventory manager for LEGO sets, minifigures, and parts.
+
+BrickLink, Rebrickable, BrickOwl, KlockoRadar, and LEGO are separate names and trademarks owned by their respective holders. Any license granted for BrickStock applies exclusively to this software and does not grant any rights to these names, trademarks, logos, or other intellectual property. BrickStock is not affiliated with or endorsed by the LEGO Group, BrickLink, Rebrickable, BrickOwl, or KlockoRadar.
 
 ---
 
@@ -51,15 +53,15 @@ The amounts in the file are in the currency you choose at the start (PLN is the 
 
 ## Start
 
-1. Download the AppImage from [the latest release](https://github.com/bachutm/Lego-Warehouse/releases/latest).
+1. Download the AppImage from [the latest release](https://github.com/bachutm/BrickStock/releases/latest).
 2. In a terminal, next to that file:
 
 ```bash
-chmod +x LEGO.Warehouse_*.AppImage
-./LEGO.Warehouse_*.AppImage
+chmod +x BrickStock_*.AppImage
+./BrickStock_*.AppImage
 ```
 
-3. The first launch asks for a nick, seller details for the issue slip, a warehouse (it starts empty), an optional gift shelf, where catalog photos live, the look, and a reset password (at least 8 characters).
+3. The first launch asks for a nick, seller details, where the files go, a warehouse number and name, and an optional profile password.
 
 Linux only for now. No Windows or macOS build.
 
@@ -119,13 +121,17 @@ Connecting an account does not sync the collection in the background. Prices are
 
 [buymeacoffee.com/lego.warehouse](https://buymeacoffee.com/lego.warehouse)
 
-Bugs and the code: [github.com/bachutm/Lego-Warehouse](https://github.com/bachutm/Lego-Warehouse)
+Bugs and the code: [github.com/bachutm/BrickStock](https://github.com/bachutm/BrickStock)
 
 ---
 
 ## Disclaimer
 
-LEGO® is a trademark of the LEGO Group, which does not sponsor, authorize, or endorse this project. BrickLink, Rebrickable, BrickOwl, and KlockoRadar are trademarks of their owners. The books module is a helper. You, or your accountant, still check the limits and the tax.
+BrickStock — an offline inventory manager for LEGO sets, minifigures, and parts.
+
+BrickLink, Rebrickable, BrickOwl, KlockoRadar, and LEGO are separate names and trademarks owned by their respective holders. Any license granted for BrickStock applies exclusively to this software and does not grant any rights to these names, trademarks, logos, or other intellectual property. BrickStock is not affiliated with or endorsed by the LEGO Group, BrickLink, Rebrickable, BrickOwl, or KlockoRadar.
+
+The books module is a helper. You, or your accountant, still check the limits and the tax.
 
 ---
 
@@ -144,7 +150,7 @@ Money and copy numbers live in the `lego-domain` crate, with no I/O, so the UI a
 crates/domain/           minor units, SKU.NNN, the PL activity-limit math
 src/features/            screens
 src/lib/                 invoke wrappers, i18n, FX
-src-tauri/migrations/    one SQL file = one schema version (now 001–019)
+src-tauri/migrations/    one SQL file = one schema version (now 001–020)
 src-tauri/src/db/        SQLite
 src-tauri/src/services/  rules
 src-tauri/src/commands/  IPC
@@ -179,7 +185,7 @@ Customer records and shop credentials are AES-256-GCM. The key file is kept unde
 
 Display currency, when it is not the book currency, comes from Frankfurter. It never overwrites stored amounts. Shop calls are explicit commands with a throttle, not a background crawl of the stock list.
 
-The AppImage checks `https://github.com/bachutm/Lego-Warehouse/releases/latest/download/latest.json` (Tauri updater). GitHub turns a space in an asset name into a dot, so the URL in `latest.json` must use that dotted name or the download 404s and the badge shows a failed check. `./scripts/update.sh` is the only publish path: it builds the AppImage, writes `latest.json`, and opens a GitHub Release whose notes are `changelog.txt`, `changelog.en.txt` and `changelog.de.txt`, each collapsed. The in-app “what’s new” reads `public/app-changelog.{pl,en,de}.txt` for the language of the UI.
+The AppImage checks `https://github.com/bachutm/BrickStock/releases/latest/download/latest.json` (Tauri updater). GitHub turns a space in an asset name into a dot, so the URL in `latest.json` must use that dotted name or the download 404s and the badge shows a failed check. `./scripts/update.sh` is the only publish path: it builds the AppImage, writes `latest.json`, and opens a GitHub Release whose notes are `changelog.txt`, `changelog.en.txt` and `changelog.de.txt`, each collapsed. The in-app “what’s new” reads `public/app-changelog.{pl,en,de}.txt` for the language of the UI.
 
 While the UI is served from port `1420` (`tauri dev`), a found update is shown and not installed.
 

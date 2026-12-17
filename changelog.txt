@@ -1,3 +1,34 @@
+v0.1.3 — 2026-12-17
+
+Co doszło od 0.1.2:
+
+Nazwa
+- Aplikacja nazywa się BrickStock
+- Stopka: niezależne od LEGO Group, BrickLink, Rebrickable, BrickOwl i KlockoRadar
+
+Magazyny
+- Każdy magazyn ma numer. Listy, filtry i historia pokazują „1 · Dom”
+- Konfiguracja pyta najpierw o numer, potem o nazwę. To samo przy drugim magazynie i przy reklamowym
+- Magazyn sprzed tej wersji dostaje numer ze starego id. Możesz go zmienić
+
+Profil i reset
+- Hasło profilu jest opcjonalne
+- Pytanie pomocnicze. Dobra odpowiedź ustawia nowe hasło. Starego nie pokażemy
+- Zmiana pytania wymaga obecnego hasła. Obok pola widać, czy jest dobre
+- Reset czyści bazę, klucz kont i klientów, wraca do domyślnych ścieżek i motywu auto
+- Reset nie zamyka programu
+- Domyślnie zostaje 5 automatycznych kopii
+
+Pierwsze uruchomienie
+- Motyw i pełny ekran w rogu, tak jak w panelu bocznym
+- Przewijanie jest w osobnym panelu
+- Ścieżki plików są w jednej kolumnie
+- Wybór folderu nie wywala aplikacji
+
+Wycena i zapytania
+- Pusta wycena zostaje w oknach „Z ceną” i „Bez ceny”
+- Licznik zapytań BrickLink, BrickOwl i Rebrickable. Po limicie stop, reset o północy UTC
+
 v0.1.1 — 2026-12-16
 
 Co doszło od 0.1.0:

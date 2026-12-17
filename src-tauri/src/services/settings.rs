@@ -56,16 +56,30 @@ pub fn has_reset_password(db: &Database) -> Result<bool, SettingsServiceError> {
     Ok(db.with_conn(settings::has_reset_password)?)
 }
 
+pub fn check_reset_password(db: &Database, password: String) -> Result<bool, SettingsServiceError> {
+    // shortcut: brak limitu prób przy podglądzie, argon2 hamuje zgadywanie; limit zostaje na zapisie i resecie
+    Ok(db.with_conn(|conn| settings::verify_reset_password(conn, &password))?)
+}
+
 pub fn set_reset_password(
     db: &Database,
     password: String,
     current_password: Option<String>,
+    hint_question: Option<String>,
+    hint_answer: Option<String>,
 ) -> Result<(), SettingsServiceError> {
     if current_password.is_some() {
         reset_gate_allow()?;
     }
     let result = db.with_conn(|conn| {
-        settings::set_reset_password(conn, &password, current_password.as_deref())
+        settings::set_reset_password(conn, &password, current_password.as_deref())?;
+        if let (Some(question), Some(answer)) = (hint_question.as_deref(), hint_answer.as_deref())
+        {
+            if !question.trim().is_empty() || !answer.trim().is_empty() {
+                settings::save_reset_hint(conn, question, answer)?;
+            }
+        }
+        Ok(())
     });
     if current_password.is_some() {
         if matches!(&result, Err(DbError::Business(msg)) if msg.contains("nieprawidłowe")) {
@@ -95,10 +109,39 @@ pub fn issue_reset_recovery_code(
     Ok(result?)
 }
 
+pub fn get_reset_hint_question(db: &Database) -> Result<Option<String>, SettingsServiceError> {
+    Ok(db.with_conn(settings::get_reset_hint_question)?)
+}
+
+pub fn recover_reset_password(
+    db: &Database,
+    answer: String,
+    new_password: String,
+) -> Result<(), SettingsServiceError> {
+    reset_gate_allow()?;
+    let result = db.with_conn(|conn| settings::recover_reset_password(conn, &answer, &new_password));
+    match &result {
+        Err(DbError::Business(msg)) if msg.contains("nieprawidłowa") => reset_gate_fail(),
+        Ok(_) => reset_gate_clear(),
+        _ => {}
+    }
+    Ok(result?)
+}
+
+fn reset_locations(
+    db: &Database,
+    config_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+) -> Result<(), SettingsServiceError> {
+    Ok(db.reset_locations_to_defaults(config_dir, data_dir)?)
+}
+
 pub fn reset_application(
     db: &Database,
     password: String,
     delete_backups: bool,
+    config_dir: &std::path::Path,
+    data_dir: &std::path::Path,
 ) -> Result<(), SettingsServiceError> {
     reset_gate_allow()?;
     let has = db.with_conn(settings::has_reset_password)?;
@@ -116,13 +159,15 @@ pub fn reset_application(
     if delete_backups {
         db.delete_all_local_backups()?;
     }
-    Ok(())
+    reset_locations(db, config_dir, data_dir)
 }
 
 pub fn reset_application_forgot(
     db: &Database,
     phrase: String,
     delete_backups: bool,
+    config_dir: &std::path::Path,
+    data_dir: &std::path::Path,
 ) -> Result<(), SettingsServiceError> {
     reset_gate_allow()?;
     if !settings::phrase_allows_wipe(&phrase) {
@@ -135,7 +180,7 @@ pub fn reset_application_forgot(
     if delete_backups {
         db.delete_all_local_backups()?;
     }
-    Ok(())
+    reset_locations(db, config_dir, data_dir)
 }
 
 pub fn connected_accounts_status(

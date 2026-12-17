@@ -19,6 +19,7 @@ import { ItemDetailModal } from "../stock/ItemDetailModal";
 import { errorMessage } from "../../lib/api";
 import { useDataReload } from "../../lib/dataEvents";
 import { listInventory } from "../../lib/inventoryApi";
+import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
@@ -131,7 +132,7 @@ export function ValuationPage() {
           { value: "", label: t("locations.allWarehouses") },
           ...locations.map((location) => ({
             value: String(location.id),
-            label: location.name,
+            label: locationLabel(location),
           })),
         ],
       },
@@ -307,8 +308,6 @@ export function ValuationPage() {
 
       {loading ? (
         <p className="app-muted">{t("common.loading")}</p>
-      ) : items.length === 0 ? (
-        <p className="app-muted">{t("common.empty")}</p>
       ) : (
         <div className="flex flex-col gap-3">
           <ValuationGroup

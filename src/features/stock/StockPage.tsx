@@ -18,6 +18,7 @@ import { notifyDataChanged, useDataReload } from "../../lib/dataEvents";
 import { listInventory } from "../../lib/inventoryApi";
 import { enqueueFetchBatch } from "../../lib/fetchQueue";
 import { fetchCatalogPhotosForSkus, fetchImportMinifigSkus } from "../../lib/settingsApi";
+import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
 import type { InventoryItem, InventoryStatus } from "../../types/inventory";
@@ -167,7 +168,7 @@ export function StockPage() {
           { value: "", label: t("locations.allWarehouses") },
           ...locations.map((location) => ({
             value: String(location.id),
-            label: location.name,
+            label: locationLabel(location),
           })),
         ],
       },

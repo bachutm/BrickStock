@@ -857,10 +857,11 @@ fn insert_price_history(
 }
 
 fn select_sql(where_clause: &str) -> String {
+    let location_label = crate::db::locations::location_label_expr("l");
     format!(
         "SELECT i.id, i.product_id, p.sku, p.name, p.series, p.product_type, i.instance_number,
                 i.purchase_price_grosze, i.purchase_date, i.purchase_source,
-                i.condition_label, i.market_value_grosze, i.location_id, l.name,
+                i.condition_label, i.market_value_grosze, i.location_id, {location_label},
                 i.status, i.notes, i.allocated_extra_grosze,
                 IFNULL(ph.photo_count, 0),
                 ph.first_photo_id,

@@ -1,0 +1,81 @@
+name: windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  nsis:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+
+      - run: npm ci
+
+      - name: signing key
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "STOP: brak secret TAURI_SIGNING_PRIVATE_KEY."
+            echo "Wklej zawartość ~/.tauri/lego-warehouse.key. Hasło, jeśli jest: TAURI_SIGNING_PRIVATE_KEY_PASSWORD."
+            exit 1
+          fi
+
+      - name: build nsis
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --bundles nsis
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brickstock-windows
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.nsis.zip
+            src-tauri/target/release/bundle/nsis/*.sig
+
+      - name: dopisz update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')).version")"
+          TAG="v${VERSION}"
+          REPO="bachutm/BrickStock"
+          ZIP=""
+          shopt -s nullglob
+          for file in src-tauri/target/release/bundle/nsis/*.nsis.zip; do
+            ZIP="$file"
+          done
+          if [ -z "$ZIP" ] || [ ! -f "${ZIP}.sig" ]; then
+            echo "STOP: brak ${ZIP:-nsis.zip} albo podpisu."
+            exit 1
+          fi
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Brak release $TAG. Instalator jest w artifact. Najpierw ./scripts/update.sh, potem ten workflow jeszcze raz."
+            exit 0
+          fi
+          DIR="$(mktemp -d)"
+          gh release download "$TAG" --repo "$REPO" --pattern latest.json --dir "$DIR"
+          node scripts/merge-windows-update.mjs "$DIR/latest.json" "$ZIP" "$VERSION"
+          ASSETS=("$ZIP" "${ZIP}.sig" "$DIR/latest.json")
+          EXE="${ZIP%.nsis.zip}"
+          if [ -f "$EXE" ]; then ASSETS+=("$EXE"); fi
+          gh release upload "$TAG" --repo "$REPO" --clobber "${ASSETS[@]}"
+          echo "OK windows-x86_64 na $TAG"

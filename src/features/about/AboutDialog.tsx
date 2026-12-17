@@ -54,6 +54,7 @@ export function AboutDialog({ onClose }: Props) {
           <section>
             <p className="app-muted">{t("about.body")}</p>
             <p className="app-muted mt-2">{t("about.contactBody")}</p>
+            <p className="app-muted mt-2">{t("app.legal")}</p>
           </section>
           <section>
             <h3 className="font-medium">{t("about.contact")}</h3>

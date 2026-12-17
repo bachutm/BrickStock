@@ -56,12 +56,48 @@ pub fn has_reset_password(db: State<'_, Database>) -> Result<bool, CommandError>
 }
 
 #[tauri::command]
+pub fn check_reset_password(
+    db: State<'_, Database>,
+    password: String,
+) -> Result<bool, CommandError> {
+    Ok(settings::check_reset_password(&db, password)?)
+}
+
+#[tauri::command]
 pub fn set_reset_password(
     db: State<'_, Database>,
     password: String,
     current_password: Option<String>,
+    hint_question: Option<String>,
+    hint_answer: Option<String>,
 ) -> Result<(), CommandError> {
-    Ok(settings::set_reset_password(&db, password, current_password)?)
+    Ok(settings::set_reset_password(
+        &db,
+        password,
+        current_password,
+        hint_question,
+        hint_answer,
+    )?)
+}
+
+#[tauri::command]
+pub fn get_reset_hint_question(db: State<'_, Database>) -> Result<Option<String>, CommandError> {
+    Ok(settings::get_reset_hint_question(&db)?)
+}
+
+#[tauri::command]
+pub fn recover_reset_password(
+    db: State<'_, Database>,
+    answer: String,
+    new_password: String,
+) -> Result<(), CommandError> {
+    Ok(settings::recover_reset_password(&db, answer, new_password)?)
+}
+
+fn app_dirs(app: &AppHandle) -> Result<(std::path::PathBuf, std::path::PathBuf), CommandError> {
+    let data_dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
+    let config_dir = app.path().app_config_dir().map_err(|err| err.to_string())?;
+    Ok((config_dir, data_dir))
 }
 
 #[tauri::command]
@@ -74,23 +110,35 @@ pub fn issue_reset_recovery_code(
 
 #[tauri::command]
 pub fn reset_application(
+    app: AppHandle,
     db: State<'_, Database>,
     password: String,
     delete_backups: bool,
 ) -> Result<(), CommandError> {
-    Ok(settings::reset_application(&db, password, delete_backups)?)
+    let (config_dir, data_dir) = app_dirs(&app)?;
+    Ok(settings::reset_application(
+        &db,
+        password,
+        delete_backups,
+        &config_dir,
+        &data_dir,
+    )?)
 }
 
 #[tauri::command]
 pub fn reset_application_forgot(
+    app: AppHandle,
     db: State<'_, Database>,
     phrase: String,
     delete_backups: bool,
 ) -> Result<(), CommandError> {
+    let (config_dir, data_dir) = app_dirs(&app)?;
     Ok(settings::reset_application_forgot(
         &db,
         phrase,
         delete_backups,
+        &config_dir,
+        &data_dir,
     )?)
 }
 

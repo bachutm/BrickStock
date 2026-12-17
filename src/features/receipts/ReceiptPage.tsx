@@ -13,6 +13,7 @@ import { errorMessage } from "../../lib/api";
 import { notifyDataChanged, useDataReload } from "../../lib/dataEvents";
 import { formatDate } from "../../lib/date";
 import { addInventoryPhoto, readCatalogImage, type CatalogImage } from "../../lib/inventoryApi";
+import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { allocateExtra, MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
@@ -481,7 +482,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
             >
               {locations.map((location) => (
                 <option key={location.id} value={location.id}>
-                  {location.name}
+                  {locationLabel(location)}
                 </option>
               ))}
             </select>

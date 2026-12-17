@@ -5,9 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-echo "== LEGO Warehouse update.sh =="
+echo "== BrickStock update.sh =="
 
-REPO="${GITHUB_REPO:-bachutm/Lego-Warehouse}"
+REPO="${GITHUB_REPO:-bachutm/BrickStock}"
 
 if ! command -v gh >/dev/null; then
   echo "STOP: brak GitHub CLI (gh)."
@@ -34,6 +34,61 @@ if [[ "$VERSION" != "$PKG" || "$VERSION" != "$META" ]]; then
 fi
 
 TAG="v${VERSION}"
+
+# Tag tej wersji już jest na GitHubie — to nie jest nowe wydanie. Podbij patch i idź dalej.
+if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+  echo "Release $TAG już jest. Podbijam patch."
+  DATE="$(date +%F)"
+  VERSION="$(VERSION="$VERSION" DATE="$DATE" node <<'NODE'
+const fs = require("fs");
+const from = process.env.VERSION;
+const match = from.match(/^(\d+)\.(\d+)\.(\d+)$/);
+if (!match) {
+  console.error("STOP: wersja nie jest X.Y.Z: " + from);
+  process.exit(1);
+}
+const next = `${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
+const date = process.env.DATE;
+
+function replaceAll(path, needle, replacement) {
+  const raw = fs.readFileSync(path, "utf8");
+  if (!raw.includes(needle)) {
+    console.error("STOP: brak " + JSON.stringify(needle) + " w " + path);
+    process.exit(1);
+  }
+  fs.writeFileSync(path, raw.split(needle).join(replacement));
+}
+
+const jsonNeedle = `"version": "${from}"`;
+const jsonNext = `"version": "${next}"`;
+replaceAll("src-tauri/tauri.conf.json", jsonNeedle, jsonNext);
+replaceAll("package.json", jsonNeedle, jsonNext);
+replaceAll("package-lock.json", jsonNeedle, jsonNext);
+replaceAll("src/lib/appMeta.ts", `APP_VERSION = "${from}"`, `APP_VERSION = "${next}"`);
+const metaPath = "src/lib/appMeta.ts";
+const meta = fs.readFileSync(metaPath, "utf8");
+const dated = meta.replace(/APP_RELEASE_DATE = "[^"]+"/, `APP_RELEASE_DATE = "${date}"`);
+if (dated === meta) {
+  console.error("STOP: brak APP_RELEASE_DATE w " + metaPath);
+  process.exit(1);
+}
+fs.writeFileSync(metaPath, dated);
+replaceAll("src-tauri/Cargo.toml", `version = "${from}"`, `version = "${next}"`);
+replaceAll(
+  "Cargo.lock",
+  `name = "lego-warehouse"\nversion = "${from}"`,
+  `name = "lego-warehouse"\nversion = "${next}"`,
+);
+console.log(next);
+NODE
+)"
+  TAG="v${VERSION}"
+  if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+    echo "STOP: $TAG też już jest. Podbij wersję ręcznie."
+    exit 1
+  fi
+  echo "Nowa wersja $TAG ($(date +%F))"
+fi
 
 if [[ "${SKIP_BUILD:-}" != "1" ]]; then
   ./scripts/build-appimage.sh
@@ -120,12 +175,7 @@ echo
 echo "Pliki:"
 printf '  %s\n' "${ASSETS[@]}"
 
-if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-  echo "STOP: release $TAG już jest. Podbij wersję albo usuń tag."
-  exit 1
-fi
-
-GH_CREATE=(release create "$TAG" --repo "$REPO" --title "LEGO Warehouse $TAG" --notes-file "$NOTES")
+GH_CREATE=(release create "$TAG" --repo "$REPO" --title "BrickStock $TAG" --notes-file "$NOTES")
 if git rev-parse --verify HEAD >/dev/null 2>&1; then
   :
 else
@@ -136,3 +186,4 @@ fi
 gh "${GH_CREATE[@]}" "${ASSETS[@]}"
 
 echo "OK $TAG — https://github.com/${REPO}/releases/tag/${TAG}"
+echo "Windows: GitHub Actions → windows.yml na tym samym tagu. Dopisze windows-x86_64 do latest.json."

@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 const RESET_PASSWORD_KEY: &str = "reset_password";
 const RESET_PASSWORD_PLAIN_KEY: &str = "reset_password_plain";
 const RESET_RECOVERY_KEY: &str = "reset_recovery";
+const RESET_HINT_QUESTION_KEY: &str = "reset_hint_question";
+const RESET_HINT_ANSWER_KEY: &str = "reset_hint_answer";
 pub const WIPE_CONFIRM_PHRASE: &str = "USUN MAGAZYN";
 const ACCOUNT_BRICKLINK: &str = "account.bricklink";
 const ACCOUNT_REBRICKABLE: &str = "account.rebrickable";
@@ -23,7 +25,7 @@ const FX_ENABLED_KEY: &str = "fx_enabled";
 const FX_INTERVAL_KEY: &str = "fx_interval_min";
 const SELLER_KEY: &str = "seller_profile";
 const BACKUP_KEEP_KEY: &str = "backup_keep";
-pub const BACKUP_KEEP_DEFAULT: i64 = 14;
+pub const BACKUP_KEEP_DEFAULT: i64 = 5;
 pub const IMPORT_HASHES_KEY: &str = "import.file_hashes";
 pub const CATALOG_IMAGES_DIR_KEY: &str = "catalog_images_dir";
 const CURRENCIES: &[&str] = &["PLN", "EUR", "USD", "GBP", "CZK"];
@@ -119,6 +121,50 @@ pub fn set_reset_password(
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![RESET_PASSWORD_KEY, stored],
     )?;
+    delete_setting(conn, RESET_PASSWORD_PLAIN_KEY)?;
+    Ok(())
+}
+
+pub fn save_reset_hint(conn: &Connection, question: &str, answer: &str) -> Result<(), DbError> {
+    let question = question.trim();
+    let answer = answer.trim();
+    if question.chars().count() < 3 || answer.chars().count() < 3 {
+        return Err(DbError::Business(
+            "Pytanie i odpowiedź: min. 3 znaki".into(),
+        ));
+    }
+    set_setting(conn, RESET_HINT_QUESTION_KEY, question)?;
+    let stored = hash_password(answer)?;
+    set_setting(conn, RESET_HINT_ANSWER_KEY, &stored)?;
+    Ok(())
+}
+
+pub fn get_reset_hint_question(conn: &Connection) -> Result<Option<String>, DbError> {
+    get_setting(conn, RESET_HINT_QUESTION_KEY)
+}
+
+/// Nowe hasło po dobrej odpowiedzi. Starego nie da się odczytać z hasha.
+pub fn recover_reset_password(
+    conn: &Connection,
+    answer: &str,
+    new_password: &str,
+) -> Result<(), DbError> {
+    let stored = get_setting(conn, RESET_HINT_ANSWER_KEY)?.ok_or_else(|| {
+        DbError::Business("Brak pytania pomocniczego".into())
+    })?;
+    if !verify_stored_password(&stored, answer.trim()) {
+        return Err(DbError::Business(
+            "Odpowiedź na pytanie pomocnicze jest nieprawidłowa".into(),
+        ));
+    }
+    let password = new_password.trim();
+    if password.len() < 8 {
+        return Err(DbError::Business(
+            "Hasło resetu musi mieć co najmniej 8 znaków".into(),
+        ));
+    }
+    let hashed = hash_password(password)?;
+    set_setting(conn, RESET_PASSWORD_KEY, &hashed)?;
     delete_setting(conn, RESET_PASSWORD_PLAIN_KEY)?;
     Ok(())
 }
@@ -221,6 +267,8 @@ pub fn wipe_business_data(conn: &Connection) -> Result<(), DbError> {
         delete_setting(&tx, RESET_PASSWORD_KEY)?;
         delete_setting(&tx, RESET_PASSWORD_PLAIN_KEY)?;
         delete_setting(&tx, RESET_RECOVERY_KEY)?;
+        delete_setting(&tx, RESET_HINT_QUESTION_KEY)?;
+        delete_setting(&tx, RESET_HINT_ANSWER_KEY)?;
         delete_setting(&tx, IMPORT_HASHES_KEY)?;
         tx.commit()?;
         Ok(())
@@ -696,6 +744,17 @@ mod tests {
                 "INSERT INTO issue_counters (year, last_n) VALUES (2026, 3)",
                 [],
             )?;
+            save_reset_hint(conn, "Ulubiony zestaw?", "75301")?;
+            assert_eq!(
+                get_reset_hint_question(conn)?.as_deref(),
+                Some("Ulubiony zestaw?")
+            );
+            assert!(matches!(
+                recover_reset_password(conn, "zla", "nowehaslo"),
+                Err(DbError::Business(_))
+            ));
+            recover_reset_password(conn, "75301", "nowehaslo")?;
+            assert!(verify_reset_password(conn, "nowehaslo")?);
             wipe_business_data(conn)?;
             assert!(!connected_accounts_status(conn)?.rebrickable.connected);
             assert_eq!(get_seller_profile(conn)?.name, "");
@@ -717,8 +776,9 @@ mod tests {
             let limits: i64 =
                 conn.query_row("SELECT COUNT(*) FROM activity_limits", [], |row| row.get(0))?;
             assert_eq!(limits, 1);
+            assert!(get_reset_hint_question(conn)?.is_none());
             assert!(!has_reset_password(conn)?);
-            assert!(!verify_reset_password(conn, "sekret12")?);
+            assert!(!verify_reset_password(conn, "nowehaslo")?);
             assert!(get_setting(conn, RESET_PASSWORD_PLAIN_KEY)?.is_none());
             assert!(phrase_allows_wipe(WIPE_CONFIRM_PHRASE));
             assert!(phrase_allows_wipe("  USUN MAGAZYN  "));

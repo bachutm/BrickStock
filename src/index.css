@@ -264,13 +264,17 @@ body {
 }
 
 .app-setup-gate {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  height: auto;
   overflow: hidden;
   display: flex;
   justify-content: center;
   align-items: center;
   justify-content: safe center;
   align-items: safe center;
-  padding: 1.5rem;
+  padding: 1rem;
 }
 
 .app-setup-card {
@@ -279,17 +283,70 @@ body {
   min-height: 0;
   max-height: 100%;
   overflow: hidden;
-  width: min(32rem, 100%);
+  width: min(40rem, 100%);
 }
 
 .app-setup-card.is-accounts {
-  width: min(42rem, 100%);
+  width: min(48rem, 100%);
 }
 
 .app-setup-body {
   flex: 1 1 auto;
   min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-setup-theme {
+  position: fixed;
+  z-index: 40;
+  right: 1rem;
+  bottom: 1rem;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.app-path-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.app-path-value {
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.app-legal {
+  position: fixed;
+  z-index: 15;
+  right: 1.25rem;
+  bottom: 0.4rem;
+  max-width: min(34rem, calc(100vw - 2.5rem));
+  font-size: 0.65rem;
+  line-height: 1.3;
+  text-align: right;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.app-setup-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 0.75rem;
   overflow: auto;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg) 65%, transparent);
+  padding: 0.75rem 1.25rem 0.75rem 0.75rem;
 }
 
 .account-form {
@@ -373,6 +430,55 @@ html[data-theme="starwars"] .app-main {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
+}
+
+.api-quota-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0 0.35rem 0.35rem;
+}
+
+.api-quota-item {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 7.2rem;
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.api-quota-name {
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.api-quota-track {
+  width: 2.6rem;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--text-secondary) 28%, transparent);
+}
+
+.api-quota-fill {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+}
+
+.api-quota-item.is-warn .api-quota-fill {
+  background: var(--accent);
+}
+
+.api-quota-item.is-blocked .api-quota-fill {
+  background: var(--danger);
+}
+
+.api-quota-item.is-blocked .api-quota-count {
+  color: var(--danger);
 }
 
 .app-tabbar {
@@ -1268,7 +1374,7 @@ kbd {
 .update-dock {
   position: absolute;
   right: 1.25rem;
-  bottom: 1.25rem;
+  bottom: 5.4rem;
   z-index: 20;
   display: flex;
   align-items: center;
@@ -1278,7 +1384,7 @@ kbd {
 .status-panel {
   position: absolute;
   right: 1.25rem;
-  bottom: 4.5rem;
+  bottom: 8.6rem;
   z-index: 21;
   width: min(22rem, calc(100vw - 2rem));
   display: flex;

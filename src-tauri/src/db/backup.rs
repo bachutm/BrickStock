@@ -159,6 +159,38 @@ impl Database {
         })
     }
 
+    /// Ścieżki wracają na domyślne. Plik bazy, sidecary i account.key kasuje następny start.
+    pub fn reset_locations_to_defaults(
+        &self,
+        config_dir: &Path,
+        data_dir: &Path,
+    ) -> Result<(), DbError> {
+        self.with_conn(|conn| {
+            crate::db::settings::delete_setting(conn, crate::db::accounting::BACKUPS_DIR_KEY)?;
+            crate::db::settings::delete_setting(conn, crate::db::settings::CATALOG_IMAGES_DIR_KEY)?;
+            crate::db::settings::set_backup_keep(conn, crate::db::settings::BACKUP_KEEP_DEFAULT)?;
+            Ok(())
+        })?;
+        self.with_conn(|conn| {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(())
+        })?;
+        let defaults = crate::db::layout::defaults(data_dir, config_dir);
+        let dest_db = PathBuf::from(&defaults.db_path);
+        let mut files = crate::db::layout::db_sidecars(&self.path);
+        files.extend(crate::db::layout::db_sidecars(&dest_db));
+        files.push(self.secrets_dir.join("account.key"));
+        files.push(PathBuf::from(&defaults.secrets_dir).join("account.key"));
+        if let Some(parent) = self.path.parent() {
+            files.push(parent.join("account.key"));
+        }
+        crate::db::layout::schedule_reset_deletes(config_dir, &files)?;
+        std::fs::create_dir_all(&defaults.secrets_dir)?;
+        std::fs::create_dir_all(&defaults.backups_dir)?;
+        crate::db::layout::save(config_dir, &defaults)?;
+        Ok(())
+    }
+
     pub fn export_to(&self, dest: impl AsRef<Path>) -> Result<BackupInfo, DbError> {
         let dest = dest.as_ref();
         require_sqlite_path(dest)?;
@@ -272,11 +304,24 @@ impl Database {
     }
 
     pub fn delete_all_local_backups(&self) -> Result<usize, DbError> {
+        let dir = self.resolved_backups_dir()?;
         let backups = self.list_local_backups()?;
         let mut removed = 0usize;
         for backup in backups {
             self.delete_local_backup(&backup.path)?;
             removed += 1;
+        }
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.ends_with(".sqlite-journal")
+                || name.ends_with(".sqlite-wal")
+                || name.ends_with(".sqlite-shm")
+            {
+                if std::fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+            }
         }
         Ok(removed)
     }
@@ -351,7 +396,7 @@ fn validate_backup_file(path: &Path) -> Result<(), DbError> {
     )?;
     if ok == 0 {
         return Err(DbError::Business(
-            "Plik nie wygląda na bazę LEGO Warehouse".into(),
+            "Plik nie wygląda na bazę BrickStock".into(),
         ));
     }
     let version: i64 = conn.query_row(
@@ -580,5 +625,31 @@ mod tests {
         assert!(manual.is_file());
         assert!(auto_new.is_file());
         assert!(!auto_old.is_file());
+    }
+
+    #[test]
+    fn reset_locations_schedules_db_and_account_key_delete() {
+        let dir = tempdir().unwrap();
+        let custom = dir.path().join("custom");
+        std::fs::create_dir_all(&custom).unwrap();
+        let db_path = custom.join("moved.sqlite");
+        let db = Database::open(&db_path).unwrap();
+        std::fs::write(custom.join("moved.sqlite.before-restore"), b"old").unwrap();
+        let data = dir.path().join("data");
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(data.join("leftover")).unwrap();
+        std::fs::write(data.join("warehouse.sqlite"), b"stale").unwrap();
+        db.reset_locations_to_defaults(&config, &data).unwrap();
+        let stored = crate::db::layout::load(&config).unwrap();
+        assert_eq!(
+            stored.db_path,
+            data.join("warehouse.sqlite").display().to_string()
+        );
+        drop(db);
+        crate::db::layout::consume_reset_deletes(&config).unwrap();
+        assert!(!db_path.exists());
+        assert!(!custom.join("moved.sqlite.before-restore").exists());
+        assert!(!custom.join("secrets").join("account.key").exists());
+        assert!(!data.join("warehouse.sqlite").exists());
     }
 }
