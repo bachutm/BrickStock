@@ -24,7 +24,7 @@ W każdej dziedzinie są trzy kategorie. Nie wolno ich mieszać.
 
 Dodatkowe znaczniki:
 
-- **ORIGIN/MAIN** — zatwierdzona gałąź `origin/main`, HEAD `d0d8e2e`.
+- **ORIGIN/MAIN** — zatwierdzona gałąź `origin/main`, HEAD `174edc8`.
 - **DRZEWO LOKALNE** — niezacommitowane pliki na dysku. To nie jest wydanie.
 - **OGRANICZENIE** — obecne zachowanie Desktop jest niedoskonałe albo przypadkowe. Nie utrwalać go jako reguły docelowej. Nie zmieniać go w tym zadaniu.
 - **DECYZJA** — właściciel projektu musi rozstrzygnąć. Kontrakt nie wybiera za niego.
@@ -46,16 +46,14 @@ Sprawdzone 2026-12-26. Nic nie resetowano.
 | Fakt | Wartość |
 |---|---|
 | Gałąź | `main`, śledzi `origin/main` |
-| HEAD | `d0d8e2e` |
+| HEAD | `174edc8` |
 | Migracje na `origin/main` i na dysku | `001`–`026`, ostatnia `026_accounting_snapshot_qty`. Katalog migracji nie jest zmieniony lokalnie. |
 | Profile kolekcji | Na `origin/main`. Są `db/profiles.rs` i `ProfileGate`. |
 | BrickAir | Na `origin/main`. Jest `phone.rs`. |
 | Sprzedaż wielu sztuk z własną ceną (`extra_items`) | Na `origin/main`. Sprzedaż ma pozycję główną, opcjonalne `extra_items` i opcjonalne gratisy `PROMO`. |
 | Inwentaryzacja i status `MISSING` | Na `origin/main`. Migracje `021`–`024`, tabele `stocktakes` / `stocktake_lines` / `stocktake_counts`. |
-| Zdjęcie księgowe sprzedaży | `qty = COUNT(sale_items)` jest na `origin/main`. `shipping_charged_grosze` różni się na lokalnym `main`. Patrz §10. |
-| Cofnięcie sprzedaży wielosztuk | **RÓŻNE**. `origin/main` bierze jeden `from_status`. Lokalny `main` czyta `from_status` per sztuka. Patrz §8.2. |
-
-Lokalny `main` ma poprawki Desktop P1: undo per sztuka, `shipping_charged_grosze = 0` przy nowym i synchronizowanym zdjęciu, zielone testy migracji. `origin/main` `d0d8e2e` tych poprawek jeszcze nie ma.
+| Zdjęcie księgowe sprzedaży | Na `origin/main`: `qty = COUNT(sale_items)`, nowe zdjęcie `shipping_charged_grosze = 0`. Patrz §10. |
+| Cofnięcie sprzedaży wielosztuk | Na `origin/main`: `from_status` per sztuka. Patrz §8.2. |
 
 `BRICKSTOCK_IOS_ARCHITECTURE_PLAN.md` opisuje drzewo z dnia pierwszej analizy. Ten kontrakt jest nowszym źródłem zasad danych. Raportu architektury ten przegląd nie poprawia.
 
@@ -272,9 +270,7 @@ Kolumn `sync_id` / `rev` / `parent_rev` / `updated_by` / `deleted_at` nie ma.
 
 `version`, `name`, `applied_at`. Po pełnej migracji ostatni numer to 26.
 
-**ORIGIN/MAIN.** Testy `migrates_memory_db_to_version_1` i `migrates_file_db_and_is_idempotent` w `db/mod.rs` nadal oczekują 17. To błąd testu, nie schematu.
-
-**LOKALNY MAIN.** Te testy oczekują 26.
+Testy `migrates_memory_db_to_version_1` i `migrates_file_db_and_is_idempotent` w `db/mod.rs` oczekują 26.
 
 ### 7.2 `products`
 
@@ -437,9 +433,7 @@ Sprzedanej sztuki Desktop nie przenosi i nie wycenia.
 
 **OGRANICZENIE.** Cofnięcie sprzedaży nie zapisuje ruchu `SALE` z przeciwnym znakiem, tylko `ADJUSTMENT`.
 
-**ORIGIN/MAIN. OGRANICZENIE.** `undo_sale` czyta jeden `from_status` z ostatniego ruchu `SALE` dokumentu i przywraca ten sam status wszystkim sztukom. Przy sprzedaży `IN_STOCK` + `RESERVED` jedna sztuka może wrócić z złym statusem. Tego nie wolno kopiować jako reguły iOS.
-
-**LOKALNY MAIN.** `undo_sale` czyta `from_status` per `inventory_item_id`. `origin/main` `d0d8e2e` tego jeszcze nie ma.
+**OBECNY STAN.** `undo_sale` czyta `from_status` per `inventory_item_id`. Status `RESERVED` albo `IN_STOCK` wraca; inna wartość daje `IN_STOCK`.
 
 ### 8.3 `MISSING`
 
@@ -549,9 +543,9 @@ Koszt towaru: metoda `incurred` bierze `accounting_purchases`; inna metoda sumuj
 
 Migracja `026` przelicza stare zdjęcia sprzedaży.
 
-**ORIGIN/MAIN. OGRANICZENIE.** `insert_sale_snapshot` i `sync_sale_snapshot` wpisują do `shipping_charged_grosze` sumę `sale_items.shipping_cost_grosze`. To koszt wysyłki sprzedawcy. Przychód należny dodaje to pole jak opłatę od kupującego. Limit DN może być zawyżony. Tego nie wolno kopiować jako reguły iOS.
+**OBECNY STAN.** Nowe i synchronizowane zdjęcie wpisuje `shipping_charged_grosze = 0`. Koszt wysyłki sprzedawcy zostaje w `result_grosze`. Formularz sprzedaży nie ma pola opłaty od kupującego.
 
-**LOKALNY MAIN.** Nowe i synchronizowane zdjęcie wpisuje `shipping_charged_grosze = 0`. Koszt wysyłki zostaje w `result_grosze`. Stare wiersze `accounting_sales` nie są przeliczane. `origin/main` `d0d8e2e` tego jeszcze nie ma.
+**OGRANICZENIE.** Migracja `026` wpisała do starych zdjęć sumę `shipping_cost_grosze`. Te wiersze nie są przeliczane. Korekta sprzedaży ustawia `shipping_charged_grosze = 0`.
 
 ### 10.3 DOCELOWE ZACHOWANIE
 
@@ -812,15 +806,12 @@ Sprzedaż wielu sztuk z ceną, inwentaryzacja, księgowość iOS i sync — dopi
 - hasło resetu jako hasło logowania;
 - przedstawianie drzewa lokalnego jako wydania;
 - utrwalanie kosztów tylko na pierwszej linii jako reguły docelowej;
-- kopiowanie z `origin/main` undo wielosztuk z jednym `from_status`;
-- kopiowanie z `origin/main` `shipping_charged_grosze` = suma kosztu wysyłki sprzedawcy.
+- traktowanie starego `shipping_charged_grosze` z migracji `026` jako opłaty od kupującego.
 
 ---
 
 ## 20. Źródła
 
-`origin/main` `d0d8e2e` oraz lokalny `main` z 2026-12-26.
+`origin/main` `174edc8` z 2026-12-26.
 
-Migracje `001`–`026`, `migrate.rs`, `reports.rs`, `inventory.rs`, `sales.rs`, `purchases.rs`, `receipts.rs`, `products.rs`, `product_types.rs`, `locations.rs`, `customers.rs`, `secret.rs`, `settings.rs`, `accounting.rs`, `import_csv.rs`, `exchange.rs`, `backup.rs`, `profiles.rs`, `phone.rs`, `stocktake.rs`, walidacje, `crates/domain`, `src/lib/money.ts`, `date.ts`, `ItemCodes.tsx`.
-
-Lokalny `main` dodatkowo: undo per sztuka, `shipping_charged_grosze = 0`, poprawione testy migracji.
+Migracje `001`–`026`, `migrate.rs`, `reports.rs`, `inventory.rs`, `sales.rs`, `purchases.rs`, `receipts.rs`, `products.rs`, `product_types.rs`, `locations.rs`, `customers.rs`, `secret.rs`, `settings.rs`, `accounting.rs`, `import_csv.rs`, `exchange.rs`, `backup.rs`, `profiles.rs`, `phone.rs`, `stocktake.rs`, walidacje, `crates/domain`, `src/lib/money.ts`, `date.ts`, `ItemCodes.tsx`, `testdata/contract/`.
