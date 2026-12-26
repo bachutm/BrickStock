@@ -69,10 +69,23 @@ async function loadRemoteChangelog(locale: Locale): Promise<ChangelogEntry[] | n
   }
 }
 
+export function pickChangelog(
+  bundled: ChangelogEntry[],
+  remote: ChangelogEntry[] | null,
+): ChangelogEntry[] {
+  if (!remote || remote.length === 0) return bundled;
+  const bundledVer = bundled[0]?.version;
+  const remoteVer = remote[0]?.version;
+  if (bundledVer && remoteVer && compareSemver(bundledVer, remoteVer) > 0) {
+    return bundled;
+  }
+  return remote;
+}
+
 export async function loadChangelog(locale: Locale = "pl"): Promise<ChangelogEntry[]> {
+  const bundled = await loadBundledChangelog(locale);
   const remote = await loadRemoteChangelog(locale);
-  if (remote) return remote;
-  return loadBundledChangelog(locale);
+  return pickChangelog(bundled, remote);
 }
 
 export function readSeenVersion(): string | null {
