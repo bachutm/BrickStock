@@ -742,7 +742,7 @@ fn add_zip_file(
     zip: &mut zip::ZipWriter<std::fs::File>,
     name: &str,
     path: &Path,
-    options: zip::write::FileOptions<'_, ()>,
+    options: zip::write::FileOptions<'_, '_, ()>,
 ) -> Result<(), DbError> {
     zip.start_file(name, options)
         .map_err(|err| DbError::Business(format!("zip: {err}")))?;
@@ -755,7 +755,7 @@ fn add_zip_tree(
     zip: &mut zip::ZipWriter<std::fs::File>,
     prefix: &str,
     dir: &Path,
-    options: zip::write::FileOptions<'_, ()>,
+    options: zip::write::FileOptions<'_, '_, ()>,
 ) -> Result<(), DbError> {
     if !dir.is_dir() {
         return Ok(());
@@ -786,7 +786,10 @@ fn extract_profile_zip(source: &Path, dest: &Path, password: &str) -> Result<(),
                 "Kopia ZIP nie jest zabezpieczona hasłem".into(),
             ));
         }
-        let name = entry.name().replace('\\', "/");
+        let name = entry
+            .name()
+            .map_err(|err| DbError::Business(format!("zip: {err}")))?
+            .replace('\\', "/");
         if name.contains("..") || name.starts_with('/') {
             return Err(DbError::Business("Kopia ZIP ma niedozwoloną ścieżkę".into()));
         }
