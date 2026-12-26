@@ -1,0 +1,48 @@
+Rób zawsze tę samą listę. Przykład: było `0.1.5`, robisz `0.1.6`.
+
+1. Dopisz nowy changelog na górze 7 plików. Numer i data takie same.
+   - `changelog.txt`
+   - `changelog.en.txt`
+   - `changelog.de.txt`
+   - `public/app-changelog.pl.txt`
+   - `public/app-changelog.en.txt`
+   - `public/app-changelog.de.txt`
+   - `changelog.pl.txt`
+
+2. Podbij numer `0.1.5` → `0.1.6` w tych plikach:
+   - `package.json`
+   - `package-lock.json` (2 miejsca na górze)
+   - `src-tauri/tauri.conf.json`
+   - `src-tauri/Cargo.toml`
+   - `Cargo.lock` przy `name = "lego-warehouse"`
+   - `src/lib/appMeta.ts` (`APP_VERSION` i `APP_RELEASE_DATE`)
+   - `src-tauri/src/services/external_api.rs` (`BrickStock/0.1.6`)
+
+3. Commit:
+
+```bash
+git add changelog.txt changelog.pl.txt changelog.en.txt changelog.de.txt public/app-changelog.pl.txt public/app-changelog.en.txt public/app-changelog.de.txt package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml Cargo.lock src/lib/appMeta.ts src-tauri/src/services/external_api.rs
+git commit -m "Bump to 0.1.6"
+```
+
+4. Push na `main`:
+
+```bash
+git push origin HEAD:main
+```
+
+5. Wydanie. W zwykłym terminalu:
+
+```bash
+./scripts/update.sh
+```
+
+Wpisz `1` i Enter. Czekaj na koniec builda.
+
+6. Windows: GitHub → Actions → `windows.yml` → Run workflow.
+
+7. Sprawdź, czy na GitHubie jest release `v0.1.6`.
+
+Nie wpisuj `2`. `2` samo podbija numer i łatwo się pogubić. Najpierw commit i push, potem `1`.
+
+Następny krok: przy kolejnej wersji zacznij od punktu 1.
