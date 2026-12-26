@@ -22,6 +22,33 @@ export async function fetchFinancialReport(
   });
 }
 
+export type FinanceMonth = {
+  month: string;
+  purchaseGrosze: number;
+  revenueGrosze: number;
+  resultGrosze: number;
+  orderCount: number;
+  itemCount: number;
+  customerCount: number;
+};
+
+export type CustomerChart = {
+  name: string;
+  country?: string | null;
+  orderCount: number;
+  revenueGrosze: number;
+};
+
+export type FinanceRange = "3m" | "6m" | "12m" | "24m" | "year" | "prev" | "all";
+
+export async function fetchFinanceSeries(range: FinanceRange = "12m"): Promise<FinanceMonth[]> {
+  return invoke<FinanceMonth[]>("finance_series", { range });
+}
+
+export async function fetchCustomerChart(): Promise<CustomerChart[]> {
+  return invoke<CustomerChart[]>("customer_chart");
+}
+
 export async function fetchWarehouseReports(
   priceSource: ReportPriceSource = "stored",
 ): Promise<WarehouseReportRow[]> {

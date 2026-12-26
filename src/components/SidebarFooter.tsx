@@ -1,6 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AboutDialog } from "../features/about/AboutDialog";
+import { PhoneDialog } from "../features/phone/PhoneDialog";
+import { phoneBridgeStatus } from "../lib/phoneApi";
+import { notifyDataChanged } from "../lib/dataEvents";
 import { WarehouseDialog } from "../features/warehouse/WarehouseDialog";
 import { LOCALES, localeLabel, useI18n } from "../i18n";
 import { APP_RELEASE_DATE, APP_VERSION } from "../lib/appMeta";
@@ -42,6 +45,29 @@ export function SidebarFooter({
   const { t, locale, setLocale } = useI18n();
   const [open, setOpen] = useState<MenuId>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [airOn, setAirOn] = useState(false);
+  useEffect(() => {
+    void phoneBridgeStatus()
+      .then((row) => setAirOn(row.running))
+      .catch(() => setAirOn(false));
+  }, []);
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let dead = false;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen("phone-bridge", () => {
+        notifyDataChanged();
+      }).then((fn) => {
+        if (dead) fn();
+        else unlisten = fn;
+      }),
+    );
+    return () => {
+      dead = true;
+      unlisten?.();
+    };
+  }, []);
   const [windowMode, setWindowMode] = useState<WindowMode>(() => loadWindowMode());
   const [warehouseOpen, setWarehouseOpen] = useState(false);
   const [starwars, setStarwars] = useState(() => isStarWarsUnlocked());
@@ -225,6 +251,18 @@ export function SidebarFooter({
         </button>
         <button
           type="button"
+          className={`app-icon-btn${airOn ? " is-live" : ""}`}
+          title={t("phone.title")}
+          aria-label={t("phone.title")}
+          onClick={() => {
+            setOpen(null);
+            setPhoneOpen(true);
+          }}
+        >
+          <IconPhone />
+        </button>
+        <button
+          type="button"
           className="app-icon-btn"
           title={windowModeLabel(t, windowMode)}
           aria-label={windowModeLabel(t, windowMode)}
@@ -239,6 +277,9 @@ export function SidebarFooter({
         </button>
       </div>
       {aboutOpen ? <AboutDialog onClose={() => setAboutOpen(false)} /> : null}
+      {phoneOpen ? (
+        <PhoneDialog onClose={() => setPhoneOpen(false)} onRunning={setAirOn} />
+      ) : null}
       {warehouseOpen ? (
         <WarehouseDialog
           starwarsUnlocked={starwars}
@@ -294,7 +335,7 @@ export function SetupCornerTools({
     };
   }, [open]);
 
-  return (
+  return createPortal(
     <div ref={rootRef} className="app-setup-theme">
       <IconMenu
         open={open}
@@ -335,7 +376,8 @@ export function SetupCornerTools({
       >
         {windowMode === "exclusive" ? <IconExclusive /> : <IconFullscreen />}
       </button>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -555,6 +597,15 @@ function IconExclusive() {
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8">
       <rect x="3" y="3" width="18" height="18" rx="2" />
       <path d="M9 3v18M3 9h6" />
+    </svg>
+  );
+}
+
+function IconPhone() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <rect x="7" y="3" width="10" height="18" rx="2" />
+      <path d="M11 18h2" />
     </svg>
   );
 }

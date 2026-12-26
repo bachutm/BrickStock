@@ -12,6 +12,8 @@ import {
   type StockColumn,
   type StockColumnPrefs,
 } from "../../lib/stockColumns";
+import { InstanceAppLink } from "../../components/InstanceAppLink";
+import { NameWarehouseLink } from "../../components/NameWarehouseLink";
 import { SkuLink } from "../../components/SkuLink";
 import { errorMessage } from "../../lib/api";
 import { notifyDataChanged, useDataReload } from "../../lib/dataEvents";
@@ -182,6 +184,7 @@ export function StockPage() {
           { value: "", label: `${t("common.all")} ${t("field.status").toLowerCase()}` },
           { value: "IN_STOCK", label: t("reports.inWarehouse") },
           { value: "SOLD", label: t("dash.sold") },
+          { value: "MISSING", label: t("status.missing") },
         ],
       },
       {
@@ -492,7 +495,14 @@ function stockCell(
 ) {
   switch (id) {
     case "number":
-      return item.instanceNumber;
+      return (
+        <span
+          onClick={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <InstanceAppLink inventoryItemId={item.id}>{item.instanceNumber || "—"}</InstanceAppLink>
+        </span>
+      );
     case "sku":
       return (
         <span
@@ -503,7 +513,16 @@ function stockCell(
         </span>
       );
     case "name":
-      return item.productName;
+      return (
+        <span
+          onClick={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <NameWarehouseLink inventoryItemId={item.id} sku={item.productSku}>
+            {item.productName}
+          </NameWarehouseLink>
+        </span>
+      );
     case "series":
       return item.productSeries || "—";
     case "type": {

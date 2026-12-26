@@ -14,7 +14,6 @@ const RESET_PASSWORD_PLAIN_KEY: &str = "reset_password_plain";
 const RESET_RECOVERY_KEY: &str = "reset_recovery";
 const RESET_HINT_QUESTION_KEY: &str = "reset_hint_question";
 const RESET_HINT_ANSWER_KEY: &str = "reset_hint_answer";
-pub const WIPE_CONFIRM_PHRASE: &str = "USUN MAGAZYN";
 const ACCOUNT_BRICKLINK: &str = "account.bricklink";
 const ACCOUNT_REBRICKABLE: &str = "account.rebrickable";
 const ACCOUNT_BRICKOWL: &str = "account.brickowl";
@@ -143,6 +142,13 @@ pub fn get_reset_hint_question(conn: &Connection) -> Result<Option<String>, DbEr
     get_setting(conn, RESET_HINT_QUESTION_KEY)
 }
 
+pub fn hint_answer_matches(conn: &Connection, answer: &str) -> Result<bool, DbError> {
+    let Some(stored) = get_setting(conn, RESET_HINT_ANSWER_KEY)? else {
+        return Ok(false);
+    };
+    Ok(verify_stored_password(&stored, answer.trim()))
+}
+
 /// Nowe hasło po dobrej odpowiedzi. Starego nie da się odczytać z hasha.
 pub fn recover_reset_password(
     conn: &Connection,
@@ -229,10 +235,6 @@ fn generate_recovery_code() -> String {
     format!("LW-{}", groups.join("-"))
 }
 
-pub fn phrase_allows_wipe(phrase: &str) -> bool {
-    phrase.trim() == WIPE_CONFIRM_PHRASE
-}
-
 /// Czyści dane biznesowe, klucze API i hasło resetu; zostawia migracje.
 pub fn wipe_business_data(conn: &Connection) -> Result<(), DbError> {
     conn.pragma_update(None, "foreign_keys", false)?;
@@ -241,6 +243,9 @@ pub fn wipe_business_data(conn: &Connection) -> Result<(), DbError> {
         crate::db::accounting::wipe_accounting(&tx)?;
         tx.execute_batch(
             "
+            DELETE FROM stocktake_counts;
+            DELETE FROM stocktake_lines;
+            DELETE FROM stocktakes;
             DELETE FROM sale_items;
             DELETE FROM sales;
             DELETE FROM purchase_items;
@@ -277,7 +282,7 @@ pub fn wipe_business_data(conn: &Connection) -> Result<(), DbError> {
     result
 }
 
-fn hash_password(password: &str) -> Result<String, DbError> {
+pub(crate) fn hash_password(password: &str) -> Result<String, DbError> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
@@ -285,7 +290,7 @@ fn hash_password(password: &str) -> Result<String, DbError> {
         .map_err(|err| DbError::Business(format!("hash hasła: {err}")))
 }
 
-fn verify_stored_password(stored: &str, password: &str) -> bool {
+pub(crate) fn verify_stored_password(stored: &str, password: &str) -> bool {
     if stored.starts_with("$argon2") {
         let Ok(parsed) = PasswordHash::new(stored) else {
             return false;
@@ -755,6 +760,8 @@ mod tests {
             ));
             recover_reset_password(conn, "75301", "nowehaslo")?;
             assert!(verify_reset_password(conn, "nowehaslo")?);
+            assert!(hint_answer_matches(conn, "75301")?);
+            assert!(!hint_answer_matches(conn, "zla")?);
             wipe_business_data(conn)?;
             assert!(!connected_accounts_status(conn)?.rebrickable.connected);
             assert_eq!(get_seller_profile(conn)?.name, "");
@@ -780,11 +787,6 @@ mod tests {
             assert!(!has_reset_password(conn)?);
             assert!(!verify_reset_password(conn, "nowehaslo")?);
             assert!(get_setting(conn, RESET_PASSWORD_PLAIN_KEY)?.is_none());
-            assert!(phrase_allows_wipe(WIPE_CONFIRM_PHRASE));
-            assert!(phrase_allows_wipe("  USUN MAGAZYN  "));
-            assert!(!phrase_allows_wipe("usun magazyn"));
-            assert!(!phrase_allows_wipe("USUN  MAGAZYN"));
-
             save_rebrickable_account(
                 conn,
                 &RebrickableAccount {

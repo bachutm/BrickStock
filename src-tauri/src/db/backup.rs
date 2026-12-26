@@ -43,7 +43,7 @@ impl Database {
         let custom = self.with_conn(crate::db::accounting::get_backups_dir)?;
         let dir = match custom {
             Some(path) if !path.trim().is_empty() => PathBuf::from(path.trim()),
-            _ => self.backups_dir.clone(),
+            _ => self.backups_dir(),
         };
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
@@ -61,11 +61,11 @@ impl Database {
     pub fn data_paths(&self) -> DataPaths {
         let backups_dir = self
             .resolved_backups_dir()
-            .unwrap_or_else(|_| self.backups_dir.clone());
+            .unwrap_or_else(|_| self.backups_dir());
         DataPaths {
-            db_path: self.path.display().to_string(),
+            db_path: self.db_path().display().to_string(),
             backups_dir: backups_dir.display().to_string(),
-            secrets_dir: self.secrets_dir.display().to_string(),
+            secrets_dir: self.secrets_dir().display().to_string(),
             catalog_images_dir: self.resolved_catalog_images_dir().display().to_string(),
         }
     }
@@ -102,11 +102,11 @@ impl Database {
             Ok(())
         })?;
 
-        let db_changed = !same_path(&self.path, &dest_db);
+        let db_changed = !same_path(&self.db_path(), &dest_db);
         if db_changed {
-            std::fs::copy(&self.path, &dest_db)?;
+            std::fs::copy(&self.db_path(), &dest_db)?;
             for suffix in ["-wal", "-shm"] {
-                let src = PathBuf::from(format!("{}{suffix}", self.path.display()));
+                let src = PathBuf::from(format!("{}{suffix}", self.db_path().display()));
                 if src.exists() {
                     let dest = PathBuf::from(format!("{}{suffix}", dest_db.display()));
                     let _ = std::fs::copy(&src, dest);
@@ -115,7 +115,7 @@ impl Database {
             if let Some(dest_parent) = dest_db.parent() {
                 let src_images = self.resolved_catalog_images_dir();
                 copy_dir(&src_images, &dest_parent.join("catalog-images"))?;
-                if let Some(src_parent) = self.path.parent() {
+                if let Some(src_parent) = self.db_path().parent() {
                     copy_dir(
                         &src_parent.join("accounting-docs"),
                         &dest_parent.join("accounting-docs"),
@@ -124,9 +124,9 @@ impl Database {
             }
         }
 
-        let secrets_changed = !same_path(&self.secrets_dir, &dest_secrets);
-        if secrets_changed && self.secrets_dir.is_dir() {
-            for entry in std::fs::read_dir(&self.secrets_dir)? {
+        let secrets_changed = !same_path(&self.secrets_dir(), &dest_secrets);
+        if secrets_changed && self.secrets_dir().is_dir() {
+            for entry in std::fs::read_dir(&self.secrets_dir())? {
                 let entry = entry?;
                 if !entry.file_type()?.is_file() {
                     continue;
@@ -142,6 +142,13 @@ impl Database {
         }
 
         self.set_backups_dir_setting(Some(dest_backups.to_str().unwrap_or(backups_dir)))?;
+        crate::db::profiles::retarget_db(
+            config_dir,
+            &self.db_path(),
+            &dest_db,
+            &dest_secrets,
+            &dest_backups,
+        )?;
         crate::db::layout::save(
             config_dir,
             &crate::db::layout::StoredPaths {
@@ -177,24 +184,28 @@ impl Database {
         })?;
         let defaults = crate::db::layout::defaults(data_dir, config_dir);
         let dest_db = PathBuf::from(&defaults.db_path);
-        let mut files = crate::db::layout::db_sidecars(&self.path);
-        files.extend(crate::db::layout::db_sidecars(&dest_db));
-        files.push(self.secrets_dir.join("account.key"));
-        files.push(PathBuf::from(&defaults.secrets_dir).join("account.key"));
-        if let Some(parent) = self.path.parent() {
+        let mut files = crate::db::layout::db_sidecars(&self.db_path());
+        files.push(self.secrets_dir().join("account.key"));
+        if let Some(parent) = self.db_path().parent() {
             files.push(parent.join("account.key"));
         }
+        // Bez profiles.json zostaje stare zachowanie: reset wraca na warehouse.sqlite.
+        // Z profilami kasujemy tylko pliki otwartego profilu, nie cudzą bazę.
+        if !crate::db::profiles::index_exists(config_dir) {
+            files.extend(crate::db::layout::db_sidecars(&dest_db));
+            files.push(PathBuf::from(&defaults.secrets_dir).join("account.key"));
+            crate::db::layout::save(config_dir, &defaults)?;
+            std::fs::create_dir_all(&defaults.secrets_dir)?;
+            std::fs::create_dir_all(&defaults.backups_dir)?;
+        }
         crate::db::layout::schedule_reset_deletes(config_dir, &files)?;
-        std::fs::create_dir_all(&defaults.secrets_dir)?;
-        std::fs::create_dir_all(&defaults.backups_dir)?;
-        crate::db::layout::save(config_dir, &defaults)?;
         Ok(())
     }
 
     pub fn export_to(&self, dest: impl AsRef<Path>) -> Result<BackupInfo, DbError> {
         let dest = dest.as_ref();
         require_sqlite_path(dest)?;
-        refuse_live_db(&self.path, dest)?;
+        refuse_live_db(&self.db_path(), dest)?;
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -203,16 +214,20 @@ impl Database {
         }
 
         {
-            let conn = self.conn.lock().expect("mutex bazy zatruty");
-            let mut dst = Connection::open(dest)?;
-            let backup = Backup::new(&conn, &mut dst)
-                .map_err(|err| DbError::Business(format!("backup: {err}")))?;
-            backup
-                .run_to_completion(100, std::time::Duration::from_millis(10), None)
-                .map_err(|err| DbError::Business(format!("backup: {err}")))?;
+            self.with_live_conn(|_, conn| {
+                let conn = conn.lock().expect("mutex bazy zatruty");
+                let mut dst = Connection::open(dest)?;
+                let backup = Backup::new(&conn, &mut dst)
+                    .map_err(|err| DbError::Business(format!("backup: {err}")))?;
+                backup
+                    .run_to_completion(100, std::time::Duration::from_millis(10), None)
+                    .map_err(|err| DbError::Business(format!("backup: {err}")))?;
+                Ok(())
+            })?;
         }
 
         strip_account_secrets(dest)?;
+        stamp_backup(dest)?;
         validate_backup_file(dest)?;
         copy_dir(&self.accounting_docs_dir(), &docs_sidecar(dest))?;
         backup_info(dest)
@@ -223,6 +238,68 @@ impl Database {
         let name = format!("warehouse-{}.sqlite", timestamp_slug());
         let dest = dir.join(name);
         self.export_to(dest)
+    }
+
+    pub fn export_zip(&self, dest: impl AsRef<Path>, password: &str) -> Result<BackupInfo, DbError> {
+        let dest = dest.as_ref();
+        if dest.extension().and_then(|ext| ext.to_str()) != Some("zip") {
+            return Err(DbError::Business("Kopia ręczna musi być plikiem .zip".into()));
+        }
+        if password.trim().len() < 8 {
+            return Err(DbError::Business(
+                "Hasło profilu musi mieć co najmniej 8 znaków".into(),
+            ));
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let staging_dir = std::env::temp_dir().join(format!("brickstock-zip-{}", timestamp_slug()));
+        std::fs::create_dir_all(&staging_dir)?;
+        let staging = staging_dir.join("warehouse.sqlite");
+        let exported = self.export_to(&staging);
+        let result = exported.and_then(|_| write_profile_zip(self, dest, &staging, password.trim()));
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        result?;
+        backup_info(dest)
+    }
+
+    pub fn restore_archive(&self, source: impl AsRef<Path>, password: &str) -> Result<(), DbError> {
+        let source = source.as_ref();
+        if source.extension().and_then(|ext| ext.to_str()) != Some("zip") {
+            return self.restore_from(source);
+        }
+        let temp = std::env::temp_dir().join(format!("brickstock-restore-{}", timestamp_slug()));
+        std::fs::create_dir_all(&temp)?;
+        let extracted = extract_profile_zip(source, &temp, password);
+        let result = extracted.and_then(|()| self.apply_extracted_profile(&temp));
+        let _ = std::fs::remove_dir_all(&temp);
+        result
+    }
+
+    fn apply_extracted_profile(&self, temp: &Path) -> Result<(), DbError> {
+        let sqlite = temp.join("warehouse.sqlite");
+        let key = temp.join("secrets").join("account.key");
+        if !key.is_file() {
+            return Err(DbError::Business("W kopii brak klucza szyfrowania".into()));
+        }
+        let dest_key = self.secrets_dir().join("account.key");
+        std::fs::create_dir_all(self.secrets_dir())?;
+        std::fs::copy(&key, &dest_key)?;
+        crate::db::secret::init_from_dir(&self.secrets_dir(), None)?;
+        self.restore_from(&sqlite)?;
+        let images = temp.join("catalog-images");
+        if images.is_dir() {
+            let live = self.resolved_catalog_images_dir();
+            if live.exists() {
+                std::fs::remove_dir_all(&live)?;
+            }
+            copy_dir(&images, &live)?;
+        }
+        let backups = temp.join("backups");
+        if backups.is_dir() {
+            copy_dir(&backups, &self.resolved_backups_dir()?)?;
+        }
+        Ok(())
     }
 
     pub fn create_auto_backup(&self) -> Result<BackupInfo, DbError> {
@@ -240,8 +317,10 @@ impl Database {
     /// Kopia przy starcie + checkpoint WAL + trzymanie max N automatycznych kopii.
     pub fn create_startup_backup(&self) -> Result<BackupInfo, DbError> {
         {
-            let conn = self.conn.lock().expect("mutex bazy zatruty");
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+            let _ = self.with_conn(|conn| {
+                conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")?;
+                Ok(())
+            });
         }
         self.create_auto_backup()
     }
@@ -269,7 +348,8 @@ impl Database {
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("sqlite") {
+            let ext = path.extension().and_then(|ext| ext.to_str());
+            if ext != Some("sqlite") && ext != Some("zip") {
                 continue;
             }
             items.push(backup_info(&path)?);
@@ -292,8 +372,9 @@ impl Database {
                 "Można usuwać tylko lokalne kopie z katalogu aplikacji".into(),
             ));
         }
-        if canonical.extension().and_then(|ext| ext.to_str()) != Some("sqlite") {
-            return Err(DbError::Business("To nie jest plik kopii SQLite".into()));
+        let ext = canonical.extension().and_then(|ext| ext.to_str());
+        if ext != Some("sqlite") && ext != Some("zip") {
+            return Err(DbError::Business("To nie jest plik kopii".into()));
         }
         std::fs::remove_file(&canonical)?;
         let docs = docs_sidecar(&canonical);
@@ -321,6 +402,10 @@ impl Database {
                 if std::fs::remove_file(&path).is_ok() {
                     removed += 1;
                 }
+            } else if path.is_dir() && name.starts_with("before-profiles-") {
+                if std::fs::remove_dir_all(&path).is_ok() {
+                    removed += 1;
+                }
             }
         }
         Ok(removed)
@@ -330,16 +415,20 @@ impl Database {
         let source = source.as_ref();
         require_sqlite_path(source)?;
         validate_backup_file(source)?;
+        verify_backup_seal(source)?;
 
-        let staging = self.path.with_extension("sqlite.restore-tmp");
+        let staging = self.db_path().with_extension("sqlite.restore-tmp");
         if staging.exists() {
             std::fs::remove_file(&staging)?;
         }
         std::fs::copy(source, &staging)?;
-        let previous = self.path.with_extension("sqlite.before-restore");
+        let previous = self.db_path().with_extension("sqlite.before-restore");
+        // with_live_conn trzyma mutex bazy. Katalog dokumentów trzeba wziąć wcześniej,
+        // bo accounting_docs_dir ponownie blokuje ten sam mutex.
+        let docs_dir = self.accounting_docs_dir();
 
-        {
-            let mut guard = self.conn.lock().expect("mutex bazy zatruty");
+        self.with_live_conn(|path, conn_mutex| {
+            let mut guard = conn_mutex.lock().expect("mutex bazy zatruty");
             guard
                 .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
                 .map_err(DbError::from)?;
@@ -347,30 +436,30 @@ impl Database {
             let old = std::mem::replace(&mut *guard, Connection::open_in_memory()?);
             drop(old);
 
-            remove_sidecar(&self.path);
-            if self.path.exists() {
+            remove_sidecar(path);
+            if path.exists() {
                 if previous.exists() {
                     std::fs::remove_file(&previous)?;
                 }
-                std::fs::rename(&self.path, &previous)?;
+                std::fs::rename(path, &previous)?;
             }
-            std::fs::rename(&staging, &self.path)?;
+            std::fs::rename(&staging, path)?;
 
-            match reopen_live(&self.path) {
+            match reopen_live(path) {
                 Ok(conn) => {
                     *guard = conn;
-                    restore_docs_sidecar(source, &self.accounting_docs_dir())?;
+                    restore_docs_sidecar(source, &docs_dir)?;
                     Ok(())
                 }
                 Err(err) => {
                     if previous.exists() {
-                        let _ = std::fs::remove_file(&self.path);
-                        let _ = std::fs::rename(&previous, &self.path);
+                        let _ = std::fs::remove_file(path);
+                        let _ = std::fs::rename(&previous, path);
                     }
-                    match reopen_live(&self.path) {
+                    match reopen_live(path) {
                         Ok(conn) => *guard = conn,
                         Err(_) => {
-                            if let Ok(conn) = Connection::open(&self.path) {
+                            if let Ok(conn) = Connection::open(path) {
                                 let _ = configure(&conn);
                                 *guard = conn;
                             }
@@ -379,7 +468,7 @@ impl Database {
                     Err(err)
                 }
             }
-        }
+        })
     }
 }
 
@@ -479,6 +568,242 @@ fn strip_account_secrets(path: &Path) -> Result<(), DbError> {
         "DELETE FROM app_settings WHERE key LIKE 'account.%'",
         [],
     )?;
+    Ok(())
+}
+
+const BACKUP_SEAL_KEY: &str = "profile.backup_seal";
+const BACKUP_SEAL_PLAIN: &str = "brickstock-profile";
+
+fn stamp_backup(path: &Path) -> Result<(), DbError> {
+    let conn = Connection::open(path)?;
+    let sealed = crate::db::secret::seal(BACKUP_SEAL_PLAIN)?;
+    crate::db::settings::set_setting(&conn, BACKUP_SEAL_KEY, &sealed)?;
+    Ok(())
+}
+
+fn verify_backup_seal(path: &Path) -> Result<(), DbError> {
+    let conn = Connection::open(path)?;
+    let Some(raw) = crate::db::settings::get_setting(&conn, BACKUP_SEAL_KEY)? else {
+        return Err(DbError::Business(
+            "Kopia nie ma znaku profilu. Zrób nową kopię w tym profilu.".into(),
+        ));
+    };
+    match crate::db::secret::open_blob(&raw) {
+        Ok(plain) if plain == BACKUP_SEAL_PLAIN => Ok(()),
+        _ => Err(DbError::Business(
+            "Kopia należy do innego profilu. Klucz nie pasuje.".into(),
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppFile {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+}
+
+fn push_file(out: &mut Vec<AppFile>, path: &Path) {
+    if !path.is_file() {
+        return;
+    }
+    let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    out.push(AppFile {
+        path: path.display().to_string(),
+        name: path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("plik")
+            .to_string(),
+        size_bytes: size,
+    });
+}
+
+fn push_tree(out: &mut Vec<AppFile>, dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            push_tree(out, &path);
+        } else {
+            push_file(out, &path);
+        }
+    }
+}
+
+pub fn list_app_files(
+    db: &Database,
+    config_dir: &Path,
+    data_dir: &Path,
+) -> Result<Vec<AppFile>, DbError> {
+    let mut files = Vec::new();
+    for sidecar in crate::db::layout::db_sidecars(&db.db_path()) {
+        push_file(&mut files, &sidecar);
+    }
+    push_tree(&mut files, &db.secrets_dir());
+    push_tree(&mut files, &db.resolved_backups_dir()?);
+    push_tree(&mut files, &db.resolved_catalog_images_dir());
+    push_tree(&mut files, &db.accounting_docs_dir());
+    push_tree(&mut files, &config_dir.join("profile-avatars"));
+    for name in [
+        "profiles.json",
+        "profiles.json.bak",
+        "paths.json",
+        "brickair.json",
+        "reset-delete.txt",
+    ] {
+        push_file(&mut files, &config_dir.join(name));
+    }
+    push_tree(&mut files, &data_dir.join("backups"));
+    push_tree(&mut files, &data_dir.join("catalog-images"));
+    push_tree(&mut files, &data_dir.join("profiles"));
+    push_tree(&mut files, &config_dir.join("profiles"));
+    push_file(&mut files, &data_dir.join("warehouse.sqlite"));
+    push_file(&mut files, &config_dir.join("secrets").join("account.key"));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
+    Ok(files)
+}
+
+pub fn delete_app_file(
+    db: &Database,
+    config_dir: &Path,
+    data_dir: &Path,
+    path: &Path,
+) -> Result<(), DbError> {
+    let allowed = list_app_files(db, config_dir, data_dir)?;
+    let wanted = path.display().to_string();
+    if !allowed.iter().any(|file| file.path == wanted) {
+        return Err(DbError::Business(
+            "Można usuwać tylko pliki utworzone przez BrickStock.".into(),
+        ));
+    }
+    if path.is_file() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+pub fn delete_all_app_files(
+    db: &Database,
+    config_dir: &Path,
+    data_dir: &Path,
+) -> Result<(), DbError> {
+    let files = list_app_files(db, config_dir, data_dir)?;
+    for file in files {
+        let path = Path::new(&file.path);
+        if path.is_file() {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_profile_zip(
+    db: &Database,
+    dest: &Path,
+    sqlite: &Path,
+    password: &str,
+) -> Result<(), DbError> {
+    let file = std::fs::File::create(dest)?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .with_aes_encryption(zip::AesMode::Aes256, password);
+    add_zip_file(&mut zip, "warehouse.sqlite", sqlite, options)?;
+    let key = db.secrets_dir().join("account.key");
+    if !key.is_file() {
+        return Err(DbError::Business("Brak klucza kont".into()));
+    }
+    add_zip_file(&mut zip, "secrets/account.key", &key, options)?;
+    add_zip_tree(&mut zip, "catalog-images", &db.resolved_catalog_images_dir(), options)?;
+    let backups = db.resolved_backups_dir()?;
+    if backups.is_dir() {
+        for entry in std::fs::read_dir(&backups)? {
+            let path = entry?.path();
+            if path == dest || path.extension().and_then(|ext| ext.to_str()) == Some("zip") {
+                continue;
+            }
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("kopia");
+            if path.is_file() {
+                add_zip_file(&mut zip, &format!("backups/{name}"), &path, options)?;
+            }
+        }
+    }
+    zip.finish()
+        .map_err(|err| DbError::Business(format!("zip: {err}")))?;
+    Ok(())
+}
+
+fn add_zip_file(
+    zip: &mut zip::ZipWriter<std::fs::File>,
+    name: &str,
+    path: &Path,
+    options: zip::write::FileOptions<'_, ()>,
+) -> Result<(), DbError> {
+    zip.start_file(name, options)
+        .map_err(|err| DbError::Business(format!("zip: {err}")))?;
+    let mut input = std::fs::File::open(path)?;
+    std::io::copy(&mut input, zip)?;
+    Ok(())
+}
+
+fn add_zip_tree(
+    zip: &mut zip::ZipWriter<std::fs::File>,
+    prefix: &str,
+    dir: &Path,
+    options: zip::write::FileOptions<'_, ()>,
+) -> Result<(), DbError> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("plik");
+        let entry_name = format!("{prefix}/{name}");
+        if path.is_dir() {
+            add_zip_tree(zip, &entry_name, &path, options)?;
+        } else {
+            add_zip_file(zip, &entry_name, &path, options)?;
+        }
+    }
+    Ok(())
+}
+
+fn extract_profile_zip(source: &Path, dest: &Path, password: &str) -> Result<(), DbError> {
+    let file = std::fs::File::open(source)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|_| DbError::Business("To nie jest kopia ZIP BrickStock".into()))?;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index_decrypt(index, password.as_bytes())
+            .map_err(|_| DbError::Business("Hasło profilu nie otwiera tej kopii".into()))?;
+        if !entry.encrypted() {
+            return Err(DbError::Business(
+                "Kopia ZIP nie jest zabezpieczona hasłem".into(),
+            ));
+        }
+        let name = entry.name().replace('\\', "/");
+        if name.contains("..") || name.starts_with('/') {
+            return Err(DbError::Business("Kopia ZIP ma niedozwoloną ścieżkę".into()));
+        }
+        let out = dest.join(&name);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out)?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut output = std::fs::File::create(&out)?;
+        std::io::copy(&mut entry, &mut output)?;
+    }
+    if !dest.join("warehouse.sqlite").is_file() {
+        return Err(DbError::Business("W kopii brak pliku bazy".into()));
+    }
     Ok(())
 }
 
@@ -651,5 +976,83 @@ mod tests {
         assert!(!custom.join("moved.sqlite.before-restore").exists());
         assert!(!custom.join("secrets").join("account.key").exists());
         assert!(!data.join("warehouse.sqlite").exists());
+    }
+
+    #[test]
+    fn restore_rejects_backup_from_another_profile_key() {
+        let dir = tempdir().unwrap();
+        let a_path = dir.path().join("a").join("warehouse.sqlite");
+        let b_path = dir.path().join("b").join("warehouse.sqlite");
+        std::fs::create_dir_all(a_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b_path.parent().unwrap()).unwrap();
+        let db_a = Database::open(&a_path).unwrap();
+        let backup = db_a.create_local_backup().unwrap();
+        db_a.close();
+        let db_b = Database::open(&b_path).unwrap();
+        let err = db_b.restore_from(&backup.path).unwrap_err();
+        assert!(err.to_string().contains("innego profilu"));
+        let db_a = Database::open(&a_path).unwrap();
+        db_a.restore_from(&backup.path).unwrap();
+    }
+
+    #[test]
+    fn delete_app_file_rejects_path_outside_program_files() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("warehouse.sqlite");
+        let db = Database::open(&db_path).unwrap();
+        let foreign = dir.path().join("notes.txt");
+        std::fs::write(&foreign, b"keep").unwrap();
+        let err = delete_app_file(&db, dir.path(), dir.path(), &foreign).unwrap_err();
+        assert!(err.to_string().contains("BrickStock"));
+        assert!(foreign.is_file());
+        delete_app_file(&db, dir.path(), dir.path(), &db_path).unwrap();
+        assert!(!db_path.is_file());
+    }
+
+    #[test]
+    fn delete_all_app_files_removes_listed_program_files() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("warehouse.sqlite");
+        let db = Database::open(&db_path).unwrap();
+        let foreign = dir.path().join("notes.txt");
+        std::fs::write(&foreign, b"keep").unwrap();
+        std::fs::write(dir.path().join("brickair.json"), b"{}").unwrap();
+        delete_all_app_files(&db, dir.path(), dir.path()).unwrap();
+        assert!(!db_path.is_file());
+        assert!(!dir.path().join("brickair.json").is_file());
+        assert!(foreign.is_file());
+    }
+
+    #[test]
+    fn zip_backup_restores_with_profile_password() {
+        let dir = tempdir().unwrap();
+        let a_path = dir.path().join("a").join("warehouse.sqlite");
+        let b_path = dir.path().join("b").join("warehouse.sqlite");
+        std::fs::create_dir_all(a_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b_path.parent().unwrap()).unwrap();
+        let db_a = Database::open(&a_path).unwrap();
+        let zip_path = dir.path().join("kopia.zip");
+        db_a.export_zip(&zip_path, "profil12").unwrap();
+        db_a.close();
+        let db_b = Database::open(&b_path).unwrap();
+        let err = db_b.restore_archive(&zip_path, "zle-haslo").unwrap_err();
+        assert!(err.to_string().contains("Hasło"));
+        db_b.restore_archive(&zip_path, "profil12").unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("a").join("secrets").join("account.key")).unwrap(),
+            std::fs::read(dir.path().join("b").join("secrets").join("account.key")).unwrap()
+        );
+    }
+
+    #[test]
+    fn replace_with_keeps_account_key_for_backup() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("warehouse.sqlite");
+        let secrets = dir.path().join("secrets");
+        let backups = dir.path().join("backups");
+        let opened = Database::open_with_layout(&db_path, &secrets, &backups).unwrap();
+        let shell = Database::closed();
+        shell.replace_with(opened).unwrap();
+        shell.create_local_backup().unwrap();
     }
 }

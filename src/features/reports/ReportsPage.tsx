@@ -6,11 +6,20 @@ import { useDataReload } from "../../lib/dataEvents";
 import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
+import { BarChart } from "../../components/BarChart";
+import { CustomerChartList } from "../../components/CustomerChartList";
+import { PieChart } from "../../components/PieChart";
+import { FinanceStats } from "../../components/FinanceStats";
 import {
+  fetchCustomerChart,
   fetchFinancialReport,
   fetchWarehouseReports,
+  type CustomerChart,
   type ReportPriceSource,
 } from "../../lib/reportsApi";
+import { getStocktake, listStocktakes, type StocktakeDetail, type StocktakeSummary } from "../../lib/stocktakeApi";
+import { printStocktake, stocktakeDocumentHtml } from "../stocktake/printStocktake";
+import { PaperPreview } from "../../components/PaperPreview";
 import { InfoHover } from "../../components/InfoHover";
 import { useI18n } from "../../i18n";
 import type { Location } from "../../types/location";
@@ -24,6 +33,10 @@ export function ReportsPage() {
   const [priceSource, setPriceSource] = useState<ReportPriceSource>("stored");
   const [report, setReport] = useState<FinancialReport | null>(null);
   const [rows, setRows] = useState<WarehouseReportRow[]>([]);
+  const [customers, setCustomers] = useState<CustomerChart[]>([]);
+  const [tab, setTab] = useState<"finance" | "stocktake">("finance");
+  const [stocktakes, setStocktakes] = useState<StocktakeSummary[]>([]);
+  const [stocktakeDoc, setStocktakeDoc] = useState<StocktakeDetail | null>(null);
   const warehouseSort = useClientSort<WarehouseReportRow>();
   const channelSort = useClientSort<ChannelStat>();
   const [error, setError] = useState<string | null>(null);
@@ -33,14 +46,18 @@ export function ReportsPage() {
     setLoading(true);
     try {
       const selected = locationId ? Number(locationId) : null;
-      const [locationRows, financial, warehouseRows] = await Promise.all([
+      const [locationRows, financial, warehouseRows, customerRows, stocktakeRows] = await Promise.all([
         listLocations(),
         fetchFinancialReport(selected, priceSource),
         fetchWarehouseReports(priceSource),
+        fetchCustomerChart(),
+        listStocktakes(),
       ]);
       setLocations(locationRows);
       setReport(financial);
       setRows(warehouseRows);
+      setCustomers(customerRows);
+      setStocktakes(stocktakeRows.filter((row) => row.status === "approved"));
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -140,6 +157,117 @@ export function ReportsPage() {
 
   return (
     <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={tab === "finance" ? "app-btn app-btn-primary" : "app-btn app-btn-secondary"}
+          onClick={() => setTab("finance")}
+        >
+          {t("reports.tabFinance")}
+        </button>
+        <button
+          type="button"
+          className={tab === "stocktake" ? "app-btn app-btn-primary" : "app-btn app-btn-secondary"}
+          onClick={() => setTab("stocktake")}
+        >
+          {t("reports.tabStocktake")}
+        </button>
+      </div>
+      {tab === "stocktake" ? (
+        <div className="flex flex-col gap-4">
+          <div className="app-table-wrap">
+            <table className="app-table">
+              <thead>
+                <tr>
+                  <th>{t("stocktake.doc")}</th>
+                  <th>{t("field.warehouse")}</th>
+                  <th>{t("stocktake.missing")}</th>
+                  <th>{t("stocktake.surplus")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stocktakes.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="app-muted">
+                      {t("stocktake.empty")}
+                    </td>
+                  </tr>
+                ) : (
+                  stocktakes.map((row) => (
+                    <tr key={row.id}>
+                      <td>
+                        <button
+                          type="button"
+                          className="text-[var(--accent)] hover:underline"
+                          onClick={() =>
+                            void getStocktake(row.id)
+                              .then(setStocktakeDoc)
+                              .catch((err) => setError(errorMessage(err)))
+                          }
+                        >
+                          {row.docNumber ?? row.name}
+                        </button>
+                        <button
+                          type="button"
+                          className="ml-3 text-[var(--accent)] hover:underline"
+                          onClick={() =>
+                            void getStocktake(row.id)
+                              .then(setStocktakeDoc)
+                              .catch((err) => setError(errorMessage(err)))
+                          }
+                        >
+                          {t("docs.preview")}
+                        </button>
+                      </td>
+                      <td>
+                        {locations.find((location) => location.id === row.locationId)
+                          ? locationLabel(locations.find((location) => location.id === row.locationId)!)
+                          : "—"}
+                      </td>
+                      <td>{row.missing}</td>
+                      <td>{row.surplus}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+          {stocktakeDoc ? (
+            <PaperPreview
+              title={stocktakeDoc.summary.docNumber ?? stocktakeDoc.summary.name}
+              html={stocktakeDocumentHtml(
+                stocktakeDoc,
+                t,
+                format,
+                stocktakeDoc.summary.locationId != null
+                  ? locationLabel(
+                      locations.find((location) => location.id === stocktakeDoc.summary.locationId) ?? {
+                        name: "—",
+                      },
+                    )
+                  : "—",
+              )}
+              printLabel={t("docs.print")}
+              onPrint={() =>
+                printStocktake(
+                  stocktakeDoc,
+                  t,
+                  format,
+                  stocktakeDoc.summary.locationId != null
+                    ? locationLabel(
+                        locations.find((location) => location.id === stocktakeDoc.summary.locationId) ?? {
+                          name: "—",
+                        },
+                      )
+                    : "—",
+                )
+              }
+              onClose={() => setStocktakeDoc(null)}
+            />
+          ) : null}
+        </div>
+      ) : (
+      <>
       <div className="flex flex-nowrap items-center gap-3 overflow-x-auto">
         <select
           className="app-input app-input-fit"
@@ -182,6 +310,50 @@ export function ReportsPage() {
             <p className="app-muted mt-1 text-xs">{card.hint}</p>
           </article>
         ))}
+      </div>
+
+      <div className="grid gap-3 xl:grid-cols-4">
+        <FinanceStats />
+        <section className="app-card p-4">
+          <h3 className="mb-3 font-medium">{t("charts.byCustomer")}</h3>
+          <p className="app-muted mb-2 text-xs">{t("charts.orders")}</p>
+          <CustomerChartList rows={customers} />
+        </section>
+        <section className="app-card p-4">
+          <h3 className="mb-3 font-medium">{t("charts.byCustomer")}</h3>
+          <p className="app-muted mb-1 text-xs">{t("charts.revenue")}</p>
+          <BarChart
+            rows={customers.map((row) => ({ label: row.name, value: row.revenueGrosze }))}
+            format={format}
+          />
+        </section>
+        <section className="app-card p-4">
+          <h3 className="mb-3 font-medium">{t("charts.items")}</h3>
+          <p className="text-2xl font-semibold">{report.inWarehouseCount}</p>
+          <p className="app-muted text-xs">{t("reports.hintInStock")}</p>
+        </section>
+      </div>
+      <div className="grid gap-3 md:grid-cols-2">
+        <section className="app-card p-4">
+          <h3 className="mb-3 font-medium">{t("charts.byWarehouse")}</h3>
+          <PieChart
+            rows={warehouseRows.map((row) => ({
+              label: row.locationName,
+              value: row.stockPurchaseValueGrosze,
+            }))}
+            format={format}
+          />
+        </section>
+        <section className="app-card p-4">
+          <h3 className="mb-3 font-medium">{t("charts.byChannel")}</h3>
+          <PieChart
+            rows={report.byChannel.map((row) => ({
+              label: row.channel,
+              value: row.revenueGrosze,
+            }))}
+            format={format}
+          />
+        </section>
       </div>
 
       <section className="app-table-wrap">
@@ -361,6 +533,8 @@ export function ReportsPage() {
           </tbody>
         </table>
       </section>
+      </>
+      )}
     </div>
   );
 }

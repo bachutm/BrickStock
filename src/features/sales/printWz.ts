@@ -28,6 +28,7 @@ export type WzPrintInput = {
   payment?: string | null;
   shippingLabel: string;
   shipping?: string | null;
+  lines?: Array<{ sku: string; instance: string; price: string }>;
   gifts?: Array<{ sku: string; instance: string }>;
   giftLabel?: string;
 };
@@ -47,7 +48,28 @@ export function wzDocumentHtml(input: WzPrintInput): string {
     input.sellerPhone ? escapeHtml(input.sellerPhone) : "",
     input.sellerEmail ? escapeHtml(input.sellerEmail) : "",
   ].filter(Boolean);
+  const paid = (input.lines?.length
+    ? input.lines
+    : [
+        {
+          sku: input.productSku,
+          instance: `${input.instanceNumber} — ${input.productName}`,
+          price: input.salePrice,
+        },
+      ]
+  )
+    .map(
+      (line) =>
+        `<tr><td>${escapeHtml(line.sku)}</td><td>${escapeHtml(line.instance)}</td><td>1</td><td>${escapeHtml(line.price)}</td></tr>`,
+    )
+    .join("");
   const gifts = (input.gifts ?? [])
+    .filter(
+      (gift) =>
+        !(input.lines ?? []).some(
+          (line) => line.sku === gift.sku && line.instance.startsWith(gift.instance.split(" — ")[0] ?? gift.instance),
+        ),
+    )
     .map(
       (gift) =>
         `<tr><td>${escapeHtml(gift.sku)}</td><td>${escapeHtml(gift.instance)}</td><td>1</td><td>${escapeHtml(input.giftLabel ?? "0")}</td></tr>`,
@@ -78,12 +100,7 @@ export function wzDocumentHtml(input: WzPrintInput): string {
   <table>
     <thead><tr><th>${escapeHtml(input.skuLabel)}</th><th>${escapeHtml(input.itemLabel)}</th><th>${escapeHtml(input.qtyLabel)}</th><th>${escapeHtml(input.priceLabel)}</th></tr></thead>
     <tbody>
-      <tr>
-        <td>${escapeHtml(input.productSku)}</td>
-        <td>${escapeHtml(input.instanceNumber)} — ${escapeHtml(input.productName)}</td>
-        <td>1</td>
-        <td>${escapeHtml(input.salePrice)}</td>
-      </tr>
+      ${paid}
       ${gifts}
     </tbody>
   </table>

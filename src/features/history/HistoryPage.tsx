@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { SortTh, useClientSort } from "../../components/SortTh";
 import { createPortal } from "react-dom";
-import { CatalogDbLinks } from "../../components/CatalogDbLinks";
+import { InstanceAppLink } from "../../components/InstanceAppLink";
+import { NameWarehouseLink } from "../../components/NameWarehouseLink";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { PageBar } from "../../components/PageBar";
 import { StatusOk } from "../../components/StatusOk";
@@ -11,17 +12,32 @@ import { errorMessage } from "../../lib/api";
 import { useDataReload } from "../../lib/dataEvents";
 import { listCsvImports, undoCsvImport } from "../../lib/importApi";
 import {
+  EMPTY_SELLER,
+  getSellerProfile,
   listPriceCorrections,
   type PriceChangeLine,
   type PriceCorrectionDoc,
 } from "../../lib/settingsApi";
+import { formatDate } from "../../lib/date";
+import { getPurchase } from "../../lib/purchasesApi";
 import { listStockMovements } from "../../lib/reportsApi";
+import { getSale } from "../../lib/salesApi";
+import { formatPostalAddress } from "../../lib/address";
+import { printHtmlDocument, escapeHtml, htmlDocument } from "../../lib/printDoc";
+import { receiptDocumentHtml, printReceiptDocument } from "../receipts/printReceipt";
+import { printWarehouseIssue, wzDocumentHtml } from "../sales/printWz";
+import { printStocktake, stocktakeDocumentHtml } from "../stocktake/printStocktake";
+import { PaperPreview } from "../../components/PaperPreview";
+import { getStocktake, type StocktakeDetail } from "../../lib/stocktakeApi";
+import type { PurchaseDetail } from "../../types/purchase";
+import type { SaleDetail } from "../../types/sale";
 import { pageSlice, useFitPage } from "../../lib/useFitPage";
 import type { CsvImportSummary } from "../../types/import";
 import { statusLabelKeyFromRaw } from "../../types/inventory";
 import {
   isOrdinaryAdjustment,
   isPriceAdjustment,
+  isStocktakeMove,
   mmLabel,
   movementDocLabel,
   movementTypeLabelKey,
@@ -55,6 +71,14 @@ export function HistoryPage() {
     rows: StockMovementRow[];
   } | null>(null);
   const [csvItem, setCsvItem] = useState<StockMovementRow | null>(null);
+  const [docPreview, setDocPreview] = useState<{
+    label: string;
+    rows: StockMovementRow[];
+    stocktake: StocktakeDetail | null;
+    purchase: PurchaseDetail | null;
+    sale: SaleDetail | null;
+  } | null>(null);
+  const [docHtml, setDocHtml] = useState("");
   const [docType, setDocType] = useState("");
   const [page, setPage] = useState(0);
   const { ref: tableRef, pageSize } = useFitPage(0, 40);
@@ -82,6 +106,20 @@ export function HistoryPage() {
   }, [load]);
   useDataReload(load);
 
+  useEffect(() => {
+    if (!docPreview) {
+      setDocHtml("");
+      return;
+    }
+    let alive = true;
+    void historyDocHtml(docPreview, t, format).then((html) => {
+      if (alive) setDocHtml(html);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [docPreview, t, format]);
+
   function movementLabel(row: StockMovementRow, mmSide?: "plus" | "minus"): string {
     const doc = movementDocLabel(row);
     if (row.movementType === "PURCHASE") return doc ?? t("move.pz");
@@ -93,6 +131,7 @@ export function HistoryPage() {
       return `${head} · ${path}`;
     }
     if (isPriceAdjustment(row)) return t("move.priceAdjust");
+    if (isStocktakeMove(row)) return doc ?? t("move.stocktake");
     if (isOrdinaryAdjustment(row)) return doc ? `${doc} · ${t("move.adjust")}` : t("move.adjust");
     if (row.movementType === "SALE") return doc ?? t("move.sale");
     const key = movementTypeLabelKey(row.movementType);
@@ -158,8 +197,39 @@ export function HistoryPage() {
     plainRows.push(row);
   }
 
+  function documentKey(row: StockMovementRow): string | null {
+    if (row.referenceType && row.referenceId != null) {
+      return `${row.referenceType}:${row.referenceId}`;
+    }
+    if (row.movementType === "LOCATION_CHANGE") {
+      const doc = movementDocLabel(row);
+      if (doc) return `mm:${doc}`;
+    }
+    return null;
+  }
+
+  const docGroups = new Map<string, StockMovementRow[]>();
+  const singles: StockMovementRow[] = [];
+  for (const row of plainRows) {
+    const key = documentKey(row);
+    if (!key) {
+      singles.push(row);
+      continue;
+    }
+    const group = docGroups.get(key) ?? [];
+    group.push(row);
+    docGroups.set(key, group);
+  }
+
   type LogLine =
     | { kind: "row"; at: string; row: StockMovementRow; mmSide?: "plus" | "minus" }
+    | {
+        kind: "doc";
+        at: string;
+        key: string;
+        label: string;
+        rows: StockMovementRow[];
+      }
     | {
         kind: "csv";
         at: string;
@@ -170,14 +240,14 @@ export function HistoryPage() {
       };
 
   const lines: LogLine[] = [
-    ...plainRows.flatMap((row) =>
-      row.movementType === "LOCATION_CHANGE"
-        ? [
-            { kind: "row" as const, at: row.createdAt, row, mmSide: "minus" as const },
-            { kind: "row" as const, at: row.createdAt, row, mmSide: "plus" as const },
-          ]
-        : [{ kind: "row" as const, at: row.createdAt, row }],
-    ),
+    ...singles.map((row) => ({ kind: "row" as const, at: row.createdAt, row })),
+    ...[...docGroups.entries()].map(([key, group]) => ({
+      kind: "doc" as const,
+      at: group[0]?.createdAt ?? "",
+      key,
+      label: group[0] ? movementLabel(group[0]) : key,
+      rows: group,
+    })),
     ...[...csvGroups.entries()].map(([purchaseId, group]) => {
       const summary = csvImports.find((item) => item.purchaseId === purchaseId);
       return {
@@ -205,13 +275,16 @@ export function HistoryPage() {
 
   function lineDocTypes(line: LogLine): string[] {
     if (line.kind === "csv") return ["csv"];
-    if (line.mmSide === "minus") return ["minus"];
-    if (line.mmSide === "plus") return ["plus"];
-    if (line.row.movementType === "PURCHASE") return ["pz"];
-    if (line.row.movementType === "LOCATION_CHANGE") return ["plus", "minus"];
-    if (line.row.movementType === "SALE") return ["sale"];
-    if (isPriceAdjustment(line.row)) return ["price"];
-    if (isOrdinaryAdjustment(line.row)) return ["adjust"];
+    const row = line.kind === "doc" ? line.rows[0] : line.row;
+    if (!row) return ["other"];
+    if (line.kind === "row" && line.mmSide === "minus") return ["minus"];
+    if (line.kind === "row" && line.mmSide === "plus") return ["plus"];
+    if (row.movementType === "PURCHASE") return ["pz"];
+    if (row.movementType === "LOCATION_CHANGE") return ["plus", "minus"];
+    if (row.movementType === "SALE") return ["sale"];
+    if (isStocktakeMove(row)) return ["stocktake"];
+    if (isPriceAdjustment(row)) return ["price"];
+    if (isOrdinaryAdjustment(row)) return ["adjust"];
     return ["other"];
   }
 
@@ -220,10 +293,22 @@ export function HistoryPage() {
     .apply(
       visible.map((line) => ({
         at: line.at,
-        label: line.kind === "csv" ? line.order : movementLabel(line.row, line.mmSide),
-        instance: line.kind === "csv" ? String(line.count) : line.row.instanceNumber,
-        status: line.kind === "row" ? (line.row.toStatus ?? line.row.fromStatus ?? "") : "csv",
-        note: line.kind === "csv" ? line.order : (line.row.note ?? ""),
+        label:
+          line.kind === "csv" ? line.order : line.kind === "doc" ? line.label : movementLabel(line.row, line.mmSide),
+        instance:
+          line.kind === "csv"
+            ? String(line.count)
+            : line.kind === "doc"
+              ? String(line.rows.length)
+              : line.row.instanceNumber,
+        status:
+          line.kind === "row" ? (line.row.toStatus ?? line.row.fromStatus ?? "") : line.kind,
+        note:
+          line.kind === "csv"
+            ? line.order
+            : line.kind === "doc"
+              ? line.label
+              : (line.row.note ?? ""),
         line,
       })),
       (row, key) => (row as Record<string, string>)[key] ?? row.at,
@@ -254,6 +339,7 @@ export function HistoryPage() {
             ["plus", t("field.mmPlus")],
             ["sale", t("move.sale")],
             ["adjust", t("move.adjust")],
+            ["stocktake", t("move.stocktake")],
             ["price", t("move.priceAdjust")],
             ["csv", "CSV"],
           ] as const
@@ -289,9 +375,33 @@ export function HistoryPage() {
             <div className="confirm-root" role="presentation">
               <button type="button" className="confirm-backdrop" onClick={() => setPriceDoc(null)} />
               <div className="confirm-dialog" role="dialog" style={{ width: "min(40rem, 92vw)" }}>
-                <h3 className="confirm-title">
-                  {priceDoc.docNumber.replace(/^KC\s+/i, `${t("move.priceAdjust")} `)}
-                </h3>
+                <div className="flex items-start justify-between gap-3">
+                  <h3 className="confirm-title">
+                    {priceDoc.docNumber.replace(/^KC\s+/i, `${t("move.priceAdjust")} `)}
+                  </h3>
+                  <button
+                    type="button"
+                    className="app-btn app-btn-secondary"
+                    onClick={() => {
+                      const lines = (JSON.parse(priceDoc.linesJson) as PriceChangeLine[])
+                        .map(
+                          (line) =>
+                            `<tr><td>${escapeHtml(line.sku)}</td><td>${escapeHtml(line.name)}</td><td>${escapeHtml(line.source)}</td><td>${escapeHtml(line.beforeGrosze != null ? format(line.beforeGrosze) : "—")}</td><td>${escapeHtml(line.afterGrosze != null ? format(line.afterGrosze) : "—")}</td></tr>`,
+                        )
+                        .join("");
+                      printHtmlDocument(
+                        priceDoc.docNumber,
+                        `<h1>${escapeHtml(priceDoc.docNumber)}</h1>
+                        <table>
+                          <thead><tr><th>SKU</th><th>${escapeHtml(t("field.name"))}</th><th>${escapeHtml(t("reports.priceSource"))}</th><th>${escapeHtml(t("history.priceBefore"))}</th><th>${escapeHtml(t("history.priceAfter"))}</th></tr></thead>
+                          <tbody>${lines}</tbody>
+                        </table>`,
+                      );
+                    }}
+                  >
+                    {t("docs.print")}
+                  </button>
+                </div>
                 <div className="app-table-wrap max-h-80 overflow-auto">
                   <table className="app-table">
                     <thead>
@@ -375,6 +485,82 @@ export function HistoryPage() {
               </tr>
             ) : (
               paged.rows.flatMap((line) => {
+                if (line.kind === "doc") {
+                  return [
+                    <tr
+                      key={`doc-${line.key}`}
+                      className="cursor-pointer hover:bg-[var(--surface-2)]"
+                      onClick={() => {
+                        const first = line.rows[0];
+                        if (first && isStocktakeMove(first) && first.referenceId != null) {
+                          void getStocktake(first.referenceId)
+                            .then((stocktake) =>
+                              setDocPreview({
+                                label: line.label,
+                                rows: line.rows,
+                                stocktake,
+                                purchase: null,
+                                sale: null,
+                              }),
+                            )
+                            .catch((err) => setError(errorMessage(err)));
+                          return;
+                        }
+                        if (first?.referenceType === "purchase" && first.referenceId != null) {
+                          void getPurchase(first.referenceId)
+                            .then((purchase) =>
+                              setDocPreview({
+                                label: line.label,
+                                rows: line.rows,
+                                stocktake: null,
+                                purchase,
+                                sale: null,
+                              }),
+                            )
+                            .catch((err) => setError(errorMessage(err)));
+                          return;
+                        }
+                        if (
+                          first?.referenceId != null &&
+                          (first.referenceType === "sale" ||
+                            first.referenceType === "sale_undo" ||
+                            first.referenceType === "sale_edit")
+                        ) {
+                          void getSale(first.referenceId)
+                            .then((sale) =>
+                              setDocPreview({
+                                label: line.label,
+                                rows: line.rows,
+                                stocktake: null,
+                                purchase: null,
+                                sale,
+                              }),
+                            )
+                            .catch((err) => setError(errorMessage(err)));
+                          return;
+                        }
+                        setDocPreview({
+                          label: line.label,
+                          rows: line.rows,
+                          stocktake: null,
+                          purchase: null,
+                          sale: null,
+                        });
+                      }}
+                    >
+                      <td className="px-3 py-2 whitespace-nowrap">{formatTimestamp(line.at)}</td>
+                      <td className="px-3 py-2">{line.label}</td>
+                      <td className="px-3 py-2">{t("history.docLines", { count: line.rows.length })}</td>
+                      <td className="px-3 py-2">—</td>
+                      <td className="px-3 py-2">{line.rows[0]?.note ?? "—"}</td>
+                      <td className="px-3 py-2">
+                        <button type="button" className="text-[var(--accent)] hover:underline">
+                          {t("receipts.preview")}
+                        </button>
+                      </td>
+                    </tr>,
+                  ];
+                }
                 if (line.kind === "csv") {
                   const open = csvPreview?.purchaseId === line.purchaseId;
                   return [
@@ -423,17 +609,33 @@ export function HistoryPage() {
                 }
                 const row = line.row;
                 return [
-                  <tr key={`${row.id}-${line.mmSide ?? "row"}`}>
+                  <tr
+                    key={`${row.id}-${line.mmSide ?? "row"}`}
+                    className="cursor-pointer hover:bg-[var(--surface-2)]"
+                    onClick={() =>
+                      setDocPreview({
+                        label: movementLabel(row, line.mmSide),
+                        rows: [row],
+                        stocktake: null,
+                        purchase: null,
+                        sale: null,
+                      })
+                    }
+                  >
                     <td className="px-3 py-2 whitespace-nowrap">{formatTimestamp(row.createdAt)}</td>
                     <td className="px-3 py-2">{movementLabel(row, line.mmSide)}</td>
                     <td className="px-3 py-2">
-                      {row.instanceNumber} · {row.productName} ({row.productSku})
+                      {row.instanceNumber || "—"} · {row.productName} ({row.productSku})
                     </td>
                     <td className="px-3 py-2">
                       {statusLabel(row.fromStatus)} → {statusLabel(row.toStatus)}
                     </td>
                     <td className="px-3 py-2">{row.note ?? "—"}</td>
-                    <td className="px-3 py-2" />
+                    <td className="px-3 py-2">
+                      <button type="button" className="text-[var(--accent)] hover:underline">
+                        {t("receipts.preview")}
+                      </button>
+                    </td>
                   </tr>,
                 ];
               })
@@ -465,9 +667,17 @@ export function HistoryPage() {
                       >
                         ← {t("receipts.backToList")}
                       </button>
-                      <p className="text-lg font-semibold">{csvItem.productName}</p>
+                      <p className="text-lg font-semibold">
+                        <NameWarehouseLink inventoryItemId={csvItem.inventoryItemId} sku={csvItem.productSku}>
+                          {csvItem.productName}
+                        </NameWarehouseLink>
+                      </p>
                       <p className="text-sm">
-                        {csvItem.instanceNumber} · {csvItem.productSku}
+                        <InstanceAppLink inventoryItemId={csvItem.inventoryItemId}>
+                          {csvItem.instanceNumber}
+                        </InstanceAppLink>
+                        {" · "}
+                        {csvItem.productSku}
                       </p>
                       <p className="app-muted text-sm">
                         {statusLabel(csvItem.fromStatus)} → {statusLabel(csvItem.toStatus)}
@@ -482,16 +692,40 @@ export function HistoryPage() {
                             order: csvPreview.order,
                           })}
                         </h3>
-                        <button
-                          type="button"
-                          className="app-muted hover:underline"
-                          onClick={() => {
-                            setCsvPreview(null);
-                            setCsvItem(null);
-                          }}
-                        >
-                          {t("common.close")}
-                        </button>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            className="app-btn app-btn-secondary"
+                            onClick={() =>
+                              void printHistoryDoc(
+                                {
+                                  label: t("history.csvEntry", {
+                                    count: csvPreview.count,
+                                    order: csvPreview.order,
+                                  }),
+                                  rows: csvPreview.rows,
+                                  stocktake: null,
+                                  purchase: null,
+                                  sale: null,
+                                },
+                                t,
+                                format,
+                              )
+                            }
+                          >
+                            {t("docs.print")}
+                          </button>
+                          <button
+                            type="button"
+                            className="app-muted hover:underline"
+                            onClick={() => {
+                              setCsvPreview(null);
+                              setCsvItem(null);
+                            }}
+                          >
+                            {t("common.close")}
+                          </button>
+                        </div>
                       </div>
                       <div className="app-table-wrap">
                         <table className="app-table">
@@ -533,14 +767,286 @@ export function HistoryPage() {
                   )}
                 </div>
                 <div className="receipt-preview-ask">
-                  <CatalogDbLinks sku={csvItem?.productSku ?? ""} />
+                  {csvItem ? (
+                    <div className="flex flex-col gap-2 text-sm">
+                      <p className="font-medium">{t("field.instance")}</p>
+                      <p>
+                        <InstanceAppLink inventoryItemId={csvItem.inventoryItemId}>
+                          {csvItem.instanceNumber || "—"}
+                        </InstanceAppLink>
+                      </p>
+                      <p>
+                        {t("field.sku")}: {csvItem.productSku}
+                      </p>
+                      <p>
+                        <NameWarehouseLink inventoryItemId={csvItem.inventoryItemId} sku={csvItem.productSku}>
+                          {csvItem.productName}
+                        </NameWarehouseLink>
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="app-muted text-sm">{t("receipts.clickItem")}</p>
+                  )}
                 </div>
               </div>
             </div>,
             document.body,
           )
         : null}
+      {docPreview && docHtml ? (
+        <PaperPreview
+          title={docPreview.label}
+          html={docHtml}
+          printLabel={t("docs.print")}
+          onPrint={() =>
+            void printHistoryDoc(docPreview, t, format).catch((err) => setError(errorMessage(err)))
+          }
+          onClose={() => setDocPreview(null)}
+        />
+      ) : null}
     </div>
+  );
+}
+
+async function historyDocHtml(
+  doc: {
+    label: string;
+    rows: StockMovementRow[];
+    stocktake: StocktakeDetail | null;
+    purchase: PurchaseDetail | null;
+    sale: SaleDetail | null;
+  },
+  t: (key: import("../../i18n").MessageKey, vars?: Record<string, string | number>) => string,
+  format: (grosze: number) => string,
+): Promise<string> {
+  if (doc.stocktake) {
+    return stocktakeDocumentHtml(
+      doc.stocktake,
+      t,
+      format,
+      doc.rows[0]?.toLocationName ?? doc.rows[0]?.fromLocationName ?? "—",
+    );
+  }
+  if (doc.purchase) {
+    return receiptDocumentHtml({
+      title: doc.label,
+      date: formatDate(doc.purchase.purchase.purchaseDate),
+      vendor: doc.purchase.purchase.vendor ?? "—",
+      extra: format(doc.purchase.purchase.extraCostsGrosze),
+      total: format(doc.purchase.purchase.itemsTotalGrosze + doc.purchase.purchase.extraCostsGrosze),
+      skuLabel: t("field.sku"),
+      itemLabel: t("field.instance"),
+      nameLabel: t("field.name"),
+      priceLabel: t("common.price"),
+      meta: [
+        doc.purchase.locationName ? `${t("field.warehouse")}: ${doc.purchase.locationName}` : "",
+        `${t("field.delivery")}: ${format(doc.purchase.purchase.extraCostsGrosze)}`,
+        doc.purchase.purchase.notes ? `${t("field.notes")}: ${doc.purchase.purchase.notes}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      lines: doc.purchase.items.map((item) => ({
+        sku: item.productSku,
+        instance: item.instanceNumber || "—",
+        name: item.conditionLabel ? `${item.productName} · ${item.conditionLabel}` : item.productName,
+        price: format(item.unitCostGrosze),
+      })),
+    });
+  }
+  if (doc.sale) {
+    const seller = await getSellerProfile().catch(() => EMPTY_SELLER);
+    const lines = doc.sale.lines?.length
+      ? doc.sale.lines
+      : [
+          {
+            inventoryItemId: doc.sale.sale.inventoryItemId,
+            instanceNumber: doc.sale.sale.instanceNumber,
+            productSku: doc.sale.sale.productSku,
+            productName: doc.sale.sale.productName,
+            salePriceGrosze: doc.sale.sale.salePriceGrosze,
+          },
+        ];
+    return wzDocumentHtml({
+      title: t("sales.issueDoc"),
+      issueNumber: doc.sale.sale.issueNumber ?? doc.label,
+      saleDate: formatDate(doc.sale.sale.saleDate),
+      instanceNumber: doc.sale.sale.instanceNumber,
+      productName: doc.sale.sale.productName,
+      productSku: doc.sale.sale.productSku,
+      salePrice: format(doc.sale.sale.salePriceGrosze),
+      skuLabel: t("field.sku"),
+      itemLabel: t("field.instance"),
+      qtyLabel: t("field.qty"),
+      priceLabel: t("common.price"),
+      buyerLabel: t("sales.buyer"),
+      customerName: [doc.sale.customer?.company, doc.sale.customer?.name ?? doc.sale.sale.customerName ?? "—"]
+        .filter(Boolean)
+        .join("\n"),
+      phone: doc.sale.customer?.phone,
+      email: doc.sale.customer?.email,
+      address: formatPostalAddress(doc.sale.customer ?? {}),
+      nip: doc.sale.customer?.nip,
+      issuerLabel: t("sales.issuer"),
+      sellerName: seller.name,
+      sellerAddress: formatPostalAddress(seller) || seller.address,
+      sellerNip: seller.nip,
+      sellerPhone: seller.phone,
+      sellerEmail: seller.email,
+      platformLabel: t("field.channel"),
+      platform: doc.sale.sale.channel,
+      paymentLabel: t("field.payment"),
+      payment: doc.sale.sale.paymentMethod,
+      shippingLabel: t("field.shippingMethod"),
+      shipping: doc.sale.sale.shippingMethod,
+      lines: lines.map((line) => ({
+        sku: line.productSku,
+        instance: `${line.instanceNumber} — ${line.productName}`,
+        price: format(line.salePriceGrosze),
+      })),
+      gifts: (doc.sale.gifts ?? []).map((gift) => ({
+        sku: gift.productSku,
+        instance: `${gift.instanceNumber} — ${gift.productName}`,
+      })),
+      giftLabel: format(0),
+    });
+  }
+  const rows = doc.rows
+    .map(
+      (row) =>
+        `<tr><td>${escapeHtml(row.instanceNumber || "—")}</td><td>${escapeHtml(row.productSku)}</td><td>${escapeHtml(row.productName)}</td><td>${escapeHtml(
+          row.movementType === "LOCATION_CHANGE"
+            ? `${row.fromLocationName ?? "—"} → ${row.toLocationName ?? "—"}`
+            : `${row.fromStatus ?? "—"} → ${row.toStatus ?? "—"}`,
+        )}</td></tr>`,
+    )
+    .join("");
+  return htmlDocument(
+    doc.label,
+    `<h1>${escapeHtml(doc.label)}</h1>
+    <table>
+      <thead><tr><th>${escapeHtml(t("field.instance"))}</th><th>${escapeHtml(t("field.sku"))}</th><th>${escapeHtml(t("field.name"))}</th><th>${escapeHtml(t("field.status"))}</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`,
+  );
+}
+
+async function printHistoryDoc(
+  doc: {
+    label: string;
+    rows: StockMovementRow[];
+    stocktake: StocktakeDetail | null;
+    purchase: PurchaseDetail | null;
+    sale: SaleDetail | null;
+  },
+  t: (key: import("../../i18n").MessageKey, vars?: Record<string, string | number>) => string,
+  format: (grosze: number) => string,
+): Promise<void> {
+  if (doc.stocktake) {
+    printStocktake(doc.stocktake, t, format, doc.rows[0]?.toLocationName ?? doc.rows[0]?.fromLocationName ?? "—");
+    return;
+  }
+  if (doc.purchase) {
+    printReceiptDocument({
+      title: doc.label,
+      date: formatDate(doc.purchase.purchase.purchaseDate),
+      vendor: doc.purchase.purchase.vendor ?? "—",
+      extra: format(doc.purchase.purchase.extraCostsGrosze),
+      total: format(doc.purchase.purchase.itemsTotalGrosze + doc.purchase.purchase.extraCostsGrosze),
+      skuLabel: t("field.sku"),
+      itemLabel: t("field.instance"),
+      nameLabel: t("field.name"),
+      priceLabel: t("common.price"),
+      meta: [
+        doc.purchase.locationName ? `${t("field.warehouse")}: ${doc.purchase.locationName}` : "",
+        `${t("field.delivery")}: ${format(doc.purchase.purchase.extraCostsGrosze)}`,
+        doc.purchase.purchase.notes ? `${t("field.notes")}: ${doc.purchase.purchase.notes}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      lines: doc.purchase.items.map((item) => ({
+        sku: item.productSku,
+        instance: item.instanceNumber || "—",
+        name: item.conditionLabel ? `${item.productName} · ${item.conditionLabel}` : item.productName,
+        price: format(item.unitCostGrosze),
+      })),
+    });
+    return;
+  }
+  if (doc.sale) {
+    const seller = await getSellerProfile().catch(() => EMPTY_SELLER);
+    const lines = doc.sale.lines?.length
+      ? doc.sale.lines
+      : [
+          {
+            inventoryItemId: doc.sale.sale.inventoryItemId,
+            instanceNumber: doc.sale.sale.instanceNumber,
+            productSku: doc.sale.sale.productSku,
+            productName: doc.sale.sale.productName,
+            salePriceGrosze: doc.sale.sale.salePriceGrosze,
+          },
+        ];
+    printWarehouseIssue({
+      title: t("sales.issueDoc"),
+      issueNumber: doc.sale.sale.issueNumber ?? doc.label,
+      saleDate: formatDate(doc.sale.sale.saleDate),
+      instanceNumber: doc.sale.sale.instanceNumber,
+      productName: doc.sale.sale.productName,
+      productSku: doc.sale.sale.productSku,
+      salePrice: format(doc.sale.sale.salePriceGrosze),
+      skuLabel: t("field.sku"),
+      itemLabel: t("field.instance"),
+      qtyLabel: t("field.qty"),
+      priceLabel: t("common.price"),
+      buyerLabel: t("sales.buyer"),
+      customerName: [doc.sale.customer?.company, doc.sale.customer?.name ?? doc.sale.sale.customerName ?? "—"]
+        .filter(Boolean)
+        .join("\n"),
+      phone: doc.sale.customer?.phone,
+      email: doc.sale.customer?.email,
+      address: formatPostalAddress(doc.sale.customer ?? {}),
+      nip: doc.sale.customer?.nip,
+      issuerLabel: t("sales.issuer"),
+      sellerName: seller.name,
+      sellerAddress: formatPostalAddress(seller) || seller.address,
+      sellerNip: seller.nip,
+      sellerPhone: seller.phone,
+      sellerEmail: seller.email,
+      platformLabel: t("field.channel"),
+      platform: doc.sale.sale.channel,
+      paymentLabel: t("field.payment"),
+      payment: doc.sale.sale.paymentMethod,
+      shippingLabel: t("field.shippingMethod"),
+      shipping: doc.sale.sale.shippingMethod,
+      lines: lines.map((line) => ({
+        sku: line.productSku,
+        instance: `${line.instanceNumber} — ${line.productName}`,
+        price: format(line.salePriceGrosze),
+      })),
+      gifts: (doc.sale.gifts ?? []).map((gift) => ({
+        sku: gift.productSku,
+        instance: `${gift.instanceNumber} — ${gift.productName}`,
+      })),
+      giftLabel: format(0),
+    });
+    return;
+  }
+  const rows = doc.rows
+    .map(
+      (row) =>
+        `<tr><td>${escapeHtml(row.instanceNumber || "—")}</td><td>${escapeHtml(row.productSku)}</td><td>${escapeHtml(row.productName)}</td><td>${escapeHtml(
+          row.movementType === "LOCATION_CHANGE"
+            ? `${row.fromLocationName ?? "—"} → ${row.toLocationName ?? "—"}`
+            : `${row.fromStatus ?? "—"} → ${row.toStatus ?? "—"}`,
+        )}</td></tr>`,
+    )
+    .join("");
+  printHtmlDocument(
+    doc.label,
+    `<h1>${escapeHtml(doc.label)}</h1>
+    <table>
+      <thead><tr><th>${escapeHtml(t("field.instance"))}</th><th>${escapeHtml(t("field.sku"))}</th><th>${escapeHtml(t("field.name"))}</th><th>${escapeHtml(t("field.status"))}</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`,
   );
 }
 

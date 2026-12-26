@@ -1,3 +1,37 @@
+v0.1.5 — 2026-12-26
+
+New since 0.1.4:
+
+Profiles
+- Several profiles. Each one has its own collection
+- The profile password is optional. The helper question sets a new password
+- Avatar: 4 presets or your own file. Change it with the small button by the name
+- PNG, JPG, WEBP or GIF. At most 2 MB
+
+BrickAir
+- A phone on the same Wi-Fi. The QR code opens the scanner
+- A scan adds the piece to the sale. The photo is saved on the piece
+
+Stocktake
+- Count a warehouse by piece: found, missing, surplus
+- Approval writes an INW document. Stocktake does not quietly delete pieces
+
+Sales and documents
+- One sale can hold several pieces and different SKUs
+- Receipt print and document preview
+
+Finance
+- The ledger dashboard shows warehouse profit, tax revenue and tax income
+- A ledger sale counts pieces. A purchase adds extra costs
+- A document with different SKUs lists each SKU, like stocktake
+- PIT CSV and XLSX export lists every SKU. XLSX also lists purchases
+- PIT stays a helper sheet, not a tax return
+
+Dashboard and windows
+- Charts for result, customers and the limit
+- Notices disappear after a moment
+- A SKU opens one catalog or asks. “Both” and “all” are gone
+
 v0.1.4 — 2026-12-17
 
 New since 0.1.3:

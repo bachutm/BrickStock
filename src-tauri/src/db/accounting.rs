@@ -90,6 +90,7 @@ pub struct AccountingDashboard {
     pub operating_costs_grosze: i64,
     pub tax_income_grosze: i64,
     pub warehouse_value_grosze: i64,
+    pub warehouse_profit_grosze: i64,
     pub order_count: i64,
     pub sets_sold: i64,
     pub year_due_grosze: i64,
@@ -127,6 +128,15 @@ pub struct AccountingSaleRow {
     pub cancelled: bool,
     pub due_revenue_grosze: i64,
     pub tax_revenue_grosze: i64,
+    pub lines: Vec<AccountingDocLine>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountingDocLine {
+    pub sku: String,
+    pub name: String,
+    pub qty: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +174,7 @@ pub struct AccountingPurchaseRow {
     pub tax_deductible: bool,
     pub stock_status: Option<String>,
     pub notes: Option<String>,
+    pub lines: Vec<AccountingDocLine>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -500,14 +511,34 @@ fn insert_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> 
             sale_id, sale_date, sku, set_name, qty, unit_price_grosze, line_total_grosze,
             platform, shipping_charged_grosze
          )
-         SELECT s.id, s.sale_date, p.sku, p.name, 1, si.sale_price_grosze, si.sale_price_grosze,
-                ?2, si.shipping_cost_grosze
+         SELECT s.id, s.sale_date,
+                (SELECT p.sku
+                 FROM sale_items si
+                 JOIN inventory_items i ON i.id = si.inventory_item_id
+                 JOIN products p ON p.id = i.product_id
+                 WHERE si.sale_id = s.id
+                 ORDER BY si.id
+                 LIMIT 1),
+                (SELECT p.name
+                 FROM sale_items si
+                 JOIN inventory_items i ON i.id = si.inventory_item_id
+                 JOIN products p ON p.id = i.product_id
+                 WHERE si.sale_id = s.id
+                 ORDER BY si.id
+                 LIMIT 1),
+                (SELECT COUNT(*) FROM sale_items WHERE sale_id = s.id),
+                CASE
+                  WHEN (SELECT COUNT(*) FROM sale_items WHERE sale_id = s.id) > 0
+                  THEN CAST(ROUND(1.0 * (SELECT COALESCE(SUM(sale_price_grosze), 0) FROM sale_items WHERE sale_id = s.id)
+                       / (SELECT COUNT(*) FROM sale_items WHERE sale_id = s.id)) AS INTEGER)
+                  ELSE 0
+                END,
+                (SELECT COALESCE(SUM(sale_price_grosze), 0) FROM sale_items WHERE sale_id = s.id),
+                ?2,
+                (SELECT COALESCE(SUM(shipping_cost_grosze), 0) FROM sale_items WHERE sale_id = s.id)
          FROM sales s
-         JOIN sale_items si ON si.sale_id = s.id
-           AND si.id = (SELECT MIN(id) FROM sale_items WHERE sale_id = s.id)
-         JOIN inventory_items i ON i.id = si.inventory_item_id
-         JOIN products p ON p.id = i.product_id
-         WHERE s.id = ?1",
+         WHERE s.id = ?1
+           AND EXISTS (SELECT 1 FROM sale_items WHERE sale_id = s.id)",
         params![
             sale_id,
             platform_from_channel(
@@ -523,23 +554,32 @@ fn insert_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> 
     Ok(())
 }
 
-fn primary_sale_item_sql(column: &str) -> String {
-    format!(
-        "(SELECT {column} FROM sale_items WHERE sale_id = ?1
-          AND id = (SELECT MIN(id) FROM sale_items WHERE sale_id = ?1))"
-    )
-}
-
 fn sync_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> {
-    let price_sql = primary_sale_item_sql("sale_price_grosze");
-    let ship_sql = primary_sale_item_sql("shipping_cost_grosze");
+    let price_sql = "(SELECT COALESCE(SUM(sale_price_grosze), 0) FROM sale_items WHERE sale_id = ?1)";
+    let qty_sql = "(SELECT COUNT(*) FROM sale_items WHERE sale_id = ?1)";
+    let ship_sql = "(SELECT COALESCE(SUM(shipping_cost_grosze), 0) FROM sale_items WHERE sale_id = ?1)";
     conn.execute(
         &format!(
             "UPDATE accounting_sales
              SET sale_date = (SELECT sale_date FROM sales WHERE id = ?1),
-                 unit_price_grosze = {price_sql},
+                 qty = {qty_sql},
+                 unit_price_grosze = CASE WHEN {qty_sql} > 0 THEN CAST(ROUND(1.0 * {price_sql} / {qty_sql}) AS INTEGER) ELSE 0 END,
                  line_total_grosze = {price_sql},
                  shipping_charged_grosze = {ship_sql},
+                 sku = (SELECT p.sku
+                        FROM sale_items si
+                        JOIN inventory_items i ON i.id = si.inventory_item_id
+                        JOIN products p ON p.id = i.product_id
+                        WHERE si.sale_id = ?1
+                        ORDER BY si.id
+                        LIMIT 1),
+                 set_name = (SELECT p.name
+                             FROM sale_items si
+                             JOIN inventory_items i ON i.id = si.inventory_item_id
+                             JOIN products p ON p.id = i.product_id
+                             WHERE si.sale_id = ?1
+                             ORDER BY si.id
+                             LIMIT 1),
                  platform = CASE
                     WHEN platform IN ('BrickLink', 'Allegro', 'inne') THEN platform
                     ELSE platform
@@ -569,14 +609,25 @@ fn insert_purchase_snapshot(conn: &Connection, purchase_id: i64) -> Result<(), D
          SELECT p.id, p.purchase_date, p.vendor,
                 (SELECT pr.sku FROM purchase_items pi
                  JOIN products pr ON pr.id = pi.product_id
-                 WHERE pi.purchase_id = p.id LIMIT 1),
+                 WHERE pi.purchase_id = p.id
+                 ORDER BY pi.id
+                 LIMIT 1),
                 (SELECT pr.name FROM purchase_items pi
                  JOIN products pr ON pr.id = pi.product_id
-                 WHERE pi.purchase_id = p.id LIMIT 1),
+                 WHERE pi.purchase_id = p.id
+                 ORDER BY pi.id
+                 LIMIT 1),
                 (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id),
-                (SELECT CAST(ROUND(COALESCE(AVG(pi.unit_cost_grosze), 0)) AS INTEGER)
-                 FROM purchase_items pi WHERE pi.purchase_id = p.id),
-                (SELECT COALESCE(SUM(pi.unit_cost_grosze), 0) FROM purchase_items pi WHERE pi.purchase_id = p.id),
+                CASE
+                  WHEN (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id) > 0
+                  THEN CAST(ROUND(1.0 * (
+                    (SELECT COALESCE(SUM(pi.unit_cost_grosze), 0) FROM purchase_items pi WHERE pi.purchase_id = p.id)
+                    + p.extra_costs_grosze
+                  ) / (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id)) AS INTEGER)
+                  ELSE 0
+                END,
+                (SELECT COALESCE(SUM(pi.unit_cost_grosze), 0) FROM purchase_items pi WHERE pi.purchase_id = p.id)
+                  + p.extra_costs_grosze,
                 p.order_number,
                 'IN_STOCK',
                 p.notes
@@ -813,6 +864,15 @@ pub fn dashboard(conn: &Connection, from: &str, to: &str) -> Result<AccountingDa
         params![from, to],
         |row| row.get(0),
     )?;
+    let warehouse_profit_grosze: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(si.result_grosze), 0)
+         FROM sale_items si
+         JOIN sales s ON s.id = si.sale_id
+         WHERE s.reversed_at IS NULL
+           AND s.sale_date >= ?1 AND s.sale_date <= ?2",
+        params![from, to],
+        |row| row.get(0),
+    )?;
     let year_from = format!("{year}-01-01");
     let year_to = format!("{year}-12-31");
     let year_due_grosze = sum_due(conn, &year_from, &year_to)?;
@@ -830,6 +890,7 @@ pub fn dashboard(conn: &Connection, from: &str, to: &str) -> Result<AccountingDa
         operating_costs_grosze,
         tax_income_grosze: tax_income,
         warehouse_value_grosze,
+        warehouse_profit_grosze,
         order_count,
         sets_sold,
         year_due_grosze,
@@ -880,7 +941,63 @@ fn map_sale(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountingSaleRow> {
         cancelled: cancelled_bool,
         due_revenue_grosze: due_revenue_grosze(line, shipping, discount, cancelled_bool).unwrap_or(0),
         tax_revenue_grosze: tax_revenue_grosze(line, discount, cancelled_bool).unwrap_or(0),
+        lines: Vec::new(),
     })
+}
+
+fn sale_lines(conn: &Connection, sale_id: i64) -> Result<Vec<AccountingDocLine>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT p.sku, p.name, COUNT(*)
+         FROM sale_items si
+         JOIN inventory_items i ON i.id = si.inventory_item_id
+         JOIN products p ON p.id = i.product_id
+         WHERE si.sale_id = ?1
+         GROUP BY p.sku, p.name
+         ORDER BY MIN(si.id)",
+    )?;
+    let rows = stmt.query_map([sale_id], |row| {
+        Ok(AccountingDocLine {
+            sku: row.get(0)?,
+            name: row.get(1)?,
+            qty: row.get(2)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+}
+
+fn purchase_lines(conn: &Connection, purchase_id: i64) -> Result<Vec<AccountingDocLine>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT COALESCE(NULLIF(pi.product_sku, ''), p.sku),
+                COALESCE(NULLIF(pi.product_name, ''), p.name),
+                COUNT(*)
+         FROM purchase_items pi
+         JOIN products p ON p.id = pi.product_id
+         WHERE pi.purchase_id = ?1
+         GROUP BY 1, 2
+         ORDER BY MIN(pi.id)",
+    )?;
+    let rows = stmt.query_map([purchase_id], |row| {
+        Ok(AccountingDocLine {
+            sku: row.get(0)?,
+            name: row.get(1)?,
+            qty: row.get(2)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+}
+
+fn fill_sale_lines(conn: &Connection, row: &mut AccountingSaleRow) -> Result<(), DbError> {
+    if let Some(sale_id) = row.sale_id {
+        row.lines = sale_lines(conn, sale_id)?;
+    }
+    Ok(())
+}
+
+fn fill_purchase_lines(conn: &Connection, row: &mut AccountingPurchaseRow) -> Result<(), DbError> {
+    if let Some(purchase_id) = row.purchase_id {
+        row.lines = purchase_lines(conn, purchase_id)?;
+    }
+    Ok(())
 }
 
 const SALE_SELECT: &str = "SELECT id, sale_id, sale_date, payment_date, platform, order_number, buyer,
@@ -907,7 +1024,15 @@ pub fn list_sales(
         sql.push_str(" AND sale_date <= ?");
     }
     if query.is_some() {
-        sql.push_str(" AND (sku LIKE ? OR set_name LIKE ? OR IFNULL(order_number,'') LIKE ? OR IFNULL(buyer,'') LIKE ?)");
+        sql.push_str(
+            " AND (sku LIKE ? OR set_name LIKE ? OR IFNULL(order_number,'') LIKE ? OR IFNULL(buyer,'') LIKE ?
+              OR EXISTS (
+                SELECT 1 FROM sale_items si
+                JOIN inventory_items i ON i.id = si.inventory_item_id
+                JOIN products p ON p.id = i.product_id
+                WHERE si.sale_id = accounting_sales.sale_id AND (p.sku LIKE ? OR p.name LIKE ?)
+              ))",
+        );
     }
     sql.push_str(" ORDER BY sale_date DESC, id DESC LIMIT ? OFFSET ?");
 
@@ -920,7 +1045,7 @@ pub fn list_sales(
         idx += 1;
     }
     if query.is_some() {
-        idx += 4;
+        idx += 6;
     }
     let _ = idx;
 
@@ -928,7 +1053,7 @@ pub fn list_sales(
     let mut rows = Vec::new();
     match (from, to, like.as_deref()) {
         (Some(f), Some(t), Some(q)) => {
-            for row in stmt.query_map(params![f, t, q, q, q, q, limit, offset], map_sale)? {
+            for row in stmt.query_map(params![f, t, q, q, q, q, q, q, limit, offset], map_sale)? {
                 rows.push(row?);
             }
         }
@@ -938,7 +1063,7 @@ pub fn list_sales(
             }
         }
         (None, None, Some(q)) => {
-            for row in stmt.query_map(params![q, q, q, q, limit, offset], map_sale)? {
+            for row in stmt.query_map(params![q, q, q, q, q, q, limit, offset], map_sale)? {
                 rows.push(row?);
             }
         }
@@ -947,6 +1072,9 @@ pub fn list_sales(
                 rows.push(row?);
             }
         }
+    }
+    for row in &mut rows {
+        fill_sale_lines(conn, row)?;
     }
     Ok(rows)
 }
@@ -1045,8 +1173,11 @@ pub fn update_sale(
         "patch",
         Some(&serde_json::to_string(patch).unwrap_or_default()),
     )?;
-    conn.query_row(&format!("{SALE_SELECT} WHERE id = ?1"), [id], map_sale)
-        .map_err(DbError::from)
+    let mut row = conn
+        .query_row(&format!("{SALE_SELECT} WHERE id = ?1"), [id], map_sale)
+        .map_err(DbError::from)?;
+    fill_sale_lines(conn, &mut row)?;
+    Ok(row)
 }
 
 fn get_grosze(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<i64> {
@@ -1095,6 +1226,7 @@ fn map_purchase(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountingPurchaseR
         tax_deductible: row.get::<_, i64>(13)? != 0,
         stock_status: row.get(14)?,
         notes: row.get(15)?,
+        lines: Vec::new(),
     })
 }
 
@@ -1120,7 +1252,16 @@ pub fn list_purchases(
         sql.push_str(" AND purchase_date <= ?");
     }
     if query.is_some() {
-        sql.push_str(" AND (IFNULL(sku,'') LIKE ? OR IFNULL(set_name,'') LIKE ? OR IFNULL(vendor,'') LIKE ?)");
+        sql.push_str(
+            " AND (IFNULL(sku,'') LIKE ? OR IFNULL(set_name,'') LIKE ? OR IFNULL(vendor,'') LIKE ?
+              OR EXISTS (
+                SELECT 1 FROM purchase_items pi
+                JOIN products p ON p.id = pi.product_id
+                WHERE pi.purchase_id = accounting_purchases.purchase_id
+                  AND (COALESCE(NULLIF(pi.product_sku, ''), p.sku) LIKE ?
+                    OR COALESCE(NULLIF(pi.product_name, ''), p.name) LIKE ?)
+              ))",
+        );
     }
     sql.push_str(" ORDER BY purchase_date DESC, id DESC LIMIT ?");
     let mut stmt = conn.prepare(&sql)?;
@@ -1128,7 +1269,7 @@ pub fn list_purchases(
     let mut rows = Vec::new();
     match (from, to, like.as_deref()) {
         (Some(f), Some(t), Some(q)) => {
-            for row in stmt.query_map(params![f, t, q, q, q, limit], map_purchase)? {
+            for row in stmt.query_map(params![f, t, q, q, q, q, q, limit], map_purchase)? {
                 rows.push(row?);
             }
         }
@@ -1138,7 +1279,7 @@ pub fn list_purchases(
             }
         }
         (None, None, Some(q)) => {
-            for row in stmt.query_map(params![q, q, q, limit], map_purchase)? {
+            for row in stmt.query_map(params![q, q, q, q, q, limit], map_purchase)? {
                 rows.push(row?);
             }
         }
@@ -1147,6 +1288,9 @@ pub fn list_purchases(
                 rows.push(row?);
             }
         }
+    }
+    for row in &mut rows {
+        fill_purchase_lines(conn, row)?;
     }
     Ok(rows)
 }
@@ -1203,8 +1347,11 @@ pub fn update_purchase(
         "patch",
         Some(&serde_json::to_string(patch).unwrap_or_default()),
     )?;
-    conn.query_row(&format!("{PURCHASE_SELECT} WHERE id = ?1"), [id], map_purchase)
-        .map_err(DbError::from)
+    let mut row = conn
+        .query_row(&format!("{PURCHASE_SELECT} WHERE id = ?1"), [id], map_purchase)
+        .map_err(DbError::from)?;
+    fill_purchase_lines(conn, &mut row)?;
+    Ok(row)
 }
 
 pub fn delete_purchase(conn: &Connection, id: i64) -> Result<(), DbError> {
@@ -1654,6 +1801,30 @@ pub fn export_pit36(conn: &Connection, year: i32, dest: &Path, format: &str) -> 
     Ok(dest.display().to_string())
 }
 
+fn line_skus(lines: &[AccountingDocLine], fallback: &str) -> String {
+    if lines.is_empty() {
+        fallback.to_string()
+    } else {
+        lines
+            .iter()
+            .map(|line| line.sku.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+}
+
+fn line_names(lines: &[AccountingDocLine], fallback: &str) -> String {
+    if lines.is_empty() {
+        fallback.to_string()
+    } else {
+        lines
+            .iter()
+            .map(|line| line.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+}
+
 fn write_csv(dest: &Path, report: &Pit36Report) -> Result<(), DbError> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1689,8 +1860,8 @@ fn write_csv(dest: &Path, report: &Pit36Report) -> Result<(), DbError> {
             "{};{};{};{};{};{};{};{}",
             row.sale_date,
             csv_escape(&row.platform),
-            csv_escape(&row.sku),
-            csv_escape(&row.set_name),
+            csv_escape(&line_skus(&row.lines, &row.sku)),
+            csv_escape(&line_names(&row.lines, &row.set_name)),
             grosze_pl(row.due_revenue_grosze),
             grosze_pl(row.tax_revenue_grosze),
             grosze_pl(row.cash_received_grosze),
@@ -1705,7 +1876,7 @@ fn write_csv(dest: &Path, report: &Pit36Report) -> Result<(), DbError> {
             "{};{};{};{};{}",
             row.purchase_date,
             csv_escape(row.vendor.as_deref().unwrap_or("")),
-            csv_escape(row.sku.as_deref().unwrap_or("")),
+            csv_escape(&line_skus(&row.lines, row.sku.as_deref().unwrap_or(""))),
             grosze_pl(row.line_total_grosze),
             if row.tax_deductible { "tak" } else { "nie" }
         )?;
@@ -1742,12 +1913,29 @@ fn write_xlsx(dest: &Path, report: &Pit36Report) -> Result<(), DbError> {
         rows.push(vec![
             row.sale_date.clone(),
             row.platform.clone(),
-            row.sku.clone(),
-            row.set_name.clone(),
+            line_skus(&row.lines, &row.sku),
+            line_names(&row.lines, &row.set_name),
             grosze_pl(row.due_revenue_grosze),
             grosze_pl(row.tax_revenue_grosze),
             grosze_pl(row.cash_received_grosze),
             row.order_status.clone(),
+        ]);
+    }
+    rows.push(vec!["zakupy".into()]);
+    rows.push(vec![
+        "data".into(),
+        "sklep".into(),
+        "sku".into(),
+        "kwota".into(),
+        "KUP".into(),
+    ]);
+    for row in &report.purchases {
+        rows.push(vec![
+            row.purchase_date.clone(),
+            row.vendor.clone().unwrap_or_default(),
+            line_skus(&row.lines, row.sku.as_deref().unwrap_or("")),
+            grosze_pl(row.line_total_grosze),
+            if row.tax_deductible { "tak" } else { "nie" }.into(),
         ]);
     }
     write_xlsx_store(dest, "PIT36", &rows)
@@ -2127,6 +2315,7 @@ mod tests {
                         ..Default::default()
                     }),
                     gift_inventory_item_ids: vec![],
+                    extra_items: vec![],
                     payment_method: None,
                     shipping_method: None,
                 })
@@ -2191,6 +2380,7 @@ mod tests {
                         ..Default::default()
                     }),
                     gift_inventory_item_ids: vec![],
+                    extra_items: vec![],
                     payment_method: None,
                     shipping_method: None,
                 })
@@ -2400,6 +2590,7 @@ mod tests {
                         ..Default::default()
                     }),
                     gift_inventory_item_ids: vec![ids[1]],
+                    extra_items: vec![],
                     payment_method: None,
                     shipping_method: None,
                 })
@@ -2500,6 +2691,391 @@ mod tests {
             let after: i64 =
                 conn.query_row("SELECT COUNT(*) FROM accounting_purchases", [], |row| row.get(0))?;
             assert_eq!(after, 0);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn snapshot_counts_sale_items_and_purchase_extra_costs() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let product_id = seed_product(conn);
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("Smyths".into()),
+                    purchase_date: "2026-01-10".into(),
+                    order_number: None,
+                    extra_costs_grosze: 2_000,
+                    notes: None,
+                    location_id: Some(1),
+                    condition_label: None,
+                    lines: vec![PurchaseLineInput {
+                        product_id,
+                        quantity: 2,
+                        unit_costs_grosze: vec![10_000, 10_000],
+                    }],
+                })
+                .unwrap(),
+            )?;
+            let (qty, line, unit): (i64, i64, i64) = conn.query_row(
+                "SELECT qty, line_total_grosze, unit_cost_grosze FROM accounting_purchases",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!(qty, 2);
+            assert_eq!(line, 22_000);
+            assert_eq!(unit, 11_000);
+
+            let ids: Vec<i64> = {
+                let mut stmt = conn.prepare("SELECT id FROM inventory_items ORDER BY id")?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            crate::db::sales::create_sale(
+                conn,
+                &validate_sale_input(&SaleInput {
+                    inventory_item_id: ids[0],
+                    sale_date: "2026-02-01".into(),
+                    channel: Some("BrickLink".into()),
+                    notes: None,
+                    sale_price_grosze: 15_000,
+                    commission_grosze: 0,
+                    shipping_cost_grosze: 0,
+                    packaging_cost_grosze: 0,
+                    other_costs_grosze: 0,
+                    customer_id: None,
+                    customer: Some(CustomerDraft {
+                        name: "Klient test".into(),
+                        ..Default::default()
+                    }),
+                    gift_inventory_item_ids: vec![],
+                    extra_items: vec![crate::validation::sale::SaleLineInput {
+                        inventory_item_id: ids[1],
+                        sale_price_grosze: 15_000,
+                    }],
+                    payment_method: None,
+                    shipping_method: None,
+                })
+                .unwrap(),
+            )?;
+            let (sale_qty, sale_line, sale_unit, sale_name): (i64, i64, i64, String) = conn.query_row(
+                "SELECT qty, line_total_grosze, unit_price_grosze, set_name FROM accounting_sales",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+            assert_eq!(sale_qty, 2);
+            assert_eq!(sale_line, 30_000);
+            assert_eq!(sale_unit, 15_000);
+            assert_eq!(sale_name, "X-Wing");
+            let listed = list_sales(conn, None, None, None, 10, 0)?;
+            assert_eq!(listed[0].lines.len(), 1);
+            assert_eq!(listed[0].lines[0].sku, "75301");
+            assert_eq!(listed[0].lines[0].qty, 2);
+            let other_id = insert_product(
+                conn,
+                &validate_product_input(&ProductInput {
+                    sku: "10281".into(),
+                    name: "Bonsai".into(),
+                    product_type: "SET".into(),
+                    series: None,
+                    release_year: None,
+                    piece_count: None,
+                    image_path: None,
+                    description: None,
+                    notes: None,
+                    wanted: false,
+                    wanted_price_grosze: None,
+                    wanted_qty: None,
+                })
+                .unwrap(),
+            )?;
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("Smyths".into()),
+                    purchase_date: "2026-01-11".into(),
+                    order_number: None,
+                    extra_costs_grosze: 0,
+                    notes: None,
+                    location_id: Some(1),
+                    condition_label: None,
+                    lines: vec![
+                        PurchaseLineInput {
+                            product_id,
+                            quantity: 1,
+                            unit_costs_grosze: vec![10_000],
+                        },
+                        PurchaseLineInput {
+                            product_id: other_id,
+                            quantity: 1,
+                            unit_costs_grosze: vec![8_000],
+                        },
+                    ],
+                })
+                .unwrap(),
+            )?;
+            let mixed = list_purchases(conn, None, None, None, 10)?;
+            let mixed_row = mixed.iter().find(|row| row.lines.len() == 2).expect("mixed purchase");
+            assert_eq!(mixed_row.lines[0].sku, "75301");
+            assert_eq!(mixed_row.lines[1].sku, "10281");
+            assert_eq!(mixed_row.qty, 2);
+            let dash = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert_eq!(dash.sets_sold, 2);
+            assert_eq!(dash.tax_revenue_grosze, 30_000);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn finance_module_handles_mixed_sku_qty_and_prices() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let stock = [
+                ("20001", 5_000, 3),
+                ("20002", 8_000, 2),
+                ("20003", 12_000, 4),
+                ("20004", 7_000, 2),
+                ("20005", 9_000, 1),
+                ("20006", 11_000, 3),
+                ("20007", 6_000, 2),
+                ("20008", 14_000, 1),
+                ("20009", 4_000, 5),
+                ("20010", 10_000, 2),
+                ("20011", 13_000, 1),
+                ("20012", 7_500, 2),
+            ];
+            let mut items: Vec<Vec<i64>> = Vec::new();
+            for (sku, cost, qty) in stock {
+                let product_id = insert_product(
+                    conn,
+                    &validate_product_input(&ProductInput {
+                        sku: sku.into(),
+                        name: format!("Zestaw {sku}"),
+                        product_type: "SET".into(),
+                        series: None,
+                        release_year: None,
+                        piece_count: None,
+                        image_path: None,
+                        description: None,
+                        notes: None,
+                        wanted: false,
+                        wanted_price_grosze: None,
+                        wanted_qty: None,
+                    })
+                    .unwrap(),
+                )?;
+                crate::db::purchases::create_purchase(
+                    conn,
+                    &validate_purchase_input(&PurchaseInput {
+                        vendor: Some("Smyths".into()),
+                        purchase_date: "2026-01-10".into(),
+                        order_number: None,
+                        extra_costs_grosze: 0,
+                        notes: None,
+                        location_id: Some(1),
+                        condition_label: None,
+                        lines: vec![PurchaseLineInput {
+                            product_id,
+                            quantity: qty,
+                            unit_costs_grosze: vec![cost; qty as usize],
+                        }],
+                    })
+                    .unwrap(),
+                )?;
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM inventory_items WHERE product_id = ?1 ORDER BY id",
+                )?;
+                let ids = stmt
+                    .query_map([product_id], |row| row.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()?;
+                items.push(ids);
+            }
+            let sales_plan: [&[(usize, i64)]; 10] = [
+                &[(0, 9_000), (0, 9_500)],
+                &[(1, 15_000)],
+                &[(2, 18_000), (2, 17_500), (2, 19_000)],
+                &[(3, 11_000), (4, 14_000)],
+                &[(5, 16_000), (5, 16_500)],
+                &[(6, 10_000), (6, 10_500)],
+                &[(7, 22_000)],
+                &[(8, 7_000), (8, 7_000), (8, 7_000), (8, 7_000)],
+                &[(9, 15_000), (10, 20_000)],
+                &[(11, 12_000), (11, 12_500)],
+            ];
+            let mut used = vec![0usize; items.len()];
+            let mut tax_revenue = 0i64;
+            let mut tax_costs = 0i64;
+            let mut sets_sold = 0i64;
+            for (n, lines) in sales_plan.iter().enumerate() {
+                let mut taken = Vec::new();
+                for (product, price) in *lines {
+                    let item_id = items[*product][used[*product]];
+                    used[*product] += 1;
+                    taken.push((item_id, *price, stock[*product].1));
+                    tax_revenue += *price;
+                    tax_costs += stock[*product].1;
+                    sets_sold += 1;
+                }
+                let extra_items = taken[1..]
+                    .iter()
+                    .map(|(item_id, price, _)| crate::validation::sale::SaleLineInput {
+                        inventory_item_id: *item_id,
+                        sale_price_grosze: *price,
+                    })
+                    .collect();
+                crate::db::sales::create_sale(
+                    conn,
+                    &validate_sale_input(&SaleInput {
+                        inventory_item_id: taken[0].0,
+                        sale_date: "2026-02-01".into(),
+                        channel: Some("BrickLink".into()),
+                        notes: None,
+                        sale_price_grosze: taken[0].1,
+                        commission_grosze: 0,
+                        shipping_cost_grosze: 0,
+                        packaging_cost_grosze: 0,
+                        other_costs_grosze: 0,
+                        customer_id: None,
+                        customer: Some(CustomerDraft {
+                            name: format!("Klient {}", n + 1),
+                            ..Default::default()
+                        }),
+                        gift_inventory_item_ids: vec![],
+                        extra_items,
+                        payment_method: None,
+                        shipping_method: None,
+                    })
+                    .unwrap(),
+                )?;
+            }
+            let sales = list_sales(conn, Some("2026-01-01"), Some("2026-12-31"), None, 200, 0)?;
+            let purchases = list_purchases(conn, Some("2026-01-01"), Some("2026-12-31"), None, 200)?;
+            let profit = profitability(conn, None, false)?;
+            let dash = dashboard(conn, "2026-01-01", "2026-12-31")?;
+            assert_eq!(sales.len(), 10);
+            assert_eq!(purchases.len(), 12);
+            assert_eq!(profit.len(), 12);
+            assert_eq!(dash.order_count, 10);
+            assert_eq!(dash.sets_sold, sets_sold);
+            assert_eq!(dash.tax_revenue_grosze, tax_revenue);
+            assert_eq!(dash.tax_costs_grosze, tax_costs);
+            assert_eq!(dash.tax_income_grosze, tax_revenue - tax_costs);
+            assert_eq!(dash.warehouse_profit_grosze, tax_revenue - tax_costs);
+            assert_eq!(dash.due_revenue_grosze, tax_revenue);
+            let mixed = sales.iter().find(|row| row.lines.len() == 2 && row.lines[0].sku != row.lines[1].sku);
+            assert!(mixed.is_some());
+            let multi = sales.iter().find(|row| row.qty == 4).expect("qty 4 sale");
+            assert_eq!(multi.lines[0].sku, "20009");
+            assert_eq!(multi.lines[0].qty, 4);
+            assert_eq!(multi.line_total_grosze, 28_000);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn pit_export_lists_every_sku() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let first = seed_product(conn);
+            let second = insert_product(
+                conn,
+                &validate_product_input(&ProductInput {
+                    sku: "10281".into(),
+                    name: "Bonsai".into(),
+                    product_type: "SET".into(),
+                    series: None,
+                    release_year: None,
+                    piece_count: None,
+                    image_path: None,
+                    description: None,
+                    notes: None,
+                    wanted: false,
+                    wanted_price_grosze: None,
+                    wanted_qty: None,
+                })
+                .unwrap(),
+            )?;
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("Smyths".into()),
+                    purchase_date: "2026-01-10".into(),
+                    order_number: None,
+                    extra_costs_grosze: 0,
+                    notes: None,
+                    location_id: Some(1),
+                    condition_label: None,
+                    lines: vec![
+                        PurchaseLineInput {
+                            product_id: first,
+                            quantity: 1,
+                            unit_costs_grosze: vec![10_000],
+                        },
+                        PurchaseLineInput {
+                            product_id: second,
+                            quantity: 1,
+                            unit_costs_grosze: vec![8_000],
+                        },
+                    ],
+                })
+                .unwrap(),
+            )?;
+            let ids: Vec<i64> = {
+                let mut stmt = conn.prepare("SELECT id FROM inventory_items ORDER BY id")?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            crate::db::sales::create_sale(
+                conn,
+                &validate_sale_input(&SaleInput {
+                    inventory_item_id: ids[0],
+                    sale_date: "2026-02-01".into(),
+                    channel: Some("BrickLink".into()),
+                    notes: None,
+                    sale_price_grosze: 15_000,
+                    commission_grosze: 0,
+                    shipping_cost_grosze: 0,
+                    packaging_cost_grosze: 0,
+                    other_costs_grosze: 0,
+                    customer_id: None,
+                    customer: Some(CustomerDraft {
+                        name: "Klient test".into(),
+                        ..Default::default()
+                    }),
+                    gift_inventory_item_ids: vec![],
+                    extra_items: vec![crate::validation::sale::SaleLineInput {
+                        inventory_item_id: ids[1],
+                        sale_price_grosze: 12_000,
+                    }],
+                    payment_method: None,
+                    shipping_method: None,
+                })
+                .unwrap(),
+            )?;
+            let dir = tempfile::tempdir().unwrap();
+            let csv = dir.path().join("pit.csv");
+            export_pit36(conn, 2026, &csv, "csv")?;
+            let text = std::fs::read_to_string(&csv).unwrap();
+            assert!(text.contains("75301 | 10281"));
+            assert!(text.contains("X-Wing | Bonsai"));
+            let xlsx = dir.path().join("pit.xlsx");
+            export_pit36(conn, 2026, &xlsx, "xlsx")?;
+            let file = std::fs::File::open(&xlsx).unwrap();
+            let mut zip = zip::ZipArchive::new(file).unwrap();
+            let mut sheet = zip.by_name("xl/worksheets/sheet1.xml").unwrap();
+            let mut xml = String::new();
+            std::io::Read::read_to_string(&mut sheet, &mut xml).unwrap();
+            assert!(xml.contains("75301 | 10281"));
+            assert!(xml.contains("X-Wing | Bonsai"));
+            assert!(xml.contains("zakupy"));
+            assert!(xml.contains("Smyths"));
             Ok(())
         })
         .unwrap();

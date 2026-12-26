@@ -33,6 +33,7 @@ pub struct SaleSummary {
     pub reversed_at: Option<String>,
     pub reverse_number: Option<String>,
     pub customer_rating: Option<i64>,
+    pub item_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,11 +47,23 @@ pub struct SaleGift {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SaleLine {
+    pub inventory_item_id: i64,
+    pub instance_number: String,
+    pub product_sku: String,
+    pub product_name: String,
+    pub sale_price_grosze: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SaleDetail {
     pub sale: SaleSummary,
     pub customer: Option<customers::CustomerView>,
     #[serde(default)]
     pub gifts: Vec<SaleGift>,
+    #[serde(default)]
+    pub lines: Vec<SaleLine>,
 }
 
 pub fn list_sales(conn: &Connection, limit: i64) -> Result<Vec<SaleSummary>, DbError> {
@@ -81,10 +94,12 @@ pub fn get_sale(conn: &Connection, id: i64) -> Result<Option<SaleDetail>, DbErro
                 None => None,
             };
             let gifts = list_gifts(conn, sale.id, sale.inventory_item_id)?;
+            let lines = list_lines(conn, sale.id)?;
             Ok(Some(SaleDetail {
                 sale,
                 customer,
                 gifts,
+                lines,
             }))
         }
         None => Ok(None),
@@ -193,6 +208,10 @@ pub fn create_sale(conn: &Connection, input: &ValidatedSale) -> Result<i64, DbEr
         ],
     )?;
 
+    for line in &input.extra_items {
+        attach_priced_item(&tx, sale_id, line.inventory_item_id, line.sale_price_grosze, &issue_number)?;
+    }
+
     for gift_id in &input.gift_inventory_item_ids {
         attach_gift_item(&tx, sale_id, *gift_id, &issue_number)?;
     }
@@ -201,6 +220,31 @@ pub fn create_sale(conn: &Connection, input: &ValidatedSale) -> Result<i64, DbEr
 
     tx.commit()?;
     Ok(sale_id)
+}
+
+fn list_lines(conn: &Connection, sale_id: i64) -> Result<Vec<SaleLine>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT si.inventory_item_id, i.instance_number, p.sku, p.name, si.sale_price_grosze
+         FROM sale_items si
+         JOIN inventory_items i ON i.id = si.inventory_item_id
+         JOIN products p ON p.id = i.product_id
+         WHERE si.sale_id = ?1
+         ORDER BY si.id",
+    )?;
+    let rows = stmt.query_map([sale_id], |row| {
+        Ok(SaleLine {
+            inventory_item_id: row.get(0)?,
+            instance_number: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            product_sku: row.get(2)?,
+            product_name: row.get(3)?,
+            sale_price_grosze: row.get(4)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
 }
 
 fn list_gifts(
@@ -213,13 +257,13 @@ fn list_gifts(
          FROM sale_items si
          JOIN inventory_items i ON i.id = si.inventory_item_id
          JOIN products p ON p.id = i.product_id
-         WHERE si.sale_id = ?1 AND si.inventory_item_id != ?2
+         WHERE si.sale_id = ?1 AND si.inventory_item_id != ?2 AND si.sale_price_grosze = 0
          ORDER BY i.instance_number",
     )?;
     let rows = stmt.query_map([sale_id, main_item_id], |row| {
         Ok(SaleGift {
             inventory_item_id: row.get(0)?,
-            instance_number: row.get(1)?,
+            instance_number: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
             product_sku: row.get(2)?,
             product_name: row.get(3)?,
         })
@@ -306,6 +350,69 @@ fn attach_gift_item(
     Ok(())
 }
 
+fn attach_priced_item(
+    tx: &Connection,
+    sale_id: i64,
+    item_id: i64,
+    price: i64,
+    issue_number: &str,
+) -> Result<(), DbError> {
+    let item = inventory::get_item(tx, item_id)?
+        .ok_or_else(|| DbError::Business("Nie znaleziono egzemplarza".into()))?;
+    if item.status != "IN_STOCK" && item.status != "RESERVED" {
+        return Err(DbError::Business(format!(
+            "Nieprawidłowy status egzemplarza: {}",
+            item.status
+        )));
+    }
+    let already: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sale_items si
+         JOIN sales s ON s.id = si.sale_id
+         WHERE si.inventory_item_id = ?1 AND s.reversed_at IS NULL",
+        [item_id],
+        |row| row.get(0),
+    )?;
+    if already > 0 {
+        return Err(DbError::Business(
+            "Ten egzemplarz ma już zapis sprzedaży".into(),
+        ));
+    }
+    let result = realized_result(price, item.purchase_price_grosze, 0, 0, 0, 0)
+        .map_err(|_| DbError::Business("Przepełnienie obliczeń wyniku sprzedaży".into()))?;
+    tx.execute(
+        "INSERT INTO sale_items (
+            sale_id, inventory_item_id, sale_price_grosze, commission_grosze,
+            shipping_cost_grosze, packaging_cost_grosze, other_costs_grosze, result_grosze
+         ) VALUES (?1, ?2, ?3, 0, 0, 0, 0, ?4)",
+        params![sale_id, item_id, price, result],
+    )?;
+    let updated = tx.execute(
+        "UPDATE inventory_items
+         SET status = 'SOLD', updated_at = datetime('now')
+         WHERE id = ?1 AND status IN ('IN_STOCK', 'RESERVED')",
+        [item_id],
+    )?;
+    if updated != 1 {
+        return Err(DbError::Business(
+            "Nie udało się oznaczyć egzemplarza jako sprzedanego".into(),
+        ));
+    }
+    tx.execute(
+        "INSERT INTO stock_movements (
+            inventory_item_id, movement_type, from_status, to_status,
+            from_location_id, reference_type, reference_id, note
+         ) VALUES (?1, 'SALE', ?2, 'SOLD', ?3, 'sale', ?4, ?5)",
+        params![
+            item_id,
+            item.status,
+            item.location_id,
+            sale_id,
+            format!("{issue_number} → {}", item.instance_number)
+        ],
+    )?;
+    Ok(())
+}
+
 pub fn undo_sale(conn: &Connection, sale_id: i64) -> Result<(), DbError> {
     let tx = conn.unchecked_transaction()?;
     let detail = get_sale(&tx, sale_id)?
@@ -313,8 +420,13 @@ pub fn undo_sale(conn: &Connection, sale_id: i64) -> Result<(), DbError> {
     if detail.sale.reversed_at.is_some() {
         return Err(DbError::Business("Sprzedaż już cofnięta".into()));
     }
-    let mut item_ids = vec![detail.sale.inventory_item_id];
-    item_ids.extend(detail.gifts.iter().map(|gift| gift.inventory_item_id));
+    let mut item_ids = Vec::new();
+    let mut stmt = tx.prepare("SELECT inventory_item_id FROM sale_items WHERE sale_id = ?1")?;
+    let rows = stmt.query_map([sale_id], |row| row.get::<_, i64>(0))?;
+    for row in rows {
+        item_ids.push(row?);
+    }
+    drop(stmt);
 
     let previous_status: String = tx
         .query_row(
@@ -431,7 +543,7 @@ pub fn update_sale(
              packaging_cost_grosze = ?4,
              other_costs_grosze = ?5,
              result_grosze = ?6
-         WHERE sale_id = ?7",
+         WHERE id = (SELECT MIN(id) FROM sale_items WHERE sale_id = ?7)",
         params![
             input.sale_price_grosze,
             input.commission_grosze,
@@ -442,6 +554,36 @@ pub fn update_sale(
             sale_id,
         ],
     )?;
+    for line in &input.extra_items {
+        let belongs: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sale_items WHERE sale_id = ?1 AND inventory_item_id = ?2",
+            params![sale_id, line.inventory_item_id],
+            |row| row.get(0),
+        )?;
+        if belongs == 0 {
+            return Err(DbError::Business(
+                "Korekta nie może dodać egzemplarza — cofnij sprzedaż".into(),
+            ));
+        }
+        let purchase: i64 = tx.query_row(
+            "SELECT purchase_price_grosze FROM inventory_items WHERE id = ?1",
+            [line.inventory_item_id],
+            |row| row.get(0),
+        )?;
+        let line_result = realized_result(line.sale_price_grosze, purchase, 0, 0, 0, 0)
+            .map_err(|_| DbError::Business("Przepełnienie obliczeń wyniku sprzedaży".into()))?;
+        tx.execute(
+            "UPDATE sale_items
+             SET sale_price_grosze = ?1, result_grosze = ?2
+             WHERE sale_id = ?3 AND inventory_item_id = ?4",
+            params![
+                line.sale_price_grosze,
+                line_result,
+                sale_id,
+                line.inventory_item_id
+            ],
+        )?;
+    }
     let kr = crate::db::allocate_doc_number(&tx, "KR", &input.sale_date)?;
     tx.execute(
         "INSERT INTO stock_movements (
@@ -464,11 +606,15 @@ pub fn update_sale(
 fn select_sql() -> &'static str {
     "SELECT s.id, s.sale_date, s.channel, s.notes,
             i.id, i.instance_number, p.sku, p.name,
-            si.sale_price_grosze, si.commission_grosze, si.shipping_cost_grosze,
+            (SELECT COALESCE(SUM(sale_price_grosze), 0) FROM sale_items WHERE sale_id = s.id),
+            si.commission_grosze, si.shipping_cost_grosze,
             si.packaging_cost_grosze, si.other_costs_grosze, i.purchase_price_grosze,
-            si.result_grosze, s.created_at, s.customer_id, s.issue_number,
+            (SELECT COALESCE(SUM(result_grosze), 0) FROM sale_items
+              WHERE sale_id = s.id AND sale_price_grosze > 0),
+            s.created_at, s.customer_id, s.issue_number,
             s.payment_method, s.shipping_method, s.reversed_at, s.reverse_number,
-            s.customer_rating
+            s.customer_rating,
+            (SELECT COUNT(*) FROM sale_items WHERE sale_id = s.id)
      FROM sales s
      JOIN sale_items si ON si.sale_id = s.id
        AND si.id = (SELECT MIN(id) FROM sale_items WHERE sale_id = s.id)
@@ -483,7 +629,7 @@ fn map_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SaleSummary> {
         channel: row.get(2)?,
         notes: row.get(3)?,
         inventory_item_id: row.get(4)?,
-        instance_number: row.get(5)?,
+        instance_number: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
         product_sku: row.get(6)?,
         product_name: row.get(7)?,
         sale_price_grosze: row.get(8)?,
@@ -502,6 +648,7 @@ fn map_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SaleSummary> {
         reversed_at: row.get(20)?,
         reverse_number: row.get(21)?,
         customer_rating: row.get(22)?,
+        item_count: row.get(23)?,
     })
 }
 
@@ -598,6 +745,7 @@ mod tests {
     use super::*;
     use crate::db::products::insert_product;
     use crate::db::Database;
+    use crate::validation::sale::SaleLineInput;
     use crate::validation::{
         validate_inventory_create, validate_product_input, validate_sale_input, CustomerDraft,
         InventoryCreateInput, ProductInput, SaleInput,
@@ -665,9 +813,68 @@ mod tests {
             customer_id: Some(customer_id),
             customer: None,
             gift_inventory_item_ids: vec![],
+            extra_items: vec![],
             payment_method: None,
             shipping_method: None,
         }
+    }
+
+    #[test]
+    fn sale_keeps_a_second_paid_item() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let first = seed_item(conn);
+            let product_id: i64 = conn.query_row(
+                "SELECT product_id FROM inventory_items WHERE id = ?1",
+                [first],
+                |row| row.get(0),
+            )?;
+            let number = allocate_instance_number(conn, product_id).unwrap();
+            let second = insert_item(
+                conn,
+                &validate_inventory_create(&InventoryCreateInput {
+                    product_id,
+                    purchase_price_grosze: 10_000,
+                    purchase_date: Some("2024-01-01".into()),
+                    purchase_source: None,
+                    condition_label: None,
+                    market_value_grosze: 12_000,
+                    location_id: None,
+                    status: Some("IN_STOCK".into()),
+                    notes: None,
+                })
+                .unwrap(),
+                &number,
+            )
+            .unwrap();
+            let customer_id = seed_customer(conn);
+            let mut input = sale_input(first, customer_id, "2024-09-01", 20_000);
+            input.extra_items.push(SaleLineInput {
+                inventory_item_id: second,
+                sale_price_grosze: 5_000,
+            });
+            let sale_id = create_sale(conn, &validate_sale_input(&input).unwrap())?;
+            let detail = get_sale(conn, sale_id)?.expect("sale");
+            assert_eq!(detail.sale.item_count, 2);
+            assert_eq!(detail.sale.sale_price_grosze, 25_000);
+            assert_eq!(detail.sale.result_grosze, 5_000);
+            assert!(detail.gifts.is_empty());
+            assert_eq!(detail.lines.len(), 2);
+            assert_eq!(detail.lines[0].sale_price_grosze, 20_000);
+            assert_eq!(detail.lines[1].sale_price_grosze, 5_000);
+            let mut corrected = sale_input(first, customer_id, "2024-09-02", 22_000);
+            corrected.extra_items.push(SaleLineInput {
+                inventory_item_id: second,
+                sale_price_grosze: 7_000,
+            });
+            update_sale(conn, sale_id, &validate_sale_input(&corrected).unwrap())?;
+            let after = get_sale(conn, sale_id)?.expect("sale");
+            assert_eq!(after.lines[0].sale_price_grosze, 22_000);
+            assert_eq!(after.lines[1].sale_price_grosze, 7_000);
+            assert_eq!(after.sale.sale_price_grosze, 29_000);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
@@ -689,6 +896,7 @@ mod tests {
                 customer_id: Some(customer_id),
                 customer: None,
                 gift_inventory_item_ids: vec![],
+            extra_items: vec![],
             payment_method: None,
             shipping_method: None,
             })
@@ -698,7 +906,7 @@ mod tests {
             let detail = get_sale(conn, sale_id)?.expect("sale");
             // 25000 - 10000 - 2500 - 1000 - 200 - 300 = 11000
             assert_eq!(detail.sale.result_grosze, 11_000);
-            assert_eq!(detail.sale.instance_number, "75301.001");
+            assert_eq!(detail.sale.instance_number, "75301.1");
             assert_eq!(detail.sale.issue_number.as_deref(), Some("WZ 1/2024"));
             assert_eq!(detail.sale.customer_name.as_deref(), Some("Jan Kupujący"));
 
@@ -735,6 +943,7 @@ mod tests {
                 customer_id: Some(customer_id),
                 customer: None,
                 gift_inventory_item_ids: vec![],
+            extra_items: vec![],
             payment_method: None,
             shipping_method: None,
             })

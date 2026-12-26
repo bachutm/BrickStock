@@ -25,6 +25,12 @@ createRoot(root).render(
   </StrictMode>,
 );
 
+requestAnimationFrame(() => {
+  void import("@tauri-apps/api/window")
+    .then(({ getCurrentWindow }) => getCurrentWindow().show())
+    .catch(() => {});
+});
+
 if (import.meta.env.VITE_E2E === "warehouse") {
   void import("./e2e/guiWarehouse").then((mod) => {
     window.setTimeout(() => {

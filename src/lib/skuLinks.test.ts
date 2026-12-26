@@ -23,12 +23,10 @@ describe("skuLinks", () => {
     expect(brickowlUrl("75301-1")).toContain("brickowl.com/search/catalog?query=75301-1");
   });
 
-  it("opens all catalog sites", () => {
-    const urls = skuCatalogUrls("75301-1", "SET", "all");
-    expect(urls).toHaveLength(3);
-    expect(urls[0]).toContain("bricklink.com");
-    expect(urls[1]).toContain("rebrickable.com");
-    expect(urls[2]).toContain("brickowl.com");
+  it("opens one catalog site", () => {
+    expect(skuCatalogUrls("75301-1", "SET", "bricklink")).toHaveLength(1);
+    expect(skuCatalogUrls("75301-1", "SET", "rebrickable")[0]).toContain("rebrickable.com");
+    expect(skuCatalogUrls("75301-1", "SET", "brickowl")[0]).toContain("brickowl.com");
   });
 
   it("ask does not open until the user picks a site", () => {

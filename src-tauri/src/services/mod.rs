@@ -10,6 +10,7 @@ pub mod purchases;
 pub mod receipts;
 pub mod reports;
 pub mod sales;
+pub mod stocktake;
 pub mod settings;
 
 pub use accounting::AccountingServiceError;
@@ -28,4 +29,5 @@ pub use purchases::PurchaseServiceError;
 pub use receipts::ReceiptServiceError;
 pub use reports::ReportServiceError;
 pub use sales::SaleServiceError;
+pub use stocktake::StocktakeServiceError;
 pub use settings::SettingsServiceError;

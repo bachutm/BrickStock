@@ -15,8 +15,12 @@ pub fn data_paths(db: &Database) -> DataPaths {
     db.data_paths()
 }
 
-pub fn export_database(db: &Database, path: String) -> Result<BackupInfo, BackupServiceError> {
-    Ok(db.export_to(path)?)
+pub fn export_database(
+    db: &Database,
+    path: String,
+    password: String,
+) -> Result<BackupInfo, BackupServiceError> {
+    Ok(db.export_zip(path, &password)?)
 }
 
 pub fn create_local_backup(db: &Database) -> Result<BackupInfo, BackupServiceError> {
@@ -35,8 +39,12 @@ pub fn delete_local_backup(db: &Database, path: String) -> Result<(), BackupServ
     Ok(db.delete_local_backup(path)?)
 }
 
-pub fn restore_database(db: &Database, path: String) -> Result<(), BackupServiceError> {
-    Ok(db.restore_from(path)?)
+pub fn restore_database(
+    db: &Database,
+    path: String,
+    password: String,
+) -> Result<(), BackupServiceError> {
+    Ok(db.restore_archive(path, &password)?)
 }
 
 pub fn set_backups_dir(db: &Database, path: Option<String>) -> Result<String, BackupServiceError> {

@@ -31,7 +31,22 @@ pub fn save(config_dir: &Path, paths: &StoredPaths) -> Result<(), DbError> {
     std::fs::create_dir_all(config_dir)?;
     let json = serde_json::to_string_pretty(paths)
         .map_err(|_| DbError::Business("Nie udało się zapisać ścieżek".into()))?;
-    std::fs::write(paths_file(config_dir), json)?;
+    write_atomic(&paths_file(config_dir), json.as_bytes())
+}
+
+/// Zapis przez plik tymczasowy i rename. Przerwany zapis zostawia poprzedni plik.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), DbError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-export type InventoryStatus = "IN_STOCK" | "RESERVED" | "SOLD";
+export type InventoryStatus = "IN_STOCK" | "RESERVED" | "SOLD" | "MISSING";
 
 export type InventoryItem = {
   id: number;
@@ -103,21 +103,24 @@ export type InventoryCounts = {
 
 export function statusLabelKey(
   status: InventoryStatus,
-): "status.inStock" | "status.sold" {
+): "status.inStock" | "status.sold" | "status.missing" {
   switch (status) {
     case "IN_STOCK":
     case "RESERVED":
       return "status.inStock";
     case "SOLD":
       return "status.sold";
+    case "MISSING":
+      return "status.missing";
   }
 }
 
 export function statusLabelKeyFromRaw(
   status: string | null | undefined,
-): "status.inStock" | "status.sold" | null {
+): "status.inStock" | "status.sold" | "status.missing" | null {
   if (!status) return null;
   if (status === "SOLD") return "status.sold";
+  if (status === "MISSING") return "status.missing";
   if (status === "IN_STOCK" || status === "RESERVED") return "status.inStock";
   return null;
 }
@@ -130,5 +133,7 @@ export function statusLabel(status: InventoryStatus): string {
       return "W magazynie";
     case "SOLD":
       return "Sprzedany";
+    case "MISSING":
+      return "Brak";
   }
 }

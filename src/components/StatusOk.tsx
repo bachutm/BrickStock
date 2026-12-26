@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useI18n } from "../i18n";
 
-const AUTO_MS = 10_000;
+const AUTO_MS = 4_000;
 
 export function StatusOk({
   text,

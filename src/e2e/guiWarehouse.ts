@@ -83,7 +83,17 @@ export async function runGuiWarehouseE2e(): Promise<void> {
   (window as unknown as { __E2E_STARTED__: boolean }).__E2E_STARTED__ = true;
   try {
     banner("czekam na UI…");
-    await waitFor(() => document.querySelector("button.app-nav-disclosure") != null, 45000);
+    await waitFor(
+      () =>
+        document.querySelector("[data-profile-open]") != null ||
+        document.querySelector("button.app-nav-disclosure") != null,
+      45000,
+    );
+    const profileOpen = document.querySelector("[data-profile-open]");
+    if (profileOpen instanceof HTMLElement) {
+      profileOpen.click();
+      await waitFor(() => document.querySelector("button.app-nav-disclosure") != null, 45000);
+    }
     await SLEEP(800);
 
     banner("1–4 Przyjęcie E2E75301 ×3");
@@ -120,9 +130,9 @@ export async function runGuiWarehouseE2e(): Promise<void> {
     const sourceInput = source?.querySelector("input");
     if (sourceInput instanceof HTMLInputElement) setReactValue(sourceInput, "E2E shop");
     clickText("button[type='submit']", "Przyjmij do magazynu");
-    await waitFor(() => document.body.innerText.includes(`${SKU}.001`), 20000);
+    await waitFor(() => document.body.innerText.includes(`${SKU}.1`), 20000);
 
-    banner("5 MM .001 → Sprzedaż");
+    banner("5 MM .1 → Sprzedaż");
     await openNav("Magazyn", "Magazyny");
     await SLEEP(500);
     const summary = [...document.querySelectorAll("summary")].find((n) =>
@@ -141,15 +151,15 @@ export async function runGuiWarehouseE2e(): Promise<void> {
     setReactValue(target, opt.value);
     const lookup = moveForm.querySelector("table input");
     if (!(lookup instanceof HTMLInputElement)) throw new Error("brak lookup MM");
-    setReactValue(lookup, `${SKU}.001`);
+    setReactValue(lookup, `${SKU}.1`);
     await waitFor(
       () =>
-        [...moveForm.querySelectorAll("button")].some((b) => (b.textContent ?? "").includes(`${SKU}.001`)) ||
+        [...moveForm.querySelectorAll("button")].some((b) => (b.textContent ?? "").includes(`${SKU}.1`)) ||
         document.body.innerText.includes("już tam"),
       8000,
     );
     const sugBtn = [...moveForm.querySelectorAll("button")].find((b) =>
-      (b.textContent ?? "").includes(`${SKU}.001`),
+      (b.textContent ?? "").includes(`${SKU}.1`),
     );
     sugBtn?.click();
     await SLEEP(200);
@@ -179,14 +189,14 @@ export async function runGuiWarehouseE2e(): Promise<void> {
     const itemSelect = pick?.querySelector("select");
     if (itemSelect instanceof HTMLSelectElement) {
       await waitFor(
-        () => [...itemSelect.options].some((o) => (o.textContent ?? "").includes(`${SKU}.002`)),
+        () => [...itemSelect.options].some((o) => (o.textContent ?? "").includes(`${SKU}.2`)),
         20000,
       );
-      const itemOpt = [...itemSelect.options].find((o) => (o.textContent ?? "").includes(`${SKU}.002`));
+      const itemOpt = [...itemSelect.options].find((o) => (o.textContent ?? "").includes(`${SKU}.2`));
       if (itemOpt) setReactValue(itemSelect, itemOpt.value);
     }
     const typeahead = pick?.querySelectorAll("input")[0];
-    if (typeahead instanceof HTMLInputElement) setReactValue(typeahead, `${SKU}.002`);
+    if (typeahead instanceof HTMLInputElement) setReactValue(typeahead, `${SKU}.2`);
     await SLEEP(300);
     setReactValue(inputByLabel("Imię i nazwisko"), "E2E Kupujący");
     setReactValue(inputByLabel("Cena sprzedaży"), "350,00");
@@ -211,8 +221,8 @@ export async function runGuiWarehouseE2e(): Promise<void> {
     setReactValue(search, SKU);
     await waitFor(
       () =>
-        document.body.innerText.includes(`${SKU}.001`) &&
-        document.body.innerText.includes(`${SKU}.003`),
+        document.body.innerText.includes(`${SKU}.1`) &&
+        document.body.innerText.includes(`${SKU}.3`),
       15000,
     );
 

@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { SortTh, useClientSort } from "../../components/SortTh";
 import { useConfirm } from "../../components/ConfirmDialog";
@@ -470,22 +471,23 @@ export function CustomersPage({ active = true }: { active?: boolean }) {
       </div>
       <PageBar page={paged.page} pages={paged.pages} total={filtered.length} onPage={setPage} />
 
-      {formOpen ? (
+      {formOpen
+        ? createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-4"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) closeForm();
           }}
         >
           <form
-            className="app-card my-4 w-full max-w-3xl max-h-[calc(100vh-2rem)] overflow-y-auto p-5"
+            className="app-card flex max-h-[calc(100dvh-2rem)] w-full max-w-3xl flex-col overflow-hidden"
             onSubmit={(event) => void onSave(event)}
             onMouseDown={(event) => event.stopPropagation()}
           >
-            <h3 className="text-lg font-semibold tracking-tight">
+            <h3 className="shrink-0 px-5 pt-5 text-lg font-semibold tracking-tight">
               {editing ? t("common.edit") : t("customers.addTitle")}
             </h3>
-            <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <div className="mt-3 grid min-h-0 flex-1 gap-3 overflow-y-auto px-5 pb-4 md:grid-cols-2">
               <Field label={`${t("field.customerName")} *`}>
                 <input
                   className="app-input"
@@ -566,7 +568,7 @@ export function CustomersPage({ active = true }: { active?: boolean }) {
                 />
               </Field>
             </div>
-            <div className="mt-4 flex gap-2">
+            <div className="flex shrink-0 gap-2 border-t border-[var(--border)] px-5 py-4">
               <button type="submit" className="app-btn app-btn-primary" disabled={saving}>
                 {t("common.save")}
               </button>
@@ -579,7 +581,8 @@ export function CustomersPage({ active = true }: { active?: boolean }) {
               </button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       ) : null}
 
       {preview ? (

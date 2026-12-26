@@ -18,8 +18,6 @@ pub enum SettingsServiceError {
     PasswordNotSet,
     #[error("Nieprawidłowe hasło resetu")]
     BadPassword,
-    #[error("Wpisz dokładnie: USUN MAGAZYN")]
-    WrongWipePhrase,
     #[error("Za dużo prób hasła resetu — poczekaj 30 sekund")]
     TooManyAttempts,
 }
@@ -156,27 +154,10 @@ pub fn reset_application(
     reset_gate_clear();
     db.with_conn(settings::wipe_business_data)?;
     db.clear_catalog_images()?;
-    if delete_backups {
-        db.delete_all_local_backups()?;
+    let docs = db.accounting_docs_dir();
+    if docs.is_absolute() && docs.is_dir() {
+        let _ = std::fs::remove_dir_all(&docs);
     }
-    reset_locations(db, config_dir, data_dir)
-}
-
-pub fn reset_application_forgot(
-    db: &Database,
-    phrase: String,
-    delete_backups: bool,
-    config_dir: &std::path::Path,
-    data_dir: &std::path::Path,
-) -> Result<(), SettingsServiceError> {
-    reset_gate_allow()?;
-    if !settings::phrase_allows_wipe(&phrase) {
-        reset_gate_fail();
-        return Err(SettingsServiceError::WrongWipePhrase);
-    }
-    reset_gate_clear();
-    db.with_conn(settings::wipe_business_data)?;
-    db.clear_catalog_images()?;
     if delete_backups {
         db.delete_all_local_backups()?;
     }

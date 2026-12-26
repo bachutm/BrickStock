@@ -32,6 +32,7 @@ pub struct PurchaseItemRow {
     pub instance_number: String,
     pub unit_cost_grosze: i64,
     pub allocated_extra_grosze: i64,
+    pub condition_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +40,7 @@ pub struct PurchaseItemRow {
 pub struct PurchaseDetail {
     pub purchase: PurchaseSummary,
     pub items: Vec<PurchaseItemRow>,
+    pub location_name: Option<String>,
 }
 
 pub fn list_purchases(conn: &Connection, limit: i64) -> Result<Vec<PurchaseSummary>, DbError> {
@@ -81,9 +83,11 @@ pub fn get_purchase(conn: &Connection, id: i64) -> Result<Option<PurchaseDetail>
     };
 
     let mut stmt = conn.prepare(
-        "SELECT pi.id, pi.purchase_id, pi.product_id, p.sku, p.name,
+        "SELECT pi.id, pi.purchase_id, pi.product_id,
+                COALESCE(NULLIF(pi.product_sku, ''), p.sku),
+                COALESCE(NULLIF(pi.product_name, ''), p.name),
                 pi.inventory_item_id, i.instance_number, pi.unit_cost_grosze,
-                pi.allocated_extra_grosze
+                pi.allocated_extra_grosze, i.condition_label
          FROM purchase_items pi
          JOIN products p ON p.id = pi.product_id
          JOIN inventory_items i ON i.id = pi.inventory_item_id
@@ -98,17 +102,37 @@ pub fn get_purchase(conn: &Connection, id: i64) -> Result<Option<PurchaseDetail>
             product_sku: row.get(3)?,
             product_name: row.get(4)?,
             inventory_item_id: row.get(5)?,
-            instance_number: row.get(6)?,
+            instance_number: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
             unit_cost_grosze: row.get(7)?,
             allocated_extra_grosze: row.get(8)?,
+            condition_label: row.get(9)?,
         })
     })?;
     let mut items = Vec::new();
     for row in rows {
         items.push(row?);
     }
+    let location_name = if let Some(first) = items.first() {
+        let label = crate::db::locations::location_label_expr("l");
+        conn.query_row(
+            &format!(
+                "SELECT {label} FROM inventory_items i
+                 LEFT JOIN locations l ON l.id = i.location_id
+                 WHERE i.id = ?1"
+            ),
+            [first.inventory_item_id],
+            |row| row.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
 
-    Ok(Some(PurchaseDetail { purchase, items }))
+    Ok(Some(PurchaseDetail {
+        purchase,
+        items,
+        location_name,
+    }))
 }
 
 pub fn update_purchase_meta(
@@ -221,12 +245,25 @@ pub(crate) fn insert_purchase(conn: &Connection, input: &ValidatedPurchase) -> R
             };
             let inventory_item_id = insert_item(conn, &inventory_input, &instance_number)?;
 
+            let (product_sku, product_name): (String, String) = conn.query_row(
+                "SELECT sku, name FROM products WHERE id = ?1",
+                [product_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             conn.execute(
                 "INSERT INTO purchase_items (
                     purchase_id, product_id, inventory_item_id, unit_cost_grosze,
-                    allocated_extra_grosze
-                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![purchase_id, product_id, inventory_item_id, unit_cost, share],
+                    allocated_extra_grosze, product_sku, product_name
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    purchase_id,
+                    product_id,
+                    inventory_item_id,
+                    unit_cost,
+                    share,
+                    product_sku,
+                    product_name
+                ],
             )?;
 
             conn.execute(
@@ -350,15 +387,15 @@ mod tests {
             assert!(detail
                 .items
                 .iter()
-                .any(|item| item.instance_number == "75301.001"));
+                .any(|item| item.instance_number == "75301.1"));
             assert!(detail
                 .items
                 .iter()
-                .any(|item| item.instance_number == "75301.002"));
+                .any(|item| item.instance_number == "75301.2"));
             assert!(detail
                 .items
                 .iter()
-                .any(|item| item.instance_number == "SW0001.001"));
+                .any(|item| item.instance_number == "SW0001.1"));
 
             let movements: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM stock_movements WHERE reference_type = 'purchase' AND reference_id = ?1",
@@ -518,6 +555,10 @@ mod tests {
                 |row| row.get(0),
             )?;
             assert_eq!(source, "B");
+            conn.execute("UPDATE products SET name = 'Nowa nazwa' WHERE id = ?1", [product_id])?;
+            let frozen = get_purchase(conn, purchase_id)?.expect("detail");
+            assert_eq!(frozen.items[0].product_name, detail.items[0].product_name);
+            assert_ne!(frozen.items[0].product_name, "Nowa nazwa");
             Ok(())
         })
         .unwrap();

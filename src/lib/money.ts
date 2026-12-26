@@ -18,8 +18,15 @@ export function isCurrency(value: string): value is Currency {
   return (CURRENCIES as readonly string[]).includes(value);
 }
 
+function stripCurrencyWords(value: string): string {
+  return value
+    .replace(/[€$£]/g, "")
+    .replace(/złotych|złoty|zł|zlotych|zloty|kč|kc|pln|eur|usd|gbp|czk/gi, "");
+}
+
 export function limitMoneyDraft(value: string): string {
-  return value.length > MONEY_INPUT_MAX_LEN ? value.slice(0, MONEY_INPUT_MAX_LEN) : value;
+  const cleaned = stripCurrencyWords(value).replace(/\s+$/g, "");
+  return cleaned.length > MONEY_INPUT_MAX_LEN ? cleaned.slice(0, MONEY_INPUT_MAX_LEN) : cleaned;
 }
 
 export function currencySuffix(currency: Currency): string {
@@ -48,11 +55,9 @@ export function formatMoney(grosze: number, currency: Currency = "PLN"): string 
 
 /** Parsuje „12,50”, „12.50”, „1 234,56 zł”, „10 EUR” do groszy. */
 export function parseMoney(input: string): number | string {
-  const cleaned = input
-    .trim()
+  const cleaned = stripCurrencyWords(input)
     .replace(/\s/g, "")
-    .replace(/[€$£]/g, "")
-    .replace(/(zł|zl|kč|kc|pln|eur|usd|gbp|czk)$/i, "");
+    .replace(/\.+$/g, "");
   if (!cleaned) {
     return "err.amountRequired";
   }

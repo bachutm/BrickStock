@@ -1,5 +1,8 @@
 use crate::db::{
-    reports::{self, DashboardStats, FinancialReport, StockMovementRow, WarehouseReportRow},
+    reports::{
+        self, CustomerChart, DashboardStats, FinanceMonth, FinancialReport, StockMovementRow,
+        WarehouseReportRow,
+    },
     Database, DbError,
 };
 use thiserror::Error;
@@ -20,6 +23,14 @@ pub fn financial_report(
     price_source: reports::PriceSource,
 ) -> Result<FinancialReport, ReportServiceError> {
     Ok(db.with_conn(|conn| reports::financial_report(conn, location_id, price_source))?)
+}
+
+pub fn finance_series(db: &Database, range: Option<&str>) -> Result<Vec<FinanceMonth>, ReportServiceError> {
+    Ok(db.with_conn(|conn| reports::finance_series(conn, range))?)
+}
+
+pub fn customer_chart(db: &Database) -> Result<Vec<CustomerChart>, ReportServiceError> {
+    Ok(db.with_conn(reports::customer_chart)?)
 }
 
 pub fn warehouse_reports(

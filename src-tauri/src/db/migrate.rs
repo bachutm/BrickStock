@@ -116,6 +116,36 @@ const MIGRATIONS: &[Migration] = &[
         name: "020_location_code",
         sql: include_str!("../../migrations/020_location_code.sql"),
     },
+    Migration {
+        version: 21,
+        name: "021_stocktake",
+        sql: include_str!("../../migrations/021_stocktake.sql"),
+    },
+    Migration {
+        version: 22,
+        name: "022_stocktake_counts",
+        sql: include_str!("../../migrations/022_stocktake_counts.sql"),
+    },
+    Migration {
+        version: 23,
+        name: "023_stocktake_values",
+        sql: include_str!("../../migrations/023_stocktake_values.sql"),
+    },
+    Migration {
+        version: 24,
+        name: "024_missing_instance_number",
+        sql: include_str!("../../migrations/024_missing_instance_number.sql"),
+    },
+    Migration {
+        version: 25,
+        name: "025_receipt_snapshot_instance",
+        sql: include_str!("../../migrations/025_receipt_snapshot_instance.sql"),
+    },
+    Migration {
+        version: 26,
+        name: "026_accounting_snapshot_qty",
+        sql: include_str!("../../migrations/026_accounting_snapshot_qty.sql"),
+    },
 ];
 
 pub fn migrate(conn: &Connection) -> Result<i64, MigrationError> {
@@ -145,7 +175,7 @@ pub fn migrate(conn: &Connection) -> Result<i64, MigrationError> {
         }
 
         // 009 przebudowuje products; PRAGMA foreign_keys w transakcji to no-op.
-        let rebuild_products = migration.version == 9 || migration.version == 17;
+        let rebuild_products = migration.version == 9 || migration.version == 17 || migration.version == 21 || migration.version == 24;
         if rebuild_products {
             conn.pragma_update(None, "foreign_keys", false)?;
         }
@@ -173,14 +203,75 @@ mod tests {
     fn second_migrate_is_noop() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(migrate(&conn).unwrap(), 20);
-        assert_eq!(migrate(&conn).unwrap(), 20);
+        assert_eq!(migrate(&conn).unwrap(), 26);
+        assert_eq!(migrate(&conn).unwrap(), 26);
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(rows, 20);
+        assert_eq!(rows, 26);
+    }
+
+    #[test]
+    fn migration_24_rebuilds_inventory_with_child_foreign_keys() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );",
+        )
+        .unwrap();
+        for migration in MIGRATIONS.iter().filter(|item| item.version <= 23) {
+            if migration.version == 9 || migration.version == 17 || migration.version == 21 {
+                conn.pragma_update(None, "foreign_keys", false).unwrap();
+            }
+            conn.execute_batch(migration.sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+                (migration.version, migration.name),
+            )
+            .unwrap();
+            if migration.version == 9 || migration.version == 17 || migration.version == 21 {
+                conn.pragma_update(None, "foreign_keys", true).unwrap();
+            }
+        }
+        conn.execute(
+            "INSERT INTO products (sku, name, product_type) VALUES ('75301', 'X', 'SET')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO locations (name, code) VALUES ('A', '1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO inventory_items (product_id, instance_number, purchase_price_grosze, location_id, status)
+             VALUES (1, '75301.001', 1000, 1, 'MISSING')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stock_movements (inventory_item_id, movement_type, to_status)
+             VALUES (1, 'ADJUSTMENT', 'MISSING')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(migrate(&conn).unwrap(), 26);
+        let number: Option<String> = conn
+            .query_row("SELECT instance_number FROM inventory_items WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(number, None);
+        let moves: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stock_movements", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(moves, 1);
     }
 
     #[test]
@@ -227,7 +318,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(migrate(&conn).unwrap(), 20);
+        assert_eq!(migrate(&conn).unwrap(), 26);
 
         let (price, extra): (i64, i64) = conn
             .query_row(
@@ -310,7 +401,7 @@ mod tests {
         );
         assert!(part_before.is_err());
 
-        assert_eq!(migrate(&conn).unwrap(), 20);
+        assert_eq!(migrate(&conn).unwrap(), 26);
 
         conn.execute(
             "INSERT INTO products (sku, name, product_type) VALUES ('3001', 'Brick', 'PART')",
@@ -323,7 +414,7 @@ mod tests {
         assert_eq!(count, 2);
         let price: i64 = conn
             .query_row(
-                "SELECT purchase_price_grosze FROM inventory_items WHERE instance_number = '75301.001'",
+                "SELECT purchase_price_grosze FROM inventory_items WHERE instance_number = '75301.1'",
                 [],
                 |row| row.get(0),
             )

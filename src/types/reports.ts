@@ -114,7 +114,15 @@ export function isOrdinaryAdjustment(row: {
   referenceType: string | null;
   note: string | null;
 }): boolean {
-  return row.movementType === "ADJUSTMENT" && !isPriceAdjustment(row);
+  return (
+    row.movementType === "ADJUSTMENT" &&
+    row.referenceType !== "stocktake" &&
+    !isPriceAdjustment(row)
+  );
+}
+
+export function isStocktakeMove(row: { referenceType: string | null }): boolean {
+  return row.referenceType === "stocktake";
 }
 
 export function movementDocLabel(

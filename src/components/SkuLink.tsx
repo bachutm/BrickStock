@@ -1,12 +1,8 @@
 import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
-import {
-  loadSkuLinkTarget,
-  openSkuInBrowser,
-  SKU_LINK_OPEN_TARGETS,
-  type SkuLinkTarget,
-} from "../lib/skuLinks";
+import { openSkuInBrowser } from "../lib/skuLinks";
+import { ProductWarehouseModal } from "./ProductWarehouseModal";
 
 type Props = {
   sku: string;
@@ -17,20 +13,11 @@ type Props = {
   title?: string;
 };
 
-function pickLabel(target: Exclude<SkuLinkTarget, "ask">, allLabel: string): string {
-  switch (target) {
-    case "rebrickable":
-      return "Rebrickable";
-    case "brickowl":
-      return "BrickOwl";
-    case "both":
-      return "BrickLink + Rebrickable";
-    case "all":
-      return allLabel;
-    default:
-      return "BrickLink";
-  }
-}
+const SITES = [
+  ["bricklink", "BrickLink"],
+  ["rebrickable", "Rebrickable"],
+  ["brickowl", "BrickOwl"],
+] as const;
 
 export function SkuLink({
   sku,
@@ -43,10 +30,11 @@ export function SkuLink({
   const { t } = useI18n();
   const titleId = useId();
   const [askOpen, setAskOpen] = useState(false);
+  const [warehouseOpen, setWarehouseOpen] = useState(false);
 
-  async function openTarget(target: Exclude<SkuLinkTarget, "ask">) {
+  function showInWarehouse() {
     setAskOpen(false);
-    await openSkuInBrowser(sku, productType, target, rebrickableSku);
+    setWarehouseOpen(true);
   }
 
   function stopRow(event: MouseEvent) {
@@ -55,14 +43,9 @@ export function SkuLink({
     event.nativeEvent.stopImmediatePropagation();
   }
 
-  async function onClick(event: MouseEvent) {
+  function onClick(event: MouseEvent) {
     stopRow(event);
-    const target = loadSkuLinkTarget();
-    if (target === "ask") {
-      setAskOpen(true);
-      return;
-    }
-    await openSkuInBrowser(sku, productType, target, rebrickableSku);
+    setAskOpen(true);
   }
 
   useEffect(() => {
@@ -79,7 +62,7 @@ export function SkuLink({
       <button
         type="button"
         className={className ?? "sku-link"}
-        onClick={(e) => void onClick(e)}
+        onClick={onClick}
         onMouseDown={stopRow}
         onPointerDown={stopRow}
         title={title ?? t("sku.openInBrowser", { sku })}
@@ -100,34 +83,46 @@ export function SkuLink({
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby={titleId}
+                style={{ width: "min(28rem, 100%)" }}
               >
                 <h3 id={titleId} className="confirm-title">
                   {t("sku.pickSite", { sku })}
                 </h3>
-                <div className="mt-4 flex flex-col gap-2">
-                  {SKU_LINK_OPEN_TARGETS.map((target) => (
+                <div className="mt-4 grid grid-cols-3 gap-2">
+                  {SITES.map(([target, label]) => (
                     <button
                       key={target}
                       type="button"
                       className="app-btn app-btn-secondary"
-                      onClick={() => void openTarget(target)}
+                      onClick={() => {
+                        setAskOpen(false);
+                        void openSkuInBrowser(sku, productType, target, rebrickableSku);
+                      }}
                     >
-                      {pickLabel(target, t("settings.skuOpensAll"))}
+                      {label}
                     </button>
                   ))}
-                  <button
-                    type="button"
-                    className="app-btn app-btn-secondary"
-                    onClick={() => setAskOpen(false)}
-                  >
-                    {t("common.cancel")}
-                  </button>
                 </div>
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary mt-3 w-full"
+                  onClick={showInWarehouse}
+                >
+                  {t("sku.showInWarehouse")}
+                </button>
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary mt-3 w-full"
+                  onClick={() => setAskOpen(false)}
+                >
+                  {t("common.cancel")}
+                </button>
               </div>
             </div>,
             document.body,
           )
         : null}
+      {warehouseOpen ? <ProductWarehouseModal sku={sku} onClose={() => setWarehouseOpen(false)} /> : null}
     </>
   );
 }

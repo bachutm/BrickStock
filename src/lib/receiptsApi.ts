@@ -1,6 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { PurchaseDetail } from "../types/purchase";
 
+export type ReceiptLine = {
+  productId?: number | null;
+  sku?: string | null;
+  name?: string | null;
+  productType?: string | null;
+  series?: string | null;
+  quantity: number;
+  unitCostGrosze: number;
+  unitCostsGrosze?: number[];
+  conditionLabel?: string | null;
+  imagePath?: string | null;
+};
+
 export type ReceiptInput = {
   productId?: number | null;
   sku?: string | null;
@@ -20,6 +33,7 @@ export type ReceiptInput = {
   extraCostsGrosze?: number;
   description?: string | null;
   imagePath?: string | null;
+  lines?: ReceiptLine[];
 };
 
 export async function createReceipt(input: ReceiptInput): Promise<PurchaseDetail> {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { SortTh, useClientSort } from "../../components/SortTh";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { FilterToolbar } from "../../components/FilterToolbar";
@@ -11,20 +11,27 @@ import { listCustomers } from "../../lib/customersApi";
 import { listInventory } from "../../lib/inventoryApi";
 import { listLocations } from "../../lib/locationsApi";
 import { matchMoveQuery, suggestMoveItems } from "../../lib/moveMatch";
+import { takePhoneSaleCodes } from "../../lib/phoneSaleCode";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
 import { createSale, getSale, listSales, undoSale, updateSale } from "../../lib/salesApi";
+import { clearSaleDraft, loadSaleDraft, saveSaleDraft } from "../../lib/saleDraft";
 import { EMPTY_SELLER, getSellerProfile, type SellerProfile } from "../../lib/settingsApi";
 import { AddressFields } from "../../components/AddressFields";
+import { InstanceAppLink } from "../../components/InstanceAppLink";
+import { NameWarehouseLink } from "../../components/NameWarehouseLink";
+import { SkuLink } from "../../components/SkuLink";
 import { formatPostalAddress } from "../../lib/address";
 import type { InventoryItem } from "../../types/inventory";
 import {
   computeRealizedResult,
   type CustomerView,
   type SaleDetail,
+  type SaleLine,
   type SaleSummary,
 } from "../../types/sale";
 import { printWarehouseIssue, wzDocumentHtml, type WzPrintInput } from "./printWz";
+import { PaperPreview } from "../../components/PaperPreview";
 
 type Draft = {
   inventoryItemId: string;
@@ -37,6 +44,8 @@ type Draft = {
   other: string;
   notes: string;
   giftIds: string[];
+  extraIds: string[];
+  extraPrices: Record<string, string>;
   payment: string;
   shippingMethod: string;
   customerId: string;
@@ -65,6 +74,8 @@ const emptyDraft = (): Draft => ({
   other: "0",
   notes: "",
   giftIds: [],
+  extraIds: [],
+  extraPrices: {},
   payment: "",
   shippingMethod: "",
   customerId: "",
@@ -98,6 +109,8 @@ function draftFromSale(sale: SaleSummary, customer: CustomerView | null): Draft 
     other: moneyText(sale.otherCostsGrosze),
     notes: sale.notes ?? "",
     giftIds: [],
+    extraIds: [],
+    extraPrices: {},
     payment: sale.paymentMethod ?? "",
     shippingMethod: sale.shippingMethod ?? "",
     customerId: customer ? String(customer.id) : sale.customerId ? String(sale.customerId) : "",
@@ -116,6 +129,46 @@ function draftFromSale(sale: SaleSummary, customer: CustomerView | null): Draft 
   };
 }
 
+function withSaleItem(current: Draft, item: InventoryItem, priceText: string): Draft {
+  const id = String(item.id);
+  if (!current.inventoryItemId) {
+    return {
+      ...current,
+      inventoryItemId: id,
+      salePrice: current.salePrice || priceText,
+    };
+  }
+  if (current.inventoryItemId === id || current.extraIds.includes(id)) return current;
+  return {
+    ...current,
+    extraIds: [...current.extraIds, id],
+    extraPrices: { ...current.extraPrices, [id]: current.extraPrices[id] ?? priceText },
+  };
+}
+
+function withoutSaleItem(current: Draft, id: string): Draft {
+  if (current.inventoryItemId !== id) {
+    const extraPrices = { ...current.extraPrices };
+    delete extraPrices[id];
+    return {
+      ...current,
+      extraIds: current.extraIds.filter((value) => value !== id),
+      extraPrices,
+    };
+  }
+  const [nextMain, ...rest] = current.extraIds;
+  const extraPrices = { ...current.extraPrices };
+  const moved = nextMain ? extraPrices[nextMain] : "";
+  if (nextMain) delete extraPrices[nextMain];
+  return {
+    ...current,
+    inventoryItemId: nextMain ?? "",
+    salePrice: nextMain ? moved || "" : "",
+    extraIds: rest,
+    extraPrices,
+  };
+}
+
 export function SalesPage({ active = true }: { active?: boolean }) {
   const { format, parse, field } = useMoney();
   const { t } = useI18n();
@@ -130,6 +183,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   const [pendingInput, setPendingInput] = useState<Parameters<typeof createSale>[0] | null>(null);
   const [pendingResult, setPendingResult] = useState(0);
   const [editing, setEditing] = useState<SaleSummary | null>(null);
+  const [editLines, setEditLines] = useState<SaleLine[]>([]);
   const [preview, setPreview] = useState<SaleDetail | null>(null);
   const [previewKind, setPreviewKind] = useState<"wz" | "pr">("wz");
   const [error, setError] = useState<string | null>(null);
@@ -137,13 +191,29 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
+  const [saleStep, setSaleStep] = useState(0);
   useEffect(() => {
     if (!active) setFormOpen(false);
   }, [active]);
   const [itemQuery, setItemQuery] = useState("");
+  const phoneCodes = useRef<string[]>([]);
+  const [phoneTick, setPhoneTick] = useState(0);
+  useEffect(() => {
+    function onPhoneCode() {
+      const codes = takePhoneSaleCodes();
+      if (codes.length === 0) return;
+      phoneCodes.current.push(...codes);
+      setEditing(null);
+      setFormOpen(true);
+      setSaleStep(0);
+      setPhoneTick((value) => value + 1);
+    }
+    onPhoneCode();
+    window.addEventListener("brickstock-sale-code", onPhoneCode);
+    return () => window.removeEventListener("brickstock-sale-code", onPhoneCode);
+  }, []);
   const [saleQuery, setSaleQuery] = useState("");
   const [docFilter, setDocFilter] = useState("");
-  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [seller, setSeller] = useState<SellerProfile>(EMPTY_SELLER);
 
   const selected = useMemo(
@@ -158,6 +228,33 @@ export function SalesPage({ active = true }: { active?: boolean }) {
     () => sellable.filter((item) => promoIds.has(item.locationId ?? -1)),
     [sellable, promoIds],
   );
+  const freeItems = useMemo(() => {
+    const taken = new Set([draft.inventoryItemId, ...draft.extraIds]);
+    return mainItems.filter((item) => !taken.has(String(item.id)));
+  }, [mainItems, draft.inventoryItemId, draft.extraIds]);
+  function addPicked(item: InventoryItem) {
+    const price = item.marketValueGrosze > 0 ? limitMoneyDraft(format(item.marketValueGrosze)) : "";
+    setDraft((current) => withSaleItem(current, item, price));
+    setItemQuery("");
+  }
+  useEffect(() => {
+    const codes = phoneCodes.current.splice(0);
+    if (codes.length === 0 || mainItems.length === 0) {
+      if (codes.length > 0) phoneCodes.current.unshift(...codes);
+      return;
+    }
+    const matches = codes
+      .map((code) => matchSaleCode(code, mainItems))
+      .filter((item): item is InventoryItem => item != null);
+    if (matches.length === 0) return;
+    setDraft((current) =>
+      matches.reduce((next, item) => {
+        const price = item.marketValueGrosze > 0 ? limitMoneyDraft(format(item.marketValueGrosze)) : "";
+        return withSaleItem(next, item, price);
+      }, current),
+    );
+    setFormOpen(true);
+  }, [mainItems, phoneTick, format]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -212,6 +309,21 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   }, [load]);
   useDataReload(load);
 
+  useEffect(() => {
+    void loadSaleDraft<{ draft: Draft; saleStep: number }>().then((saved) => {
+      if (!saved?.draft) return;
+      setDraft(saved.draft);
+      setSaleStep(Math.min(1, saved.saleStep ?? 0));
+      setFormOpen(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (editing) return;
+    if (!draft.inventoryItemId && !draft.customerName.trim() && draft.extraIds.length === 0) return;
+    void saveSaleDraft({ draft, saleStep });
+  }, [draft, saleStep, editing]);
+
   function parseMoneyField(value: string, label: string): number | string {
     const parsed = parse(value.trim() || "0");
     if (typeof parsed === "string") {
@@ -235,6 +347,12 @@ export function SalesPage({ active = true }: { active?: boolean }) {
     for (const value of [salePrice, commission, shipping, packaging, other]) {
       if (typeof value === "string") return value;
     }
+    const extraItems: { inventoryItemId: number; salePriceGrosze: number }[] = [];
+    for (const id of source.extraIds) {
+      const price = parseMoneyField(source.extraPrices[id] ?? "0", field("field.salePrice"));
+      if (typeof price === "string") return price;
+      extraItems.push({ inventoryItemId: Number(id), salePriceGrosze: price });
+    }
     const customerId = source.customerId ? Number(source.customerId) : null;
     return {
       inventoryItemId,
@@ -247,6 +365,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       otherCostsGrosze: other as number,
       notes: source.notes.trim() || null,
       giftInventoryItemIds: source.giftIds.map((id) => Number(id)).filter((id) => id > 0),
+      extraItems,
       paymentMethod: source.payment.trim() || null,
       shippingMethod: source.shippingMethod.trim() || null,
       customerId,
@@ -300,8 +419,12 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       packagingCostGrosze: input.packagingCostGrosze,
       otherCostsGrosze: input.otherCostsGrosze,
     });
+    const extraResult = (input.extraItems ?? []).reduce((sum, line) => {
+      const item = sellable.find((row) => row.id === line.inventoryItemId);
+      return sum + line.salePriceGrosze - (item?.purchasePriceGrosze ?? 0);
+    }, 0);
     setPendingInput(input);
-    setPendingResult(result);
+    setPendingResult(result + extraResult);
     setConfirmOpen(true);
     setError(null);
   }
@@ -316,9 +439,9 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       setDraft(emptyDraft());
       setItemQuery("");
       setFormOpen(false);
+      void clearSaleDraft();
       setPreview(created);
       setPreviewKind("wz");
-      setPreviewHtml(wzDocumentHtml(wzInput(created, "wz")));
       setMessage(
         t("sales.savedWithIssue", {
           number: created.sale.issueNumber ?? String(created.sale.id),
@@ -336,8 +459,19 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   async function openEdit(sale: SaleSummary) {
     try {
       const detail = await getSale(sale.id);
+      const paid = (detail.lines ?? []).filter((line) => line.salePriceGrosze > 0);
+      const main = paid.find((line) => line.inventoryItemId === detail.sale.inventoryItemId) ?? paid[0];
+      const extras = paid.filter((line) => line.inventoryItemId !== (main?.inventoryItemId ?? detail.sale.inventoryItemId));
       setEditing(detail.sale);
-      setDraft(draftFromSale(detail.sale, detail.customer));
+      setDraft({
+        ...draftFromSale(detail.sale, detail.customer),
+        salePrice: moneyText(main?.salePriceGrosze ?? detail.sale.salePriceGrosze),
+        extraIds: extras.map((line) => String(line.inventoryItemId)),
+        extraPrices: Object.fromEntries(
+          extras.map((line) => [String(line.inventoryItemId), moneyText(line.salePriceGrosze)]),
+        ),
+      });
+      setEditLines(detail.lines ?? []);
       setFormOpen(true);
       setError(null);
     } catch (err) {
@@ -348,8 +482,38 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   function closeForm() {
     setFormOpen(false);
     setEditing(null);
+    setEditLines([]);
     setDraft(emptyDraft());
     setItemQuery("");
+    setSaleStep(0);
+    void clearSaleDraft();
+  }
+
+  function goNext(event: MouseEvent<HTMLButtonElement>) {
+    const form = event.currentTarget.form;
+    if (form && !form.reportValidity()) return;
+    if (saleStep === 0) {
+      if (!draft.inventoryItemId) {
+        setError(t("err.pickItem"));
+        return;
+      }
+      if (!draft.salePrice.trim()) {
+        setError(t("err.amountRequired"));
+        return;
+      }
+      for (const id of draft.extraIds) {
+        if (!draft.extraPrices[id]?.trim()) {
+          setError(t("err.amountRequired"));
+          return;
+        }
+      }
+    }
+    setError(null);
+    if (saleStep === 1) {
+      form?.requestSubmit();
+      return;
+    }
+    setSaleStep(1);
   }
 
   async function saveCorrection() {
@@ -365,7 +529,6 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       closeForm();
       setPreview(updated);
       setPreviewKind("wz");
-      setPreviewHtml(wzDocumentHtml(wzInput(updated, "wz")));
       setMessage(t("msg.saleUpdated", { id: editing.instanceNumber }));
       await load();
     } catch (err) {
@@ -436,6 +599,11 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       payment: detail.sale.paymentMethod,
       shippingLabel: t("field.shippingMethod"),
       shipping: detail.sale.shippingMethod,
+      lines: (detail.lines ?? []).map((line) => ({
+        sku: line.productSku,
+        instance: `${line.instanceNumber} — ${line.productName}`,
+        price: format(line.salePriceGrosze),
+      })),
       gifts: (detail.gifts ?? []).map((gift) => ({
         sku: gift.productSku,
         instance: `${gift.instanceNumber} — ${gift.productName}`,
@@ -449,7 +617,6 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       const detail = await getSale(sale.id);
       setPreview(detail);
       setPreviewKind(kind);
-      setPreviewHtml(wzDocumentHtml(wzInput(detail, kind)));
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -505,6 +672,11 @@ export function SalesPage({ active = true }: { active?: boolean }) {
     });
   }
 
+  const showItems = editing != null || saleStep === 0;
+  const showPayer = editing != null || saleStep === 1;
+  const showRest = editing != null || saleStep === 1;
+  const stepLabels = [t("sales.stepItems"), t("sales.stepPayer")];
+
   return (
     <div className="flex flex-col gap-6">
       {dialog}
@@ -517,8 +689,11 @@ export function SalesPage({ active = true }: { active?: boolean }) {
           className={`app-disclosure${formOpen ? " is-open" : ""}`}
           aria-expanded={formOpen}
           onClick={() => {
-            if (formOpen) closeForm();
-            else setFormOpen(true);
+            if (formOpen) setFormOpen(false);
+            else {
+              setSaleStep(0);
+              setFormOpen(true);
+            }
           }}
         >
           <span>
@@ -536,70 +711,173 @@ export function SalesPage({ active = true }: { active?: boolean }) {
           </span>
         </button>
         {formOpen ? (
-      <form onSubmit={onSubmit} className="grid gap-3 border-t border-[var(--border)] p-4 md:grid-cols-2">
-        <Field label={t("field.instance")}>
-          {editing ? (
-            <input
-              className="app-input"
-              value={`${editing.instanceNumber} — ${editing.productName}`}
-              readOnly
-            />
-          ) : (
-            <>
-              <select
-                className="app-input"
-                value={draft.inventoryItemId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  const item = mainItems.find((row) => String(row.id) === id);
-                  setDraft({ ...draft, inventoryItemId: id });
-                  setItemQuery(item ? `${item.instanceNumber} ${item.productName}` : "");
-                }}
-                required={!itemQuery.trim()}
+      <form onSubmit={onSubmit} className="grid gap-3 border-t border-[var(--border)] p-4 md:grid-cols-3">
+        {editing == null ? (
+          <div className="md:col-span-3 flex flex-wrap gap-2">
+            {stepLabels.map((label, index) => (
+              <button
+                key={label}
+                type="button"
+                className={`app-btn ${index === saleStep ? "app-btn-primary" : "app-btn-secondary"}`}
+                disabled={index > saleStep}
+                onClick={() => setSaleStep(index)}
               >
-                <option value="">{t("common.select")}</option>
-                {mainItems.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.instanceNumber} — {item.productName} · zakup{" "}
-                    {format(item.purchasePriceGrosze)}
-                  </option>
-                ))}
-              </select>
-              <input
-                className="app-input mt-2"
-                value={itemQuery}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  setItemQuery(value);
-                  const match = matchMoveQuery(value, mainItems);
-                  if (match.status === "one") {
-                    setDraft({ ...draft, inventoryItemId: String(match.item.id) });
-                  }
-                }}
-                placeholder={t("sales.pickItemHint")}
-              />
-              {itemQuery.trim() && matchMoveQuery(itemQuery, mainItems).status === "many" ? (
-                <div className="mt-1 flex flex-col gap-1">
-                  {suggestMoveItems(itemQuery, mainItems).items.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className="text-left text-sm text-[var(--accent)] hover:underline"
-                      onClick={() => {
-                        setDraft({ ...draft, inventoryItemId: String(item.id) });
-                        setItemQuery(`${item.instanceNumber} ${item.productName}`);
-                      }}
-                    >
-                      {item.instanceNumber} — {item.productName} · {item.productSku}
-                    </button>
-                  ))}
+                {index + 1}. {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {showItems ? (
+          <>
+            {editing ? (
+              <h3 className="md:col-span-3 text-sm font-semibold">{t("sales.stepItems")}</h3>
+            ) : null}
+        {editing ? (
+          <div className="sale-lines md:col-span-3 text-sm">
+            <span className="app-muted">{t("sales.pickedItems")}</span>
+            {(editLines.length > 0
+              ? editLines.filter((line) => line.salePriceGrosze > 0)
+              : [
+                  {
+                    inventoryItemId: editing.inventoryItemId,
+                    instanceNumber: editing.instanceNumber,
+                    productSku: editing.productSku,
+                    productName: editing.productName,
+                    salePriceGrosze: editing.salePriceGrosze,
+                  },
+                ]
+            ).map((line) => {
+              const id = String(line.inventoryItemId);
+              const main = id === draft.inventoryItemId;
+              const price = main ? draft.salePrice : draft.extraPrices[id] ?? "";
+              return (
+                <div key={id} className="sale-line">
+                  <span className="sale-line-name">
+                    {line.instanceNumber} — {line.productName}
+                  </span>
+                  <input
+                    className="app-input"
+                    inputMode="decimal"
+                    aria-label={field("field.salePrice")}
+                    value={price}
+                    onChange={(event) => {
+                      const next = limitMoneyDraft(event.target.value);
+                      setDraft((current) =>
+                        main
+                          ? { ...current, salePrice: next }
+                          : {
+                              ...current,
+                              extraPrices: { ...current.extraPrices, [id]: next },
+                            },
+                      );
+                    }}
+                    maxLength={MONEY_INPUT_MAX_LEN}
+                    required
+                  />
                 </div>
-              ) : null}
-            </>
-          )}
-        </Field>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="md:col-span-3">
+          <Field label={t("sales.addItem")}>
+            <select
+              className="app-input"
+              value=""
+              onChange={(e) => {
+                const item = freeItems.find((row) => String(row.id) === e.target.value);
+                if (item) addPicked(item);
+              }}
+              required={!draft.inventoryItemId}
+            >
+              <option value="">{t("common.select")}</option>
+              {freeItems.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.instanceNumber} — {item.productName} · zakup{" "}
+                  {format(item.purchasePriceGrosze)}
+                </option>
+              ))}
+            </select>
+            <input
+              className="app-input mt-2"
+              value={itemQuery}
+              onChange={(e) => {
+                const value = e.target.value;
+                setItemQuery(value);
+                const match = matchMoveQuery(value, freeItems);
+                if (match.status === "one") {
+                  const item = freeItems.find((row) => row.id === match.item.id);
+                  if (item) addPicked(item);
+                }
+              }}
+              placeholder={t("sales.pickItemHint")}
+            />
+            {itemQuery.trim() && matchMoveQuery(itemQuery, freeItems).status === "many" ? (
+              <div className="mt-1 flex flex-col gap-1">
+                {suggestMoveItems(itemQuery, freeItems).items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="text-left text-sm text-[var(--accent)] hover:underline"
+                    onClick={() => {
+                      const found = freeItems.find((row) => row.id === item.id);
+                      if (found) addPicked(found);
+                    }}
+                  >
+                    {item.instanceNumber} — {item.productName} · {item.productSku}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <p className="app-muted mt-1 text-xs">{t("sales.addItemHint")}</p>
+          </Field>
+          </div>
+        )}
+        {!editing && (draft.inventoryItemId || draft.extraIds.length > 0) ? (
+          <div className="sale-lines md:col-span-3 text-sm">
+            <span className="app-muted">{t("sales.pickedItems")}</span>
+            {[draft.inventoryItemId, ...draft.extraIds].filter(Boolean).map((id) => {
+              const item = sellable.find((row) => String(row.id) === id);
+              const main = id === draft.inventoryItemId;
+              const price = main ? draft.salePrice : draft.extraPrices[id] ?? "";
+              return (
+                <div key={id} className="sale-line">
+                  <span className="sale-line-name">
+                    {item ? `${item.instanceNumber} — ${item.productName}` : id}
+                  </span>
+                  <input
+                    className="app-input"
+                    inputMode="decimal"
+                    aria-label={field("field.salePrice")}
+                    value={price}
+                    onChange={(event) => {
+                      const next = limitMoneyDraft(event.target.value);
+                      setDraft((current) =>
+                        main
+                          ? { ...current, salePrice: next }
+                          : {
+                              ...current,
+                              extraPrices: { ...current.extraPrices, [id]: next },
+                            },
+                      );
+                    }}
+                    maxLength={MONEY_INPUT_MAX_LEN}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="app-btn app-btn-secondary"
+                    onClick={() => setDraft((current) => withoutSaleItem(current, id))}
+                  >
+                    {t("common.delete")}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
         {giftItems.length > 0 && editing == null ? (
-          <div className="md:col-span-2 flex flex-col gap-1 text-sm">
+          <div className="md:col-span-3 flex flex-col gap-1 text-sm">
             <span className="app-muted">{t("sales.gifts")}</span>
             <span className="app-muted text-xs">{t("sales.giftsHint")}</span>
             {giftItems.map((item) => {
@@ -626,15 +904,18 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             })}
           </div>
         ) : null}
-        <Field label={t("field.saleDate")}>
-          <input
-            className="app-input"
-            type="date"
-            value={draft.saleDate}
-            onChange={(e) => setDraft({ ...draft, saleDate: e.target.value })}
-            required
-          />
-        </Field>
+        {selected ? (
+          <p className="app-muted md:col-span-3 text-sm">
+            {t("field.purchaseCost")}: {format(selected.purchasePriceGrosze)}
+          </p>
+        ) : null}
+          </>
+        ) : null}
+        {showPayer ? (
+          <>
+            {editing ? (
+              <h3 className="md:col-span-3 text-sm font-semibold">{t("sales.stepPayer")}</h3>
+            ) : null}
         <Field label={t("sales.pickCustomer")}>
           <select
             className="app-input"
@@ -718,6 +999,22 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             onChange={(e) => setDraft({ ...draft, nip: e.target.value })}
           />
         </Field>
+          </>
+        ) : null}
+        {showRest ? (
+          <>
+            {editing ? (
+              <h3 className="md:col-span-3 text-sm font-semibold">{t("sales.stepRest")}</h3>
+            ) : null}
+        <Field label={t("field.saleDate")}>
+          <input
+            className="app-input"
+            type="date"
+            value={draft.saleDate}
+            onChange={(e) => setDraft({ ...draft, saleDate: e.target.value })}
+            required
+          />
+        </Field>
         <Field label={t("field.channel")}>
           <input
             className="app-input"
@@ -740,17 +1037,6 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             value={draft.shippingMethod}
             onChange={(e) => setDraft({ ...draft, shippingMethod: e.target.value })}
             placeholder="InPost / odbiór / kurier"
-          />
-        </Field>
-        <Field label={field("field.salePrice")}>
-          <input
-            className="app-input"
-            value={draft.salePrice}
-            onChange={(e) =>
-              setDraft({ ...draft, salePrice: limitMoneyDraft(e.target.value) })
-            }
-            maxLength={MONEY_INPUT_MAX_LEN}
-            required
           />
         </Field>
         <Field label={field("field.commission")}>
@@ -801,15 +1087,27 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
           />
         </Field>
-        {selected ? (
-          <p className="app-muted md:col-span-2 text-sm">
-            {t("field.purchaseCost")}: {format(selected.purchasePriceGrosze)}
-          </p>
+          </>
         ) : null}
-        <div className="md:col-span-2 flex flex-wrap gap-2">
-          <button type="submit" className="app-btn app-btn-primary">
-            {editing ? t("sales.saveCorrection") : t("sales.nextConfirm")}
-          </button>
+        <div className="md:col-span-3 flex flex-wrap gap-2">
+          {editing == null && saleStep > 0 ? (
+            <button
+              type="button"
+              className="app-btn app-btn-secondary"
+              onClick={() => setSaleStep((step) => step - 1)}
+            >
+              {t("common.back")}
+            </button>
+          ) : null}
+          {editing == null && saleStep < 1 ? (
+            <button type="button" className="app-btn app-btn-primary" onClick={goNext}>
+              {t("common.next")}
+            </button>
+          ) : (
+            <button type="submit" className="app-btn app-btn-primary">
+              {editing ? t("sales.saveCorrection") : t("sales.nextConfirm")}
+            </button>
+          )}
           <button
             type="button"
             className="app-btn app-btn-secondary"
@@ -817,46 +1115,35 @@ export function SalesPage({ active = true }: { active?: boolean }) {
           >
             {t("common.cancel")}
           </button>
+          {editing == null ? (
+            <button
+              type="button"
+              className="app-btn app-btn-secondary"
+              disabled={saving}
+              onClick={() => {
+                void saveSaleDraft({ draft, saleStep }).then(() => setMessage(t("msg.draftSaved")));
+              }}
+            >
+              {t("common.save")}
+            </button>
+          ) : null}
         </div>
       </form>
         ) : null}
       </div>
 
-      {previewHtml ? (
-        <div
-          className="wz-overlay"
-          role="dialog"
-          aria-modal="true"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
-              setPreviewHtml(null);
-              setPreview(null);
-            }
-          }}
-        >
-          <div className="wz-toolbar">
-            {preview ? (
-              <button
-                type="button"
-                className="app-btn app-btn-primary"
-                onClick={() => onPrint(preview)}
-              >
-                {t("sales.printIssue")}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="app-btn app-btn-secondary"
-              onClick={() => {
-                setPreviewHtml(null);
-                setPreview(null);
-              }}
-            >
-              {t("common.close")}
-            </button>
-          </div>
-          <iframe className="wz-frame" title={t("sales.previewIssue")} srcDoc={previewHtml} />
-        </div>
+      {preview ? (
+        <PaperPreview
+          title={
+            previewKind === "pr"
+              ? (preview.sale.reverseNumber ?? t("sales.docPr"))
+              : saleDocLabel(preview.sale.issueNumber)
+          }
+          html={wzDocumentHtml(wzInput(preview, previewKind))}
+          printLabel={previewKind === "pr" ? t("docs.print") : t("sales.printIssue")}
+          onPrint={() => onPrint(preview)}
+          onClose={() => setPreview(null)}
+        />
       ) : null}
 
       <FilterToolbar
@@ -879,7 +1166,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       />
 
       <div className="app-table-wrap">
-        <table className="app-table">
+        <table className="app-table app-table-nowrap">
           <thead>
             <tr>
               {(
@@ -947,9 +1234,20 @@ export function SalesPage({ active = true }: { active?: boolean }) {
                       : saleDocLabel(sale.issueNumber)}
                   </td>
                   <td>{formatDate(sale.saleDate)}</td>
-                  <td>{sale.instanceNumber}</td>
-                  <td>{sale.productSku}</td>
-                  <td>{sale.productName}</td>
+                  <td>
+                    <InstanceAppLink inventoryItemId={sale.inventoryItemId}>
+                      {sale.instanceNumber || "—"}
+                    </InstanceAppLink>
+                  </td>
+                  <td>
+                    <SkuLink sku={sale.productSku} />
+                  </td>
+                  <td>
+                    <NameWarehouseLink inventoryItemId={sale.inventoryItemId} sku={sale.productSku}>
+                      {sale.productName}
+                      {(sale.itemCount ?? 1) > 1 ? ` +${(sale.itemCount ?? 1) - 1}` : ""}
+                    </NameWarehouseLink>
+                  </td>
                   <td>{sale.customerName ?? "—"}</td>
                   <td>{format(sale.salePriceGrosze)}</td>
                   <td style={{ color: sale.resultGrosze >= 0 ? "#30d158" : "var(--danger)" }}>
@@ -1008,18 +1306,61 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             onMouseDown={(event) => event.stopPropagation()}
           >
             <h3 className="text-lg font-semibold tracking-tight">{t("sales.confirmTitle")}</h3>
-            <p className="app-muted mt-2 text-sm">
-              {selected.instanceNumber} — {selected.productName}
-            </p>
+            <p className="app-muted mt-2 text-sm font-medium">{t("sales.pickedItems")}</p>
+            <ul className="mt-1 space-y-1 text-sm">
+              {[
+                {
+                  id: selected.id,
+                  label: `${selected.instanceNumber} — ${selected.productName}`,
+                  sale: pendingInput.salePriceGrosze,
+                  purchase: selected.purchasePriceGrosze,
+                },
+                ...(pendingInput.extraItems ?? []).map((line) => {
+                  const item = sellable.find((row) => row.id === line.inventoryItemId);
+                  return {
+                    id: line.inventoryItemId,
+                    label: item
+                      ? `${item.instanceNumber} — ${item.productName}`
+                      : String(line.inventoryItemId),
+                    sale: line.salePriceGrosze,
+                    purchase: item?.purchasePriceGrosze ?? 0,
+                  };
+                }),
+              ].map((line) => (
+                <li key={line.id}>
+                  {line.label}
+                  {" · "}
+                  {format(line.sale)}
+                  {" · "}
+                  {t("field.purchase")} {format(line.purchase)}
+                </li>
+              ))}
+            </ul>
             <p className="mt-2 text-sm">
               {t("field.customer")}: {pendingInput.customer?.name ?? "—"}
             </p>
             <ul className="mt-4 space-y-1 text-sm">
+              {(pendingInput.extraItems ?? []).length > 0 ? (
+                <li>
+                  {t("common.price")}:{" "}
+                  {format(
+                    pendingInput.salePriceGrosze +
+                      (pendingInput.extraItems ?? []).reduce(
+                        (sum, line) => sum + line.salePriceGrosze,
+                        0,
+                      ),
+                  )}
+                </li>
+              ) : null}
               <li>
-                {t("common.price")}: {format(pendingInput.salePriceGrosze)}
-              </li>
-              <li>
-                {t("field.purchase")}: {format(selected.purchasePriceGrosze)}
+                {t("field.purchase")}:{" "}
+                {format(
+                  selected.purchasePriceGrosze +
+                    (pendingInput.extraItems ?? []).reduce((sum, line) => {
+                      const item = sellable.find((row) => row.id === line.inventoryItemId);
+                      return sum + (item?.purchasePriceGrosze ?? 0);
+                    }, 0),
+                )}
               </li>
               <li>
                 {field("field.commission")}: {format(pendingInput.commissionGrosze)}
@@ -1063,6 +1404,24 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       ) : null}
     </div>
   );
+}
+
+function matchSaleCode(code: string, items: InventoryItem[]): InventoryItem | null {
+  const raw = code.trim();
+  const needles = [raw];
+  const body = raw.replace(/^lw:/i, "");
+  if (body !== raw && body.includes(":")) {
+    const [instance, sku] = body.split(":");
+    if (instance) needles.push(instance);
+    if (sku) needles.push(sku);
+  }
+  for (const needle of needles) {
+    const match = matchMoveQuery(needle, items);
+    if (match.status === "one") {
+      return items.find((item) => item.id === match.item.id) ?? null;
+    }
+  }
+  return null;
 }
 
 function saleDocLabel(issueNumber: string | null | undefined): string {

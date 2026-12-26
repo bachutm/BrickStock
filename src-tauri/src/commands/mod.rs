@@ -5,11 +5,13 @@ pub mod exchange;
 pub mod import_csv;
 pub mod inventory;
 pub mod locations;
+pub mod profiles;
 pub mod products;
 pub mod purchases;
 pub mod receipts;
 pub mod reports;
 pub mod sales;
+pub mod stocktake;
 pub mod settings;
 
 use crate::db::{Database, DbError};
@@ -17,7 +19,7 @@ use crate::services::{
     AccountingServiceError, BackupServiceError, ExchangeServiceError, ExternalApiError,
     ImportServiceError, InventoryServiceError, LocationServiceError, ProductServiceError,
     PurchaseServiceError, ReceiptServiceError, ReportServiceError, SaleServiceError,
-    SettingsServiceError,
+    SettingsServiceError, StocktakeServiceError,
 };
 use serde::Serialize;
 use tauri::State;
@@ -148,6 +150,14 @@ impl From<AccountingServiceError> for CommandError {
     }
 }
 
+impl From<StocktakeServiceError> for CommandError {
+    fn from(value: StocktakeServiceError) -> Self {
+        Self {
+            message: value.to_string(),
+        }
+    }
+}
+
 impl From<String> for CommandError {
     fn from(message: String) -> Self {
         Self { message }
@@ -158,7 +168,7 @@ impl From<String> for CommandError {
 pub fn db_status(db: State<'_, Database>) -> Result<DbStatus, CommandError> {
     let schema_version = db.schema_version()?;
     Ok(DbStatus {
-        path: db.path.display().to_string(),
+        path: db.db_path().display().to_string(),
         schema_version,
         ok: schema_version >= 3,
     })

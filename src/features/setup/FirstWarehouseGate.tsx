@@ -8,12 +8,13 @@ import {
   BACKUP_KEEP_OPTIONS,
   createLocalBackup,
   fetchDataPaths,
+  restoreDatabase,
   setBackupKeep,
   setCatalogImagesDir,
   type BackupKeep,
 } from "../../lib/backupApi";
 import { hasDisplayName, loadDisplayName, saveDisplayName } from "../../lib/displayName";
-import { createLocation } from "../../lib/locationsApi";
+import { createLocation, listLocations } from "../../lib/locationsApi";
 import { AccountsConnectSection } from "../settings/AccountsConnectSection";
 import { setAccountingConfig } from "../../lib/accountingApi";
 import { loadNavAutoClose, saveNavAutoClose } from "../../lib/navPrefs";
@@ -22,7 +23,9 @@ import { loadLaunchFetch, saveLaunchFetch } from "../../lib/launchFetchPrefs";
 import {
   EMPTY_SELLER,
   FX_INTERVALS,
+  getResetHintQuestion,
   hasResetPassword,
+  saveResetHint,
   setResetPassword,
   setSellerProfile,
   type FxIntervalMin,
@@ -38,6 +41,15 @@ import { CURRENCIES, currencySuffix, type Currency } from "../../lib/money";
 import { locationLabel } from "../../lib/locationLabel";
 import { isStarWarsUnlocked, type ThemePreference } from "../../lib/theme";
 import { SetupCornerTools } from "../../components/SidebarFooter";
+import {
+  activeProfile,
+  notifyProfileChanged,
+  renameProfile,
+  setProfileAvatar,
+  setProfileAvatarFile,
+  setProfilePassword,
+} from "../../lib/profilesApi";
+import { AVATAR_PRESETS, ProfileAvatar } from "../profiles/ProfileAvatar";
 import {
   applyUiScale,
   loadUiScale,
@@ -109,6 +121,10 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
   const [usePassword, setUsePassword] = useState(false);
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
+  const [useLogin, setUseLogin] = useState(false);
+  const [loginPassword, setLoginPassword] = useState("");
+  const [restorePassword, setRestorePassword] = useState("");
+  const [loginConfirm, setLoginConfirm] = useState("");
   const [hintQuestion, setHintQuestion] = useState("");
   const [hintAnswer, setHintAnswer] = useState("");
   const [skuLink, setSkuLink] = useState<SkuLinkTarget>(() => loadSkuLinkTarget());
@@ -122,6 +138,9 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [passwordSet, setPasswordSet] = useState(false);
+  const [profileId, setProfileId] = useState<string | null>(null);
+  const [profileName, setProfileName] = useState("");
+  const [avatar, setAvatar] = useState<string | null>(null);
   const warehouseCreated = useRef(false);
   useEffect(() => {
     if (themePref === "starwars" && !isStarWarsUnlocked()) onThemeChange("auto");
@@ -144,7 +163,23 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
   const STEPS = flow.length;
 
   useEffect(() => {
-    hasResetPassword().then(setPasswordSet).catch(() => setPasswordSet(false));
+    Promise.all([hasResetPassword(), getResetHintQuestion()])
+      .then(([hasPassword, hint]) => setPasswordSet(hasPassword || Boolean(hint)))
+      .catch(() => setPasswordSet(false));
+    activeProfile()
+      .then((profile) => {
+        setProfileId(profile?.id ?? null);
+        setProfileName(profile?.name ?? "");
+        setAvatar(profile?.avatar ?? null);
+        const name = profile?.name?.trim() ?? "";
+        if (name && name !== "Domyślny") {
+          setNick(name);
+          saveDisplayName(name);
+        }
+      })
+      .catch(() => {
+        setProfileId(null);
+      });
     fetchDataPaths()
       .then((paths) => {
         setDbDir((current) => current || parentDir(paths.dbPath));
@@ -156,9 +191,15 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
   }, []);
 
   function passwordError(): string | null {
-    if (passwordSet || !usePassword) return null;
-    if (password.trim().length < 8) return t("setup.passwordMin");
-    if (password !== passwordConfirm) return t("setup.passwordMismatch");
+    if (passwordSet) return null;
+    if (useLogin) {
+      if (loginPassword.trim().length < 8) return t("setup.loginMin");
+      if (loginPassword !== loginConfirm) return t("setup.passwordMismatch");
+    }
+    if (usePassword) {
+      if (password.trim().length < 8) return t("setup.passwordMin");
+      if (password !== passwordConfirm) return t("setup.passwordMismatch");
+    }
     if (hintQuestion.trim().length < 3 || hintAnswer.trim().length < 3) {
       return t("setup.hintRequired");
     }
@@ -250,7 +291,7 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
       setStep(Math.max(0, flow.indexOf("wh")));
       return;
     }
-    const already = await hasResetPassword();
+    const already = (await hasResetPassword()) || Boolean(await getResetHintQuestion());
     const err = already ? null : passwordError();
     if (err) {
       setError(err);
@@ -261,6 +302,12 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
     setSaving(true);
     try {
       saveDisplayName(nick);
+      const profile = await activeProfile();
+      const nextProfileName = nick.trim().slice(0, 40);
+      if (profile && nextProfileName && nextProfileName !== profile.name) {
+        await renameProfile(profile.id, nextProfileName);
+        notifyProfileChanged();
+      }
       saveSkuLinkTarget(skuLink);
       saveNavAutoClose(navAutoClose);
       saveLaunchFetch(launchFetch);
@@ -273,11 +320,10 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
         accountingEnabled: originPl === true && accEnable,
         taxYear: Number(taxYear) || new Date().getFullYear(),
       });
-      if (!already && usePassword) {
-        await setResetPassword(password, null, {
-          question: hintQuestion,
-          answer: hintAnswer,
-        });
+      if (!already) {
+        await saveResetHint(null, hintQuestion, hintAnswer);
+        if (useLogin) await setProfilePassword(loginPassword);
+        if (usePassword) await setResetPassword(password, null, null);
       }
       if (!warehouseCreated.current) {
         const used = new Set([trimmed.toLowerCase()]);
@@ -393,7 +439,8 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
               <input
                 className="app-input"
                 value={nick}
-                onChange={(e) => setNick(e.target.value)}
+                maxLength={40}
+                onChange={(e) => setNick(e.target.value.slice(0, 40))}
                 autoFocus
                 required
               />
@@ -461,6 +508,50 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                 </div>
               ))}
             </div>
+            <label className="flex max-w-md flex-col gap-1">
+              <span className="app-muted">{t("profiles.passwordTitle")}</span>
+              <input
+                className="app-input"
+                type="password"
+                value={restorePassword}
+                onChange={(event) => setRestorePassword(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="app-btn app-btn-secondary w-fit"
+              disabled={saving}
+              onClick={() => {
+                void (async () => {
+                  const path = await open({
+                    title: t("settings.restoreTitle"),
+                    multiple: false,
+                    filters: [{ name: "ZIP", extensions: ["zip"] }],
+                  });
+                  if (!path || Array.isArray(path)) return;
+                  if (restorePassword.trim().length < 8) {
+                    setError(t("settings.profilePasswordNeeded"));
+                    return;
+                  }
+                  setSaving(true);
+                  try {
+                    await restoreDatabase(path, restorePassword);
+                    const locations = await listLocations();
+                    if (locations.length > 0) {
+                      onCreated();
+                      return;
+                    }
+                    setError(null);
+                  } catch (err) {
+                    setError(errorMessage(err));
+                  } finally {
+                    setSaving(false);
+                  }
+                })();
+              }}
+            >
+              {t("setup.restoreDb")}
+            </button>
           </div>
         ) : null}
 
@@ -710,8 +801,6 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                 <option value="bricklink">BrickLink</option>
                 <option value="rebrickable">Rebrickable</option>
                 <option value="brickowl">BrickOwl</option>
-                <option value="both">BrickLink + Rebrickable</option>
-                <option value="all">{t("settings.skuOpensAll")}</option>
                 <option value="ask">{t("settings.skuOpensAsk")}</option>
               </select>
             </label>
@@ -723,8 +812,85 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
             <p className="app-muted">
               {passwordSet ? t("setup.passwordKept") : t("setup.passwordHint")}
             </p>
+            {profileId ? (
+              <div className="flex flex-col gap-2">
+                <p className="font-medium">{t("profiles.avatar")}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <ProfileAvatar avatar={avatar} name={profileName || nick} />
+                  {AVATAR_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="rounded-full"
+                      onClick={() => {
+                        void setProfileAvatar(profileId, preset)
+                          .then((profile) => setAvatar(profile.avatar ?? preset))
+                          .catch((err: unknown) => setError(errorMessage(err)));
+                      }}
+                    >
+                      <ProfileAvatar avatar={preset} name={profileName || nick} size={40} />
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="app-btn app-btn-secondary"
+                    onClick={() => {
+                      void (async () => {
+                        const path = await open({
+                          multiple: false,
+                          filters: [{ name: "Image", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }],
+                        });
+                        if (!path || Array.isArray(path)) return;
+                        try {
+                          const profile = await setProfileAvatarFile(profileId, path);
+                          setAvatar(profile.avatar ?? null);
+                        } catch (err) {
+                          setError(errorMessage(err));
+                        }
+                      })();
+                    }}
+                  >
+                    {t("profiles.avatarFile")}
+                  </button>
+                </div>
+                <p className="app-muted text-xs">{t("profiles.avatarHint")}</p>
+              </div>
+            ) : null}
             {passwordSet ? null : (
             <>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={useLogin}
+                onChange={(e) => setUseLogin(e.target.checked)}
+              />
+              <span>{t("setup.loginUse")}</span>
+            </label>
+            {useLogin ? (
+              <>
+                <label className="flex flex-col gap-1">
+                  <span className="app-muted">{t("setup.loginPassword")}</span>
+                  <input
+                    type="password"
+                    className="app-input"
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    autoComplete="off"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="app-muted">{t("setup.passwordConfirm")}</span>
+                  <input
+                    type="password"
+                    className="app-input"
+                    value={loginConfirm}
+                    onChange={(e) => setLoginConfirm(e.target.value)}
+                    autoComplete="off"
+                  />
+                </label>
+              </>
+            ) : null}
             <label className="flex items-start gap-2">
               <input
                 type="checkbox"
@@ -737,7 +903,7 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
             {usePassword ? (
             <>
             <label className="flex flex-col gap-1">
-              <span className="app-muted">{t("setup.password")}</span>
+              <span className="app-muted">{t("setup.resetPassword")}</span>
               <input
                 type="password"
                 className="app-input"
@@ -759,6 +925,8 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                 required
               />
             </label>
+            </>
+            ) : null}
             <p className="app-muted">{t("setup.hintHint")}</p>
             <label className="flex flex-col gap-1">
               <span className="app-muted">{t("setup.hintQuestion")}</span>
@@ -780,8 +948,6 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                 required
               />
             </label>
-            </>
-            ) : null}
             </>
             )}
           </div>

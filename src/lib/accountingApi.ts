@@ -40,6 +40,7 @@ export type AccountingDashboard = {
   operatingCostsGrosze: number;
   taxIncomeGrosze: number;
   warehouseValueGrosze: number;
+  warehouseProfitGrosze: number;
   orderCount: number;
   setsSold: number;
   yearDueGrosze: number;
@@ -75,6 +76,13 @@ export type AccountingSaleRow = {
   cancelled: boolean;
   dueRevenueGrosze: number;
   taxRevenueGrosze: number;
+  lines: AccountingDocLine[];
+};
+
+export type AccountingDocLine = {
+  sku: string;
+  name: string;
+  qty: number;
 };
 
 export type AccountingPurchaseRow = {
@@ -94,6 +102,7 @@ export type AccountingPurchaseRow = {
   taxDeductible: boolean;
   stockStatus: string | null;
   notes: string | null;
+  lines: AccountingDocLine[];
 };
 
 export type AccountingCostRow = {

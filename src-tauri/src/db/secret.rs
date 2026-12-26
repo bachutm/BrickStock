@@ -8,13 +8,23 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use rand::rngs::OsRng;
 use rand::RngCore;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 const PREFIX: &str = "lw1.";
 const NONCE_LEN: usize = 12;
 
-static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+static KEY: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+
+thread_local! {
+    static LOCAL_KEY: RefCell<Option<[u8; 32]>> = const { RefCell::new(None) };
+}
+
+fn store_key(key: [u8; 32]) {
+    LOCAL_KEY.with(|slot| *slot.borrow_mut() = Some(key));
+    *KEY.lock().expect("klucz kont") = Some(key);
+}
 
 fn random_key() -> [u8; 32] {
     let mut key = [0u8; 32];
@@ -24,22 +34,32 @@ fn random_key() -> [u8; 32] {
 
 pub fn init_from_dir(secrets_dir: &Path, legacy_key: Option<&Path>) -> Result<(), DbError> {
     migrate_legacy_key(secrets_dir, legacy_key)?;
-    if KEY.get().is_some() {
-        return Ok(());
-    }
     let key = load_or_create_key(secrets_dir)?;
-    let _ = KEY.set(key);
+    store_key(key);
     Ok(())
+}
+
+pub fn clear_key() {
+    LOCAL_KEY.with(|slot| *slot.borrow_mut() = None);
+    *KEY.lock().expect("klucz kont") = None;
 }
 
 #[cfg(test)]
 pub fn init_ephemeral() {
-    let _ = KEY.get_or_init(random_key);
+    let local = LOCAL_KEY.with(|slot| *slot.borrow());
+    if local.is_some() {
+        return;
+    }
+    let key = KEY.lock().expect("klucz kont").unwrap_or_else(random_key);
+    store_key(key);
 }
 
 fn current_key() -> Result<[u8; 32], DbError> {
-    KEY.get()
-        .copied()
+    if let Some(key) = LOCAL_KEY.with(|slot| *slot.borrow()) {
+        return Ok(key);
+    }
+    KEY.lock()
+        .expect("klucz kont")
         .ok_or_else(|| DbError::Business("Brak klucza kont".into()))
 }
 

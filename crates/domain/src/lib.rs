@@ -16,6 +16,7 @@ pub enum ItemStatus {
     InStock,
     Reserved,
     Sold,
+    Missing,
 }
 
 impl ItemStatus {
@@ -24,6 +25,7 @@ impl ItemStatus {
             Self::InStock => "IN_STOCK",
             Self::Reserved => "RESERVED",
             Self::Sold => "SOLD",
+            Self::Missing => "MISSING",
         }
     }
 
@@ -32,6 +34,7 @@ impl ItemStatus {
             "IN_STOCK" => Some(Self::InStock),
             "RESERVED" => Some(Self::Reserved),
             "SOLD" => Some(Self::Sold),
+            "MISSING" => Some(Self::Missing),
             _ => None,
         }
     }

@@ -86,6 +86,62 @@ pub fn get_reset_hint_question(db: State<'_, Database>) -> Result<Option<String>
 }
 
 #[tauri::command]
+pub fn save_reset_hint(
+    app: AppHandle,
+    db: State<'_, Database>,
+    runtime: State<'_, crate::commands::profiles::ProfileRuntime>,
+    password: Option<String>,
+    question: String,
+    answer: String,
+) -> Result<(), CommandError> {
+    let password = password.unwrap_or_default();
+    let reset_ok = !password.is_empty() && settings::check_reset_password(&db, password.clone())?;
+    let profile_ok = if password.is_empty() {
+        false
+    } else {
+        let (config_dir, _) = app_dirs(&app)?;
+        let id = runtime
+            .active_id
+            .lock()
+            .map_err(|_| CommandError {
+                message: "mutex profilu".into(),
+            })?
+            .clone()
+            .ok_or_else(|| CommandError {
+                message: "Najpierw wybierz profil".into(),
+            })?;
+        crate::db::profiles::password_matches(&config_dir, &id, &password)?
+    };
+    let has_hint = settings::get_reset_hint_question(&db)?.is_some();
+    if !has_hint && password.is_empty() {
+        db.with_conn(|conn| crate::db::settings::save_reset_hint(conn, &question, &answer))?;
+        return Ok(());
+    }
+    let has_reset = settings::has_reset_password(&db)?;
+    let has_profile = {
+        let (config_dir, _) = app_dirs(&app)?;
+        let id = runtime
+            .active_id
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        match id {
+            Some(id) => crate::db::profiles::get(&config_dir, &id)
+                .map(|profile| profile.has_password)
+                .unwrap_or(false),
+            None => false,
+        }
+    };
+    if !reset_ok && !profile_ok && (has_reset || has_profile || !password.is_empty()) {
+        return Err(CommandError {
+            message: "Podaj hasło profilu albo hasło resetu".into(),
+        });
+    }
+    db.with_conn(|conn| crate::db::settings::save_reset_hint(conn, &question, &answer))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn recover_reset_password(
     db: State<'_, Database>,
     answer: String,
@@ -119,23 +175,6 @@ pub fn reset_application(
     Ok(settings::reset_application(
         &db,
         password,
-        delete_backups,
-        &config_dir,
-        &data_dir,
-    )?)
-}
-
-#[tauri::command]
-pub fn reset_application_forgot(
-    app: AppHandle,
-    db: State<'_, Database>,
-    phrase: String,
-    delete_backups: bool,
-) -> Result<(), CommandError> {
-    let (config_dir, data_dir) = app_dirs(&app)?;
-    Ok(settings::reset_application_forgot(
-        &db,
-        phrase,
         delete_backups,
         &config_dir,
         &data_dir,

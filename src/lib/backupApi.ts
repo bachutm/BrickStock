@@ -5,8 +5,8 @@ export async function fetchDataPaths(): Promise<DataPaths> {
   return invoke<DataPaths>("data_paths");
 }
 
-export async function exportDatabase(path: string): Promise<BackupInfo> {
-  return invoke<BackupInfo>("export_database", { path });
+export async function exportDatabase(path: string, password: string): Promise<BackupInfo> {
+  return invoke<BackupInfo>("export_database", { path, password });
 }
 
 export async function createLocalBackup(): Promise<BackupInfo> {
@@ -25,8 +25,26 @@ export async function deleteLocalBackup(path: string): Promise<void> {
   return invoke<void>("delete_local_backup", { path });
 }
 
-export async function restoreDatabase(path: string): Promise<void> {
-  return invoke<void>("restore_database", { path });
+export async function restoreDatabase(path: string, password: string): Promise<void> {
+  return invoke<void>("restore_database", { path, password });
+}
+
+export type AppFile = {
+  path: string;
+  name: string;
+  sizeBytes: number;
+};
+
+export async function listAppFiles(): Promise<AppFile[]> {
+  return invoke<AppFile[]>("list_app_files");
+}
+
+export async function deleteAppFile(path: string, password: string): Promise<void> {
+  return invoke<void>("delete_app_file", { path, password });
+}
+
+export async function deleteAllAppFiles(password: string): Promise<void> {
+  return invoke<void>("delete_all_app_files", { password });
 }
 
 export async function applyDataPaths(input: {

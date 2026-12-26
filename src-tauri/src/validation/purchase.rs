@@ -53,7 +53,7 @@ pub enum PurchaseValidationError {
     ProductRequired,
     #[error("Ilość musi być większa od zera")]
     InvalidQuantity,
-    #[error("Ilość nie może przekroczyć 999")]
+    #[error("Ilość nie może przekroczyć 9999")]
     QuantityTooLarge,
     #[error("Koszt sztuki nie może być ujemny")]
     NegativeUnitCost,
@@ -89,7 +89,7 @@ pub fn validate_purchase_input(
         if line.quantity <= 0 {
             return Err(PurchaseValidationError::InvalidQuantity);
         }
-        if line.quantity > 999 {
+        if line.quantity > 9999 {
             return Err(PurchaseValidationError::QuantityTooLarge);
         }
         if line.unit_costs_grosze.is_empty() {

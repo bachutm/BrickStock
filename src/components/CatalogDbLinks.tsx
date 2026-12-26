@@ -1,7 +1,7 @@
 import { useI18n } from "../i18n";
 import { openSkuInBrowser, type SkuLinkTarget } from "../lib/skuLinks";
 
-const DBS: Array<{ id: Exclude<SkuLinkTarget, "ask" | "both" | "all">; label: string }> = [
+const DBS: Array<{ id: Exclude<SkuLinkTarget, "ask">; label: string }> = [
   { id: "bricklink", label: "BrickLink" },
   { id: "brickowl", label: "BrickOwl" },
   { id: "rebrickable", label: "Rebrickable" },

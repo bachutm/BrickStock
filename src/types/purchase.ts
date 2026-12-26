@@ -20,11 +20,13 @@ export type PurchaseItemRow = {
   instanceNumber: string;
   unitCostGrosze: number;
   allocatedExtraGrosze: number;
+  conditionLabel?: string | null;
 };
 
 export type PurchaseDetail = {
   purchase: PurchaseSummary;
   items: PurchaseItemRow[];
+  locationName?: string | null;
 };
 
 export type PurchaseLineInput = {

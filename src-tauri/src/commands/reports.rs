@@ -1,6 +1,9 @@
 use crate::commands::CommandError;
 use crate::db::{
-    reports::{DashboardStats, FinancialReport, PriceSource, StockMovementRow, WarehouseReportRow},
+    reports::{
+        CustomerChart, DashboardStats, FinanceMonth, FinancialReport, PriceSource, StockMovementRow,
+        WarehouseReportRow,
+    },
     Database,
 };
 use crate::services::reports;
@@ -31,6 +34,19 @@ pub fn financial_report(
         location_id,
         PriceSource::parse(price_source.as_deref()),
     )?)
+}
+
+#[tauri::command]
+pub fn finance_series(
+    db: State<'_, Database>,
+    range: Option<String>,
+) -> Result<Vec<FinanceMonth>, CommandError> {
+    Ok(reports::finance_series(&db, range.as_deref())?)
+}
+
+#[tauri::command]
+pub fn customer_chart(db: State<'_, Database>) -> Result<Vec<CustomerChart>, CommandError> {
+    Ok(reports::customer_chart(&db)?)
 }
 
 #[tauri::command]

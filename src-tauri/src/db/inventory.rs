@@ -162,6 +162,8 @@ pub fn list_items(
             sql.push_str(" AND i.status = ?");
             values.push(Box::new(status));
         }
+    } else {
+        sql.push_str(" AND i.status != 'MISSING'");
     }
 
     if let Some(product_id) = query.product_id {
@@ -244,7 +246,13 @@ pub fn allocate_instance_number(conn: &Connection, product_id: i64) -> Result<St
     )?;
 
     let mut stmt = conn.prepare(
-        "SELECT instance_number FROM inventory_items WHERE product_id = ?1",
+        "SELECT instance_number FROM inventory_items
+         WHERE product_id = ?1 AND instance_number IS NOT NULL
+         UNION
+         SELECT l.previous_instance_number
+         FROM stocktake_lines l
+         JOIN inventory_items i ON i.id = l.inventory_item_id
+         WHERE i.product_id = ?1 AND l.previous_instance_number IS NOT NULL",
     )?;
     let existing: Vec<String> = stmt
         .query_map([product_id], |row| row.get(0))?
@@ -299,6 +307,11 @@ pub fn update_item(
     if current.status == "SOLD" {
         return Err(DbError::Business(
             "Nie można edytować sprzedanego egzemplarza".into(),
+        ));
+    }
+    if current.status == "MISSING" {
+        return Err(DbError::Business(
+            "Nie można edytować brakującego egzemplarza".into(),
         ));
     }
 
@@ -470,10 +483,6 @@ pub fn add_photo_from_path(
     inventory_item_id: i64,
     source_path: &str,
 ) -> Result<InventoryPhotoMeta, DbError> {
-    if get_item(conn, inventory_item_id)?.is_none() {
-        return Err(DbError::Business("Nie znaleziono egzemplarza".into()));
-    }
-
     let path = std::path::Path::new(source_path);
     let file_name = path
         .file_name()
@@ -481,19 +490,32 @@ pub fn add_photo_from_path(
         .filter(|v| !v.is_empty())
         .ok_or_else(|| DbError::Business("Nieprawidłowa nazwa pliku zdjęcia".into()))?
         .to_string();
-
     let bytes = std::fs::read(path).map_err(DbError::Io)?;
+    add_photo_from_bytes(conn, inventory_item_id, &file_name, &bytes)
+}
+
+pub fn add_photo_from_bytes(
+    conn: &Connection,
+    inventory_item_id: i64,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<InventoryPhotoMeta, DbError> {
+    if get_item(conn, inventory_item_id)?.is_none() {
+        return Err(DbError::Business("Nie znaleziono egzemplarza".into()));
+    }
+    if file_name.trim().is_empty() {
+        return Err(DbError::Business("Nieprawidłowa nazwa pliku zdjęcia".into()));
+    }
     if bytes.is_empty() {
         return Err(DbError::Business("Plik zdjęcia jest pusty".into()));
     }
     if bytes.len() > MAX_PHOTO_BYTES {
-        return Err(DbError::Business(
-            "Zdjęcie za duże (max 8 MB)".into(),
-        ));
+        return Err(DbError::Business("Zdjęcie za duże (max 8 MB)".into()));
     }
 
-    let mime_type = mime_from_name_and_bytes(&file_name, &bytes)
+    let mime_type = mime_from_name_and_bytes(file_name, bytes)
         .ok_or_else(|| DbError::Business("Dozwolone: JPG, PNG, WEBP, GIF".into()))?;
+    let file_name = file_name.to_string();
 
     conn.execute(
         "INSERT INTO inventory_photos (inventory_item_id, file_name, mime_type, bytes)
@@ -528,6 +550,169 @@ pub fn add_photo_from_path(
             |row| row.get(0),
         )?,
     })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneHit {
+    pub id: i64,
+    pub instance_number: String,
+    pub sku: String,
+    pub name: String,
+    pub location_name: Option<String>,
+    pub status: String,
+    pub condition_label: Option<String>,
+    pub purchase_price_grosze: i64,
+    pub market_value_grosze: i64,
+}
+
+fn map_phone_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<PhoneHit> {
+    Ok(PhoneHit {
+        id: row.get(0)?,
+        instance_number: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        sku: row.get(2)?,
+        name: row.get(3)?,
+        location_name: row.get(4)?,
+        status: row.get(5)?,
+        condition_label: row.get(6)?,
+        purchase_price_grosze: row.get(7)?,
+        market_value_grosze: row.get(8)?,
+    })
+}
+
+fn phone_hit_sql() -> String {
+    let label = crate::db::locations::location_label_expr("l");
+    format!(
+        "SELECT i.id, i.instance_number, p.sku, p.name, {label}, i.status, i.condition_label,
+                i.purchase_price_grosze, i.market_value_grosze
+         FROM inventory_items i
+         JOIN products p ON p.id = i.product_id
+         LEFT JOIN locations l ON l.id = i.location_id"
+    )
+}
+
+pub fn find_phone_hit(
+    conn: &Connection,
+    instance: Option<&str>,
+    sku: Option<&str>,
+) -> Result<PhoneHit, DbError> {
+    if let Some(number) = instance.map(str::trim).filter(|v| !v.is_empty()) {
+        let mut stmt = conn.prepare(&format!(
+            "{} WHERE i.instance_number = ?1 COLLATE NOCASE LIMIT 2",
+            phone_hit_sql()
+        ))?;
+        let rows: Vec<PhoneHit> = stmt
+            .query_map([number], map_phone_hit)?
+            .collect::<Result<Vec<_>, _>>()?;
+        if rows.len() == 1 {
+            return Ok(rows.into_iter().next().expect("len 1"));
+        }
+        if rows.len() > 1 {
+            return Err(DbError::Business("many".into()));
+        }
+    }
+    let Some(sku) = sku.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Err(DbError::Business("not_found".into()));
+    };
+    let resolved = resolve_product_sku(conn, sku)?.unwrap_or_else(|| sku.to_string());
+    let mut stmt = conn.prepare(&format!(
+        "{} WHERE p.sku = ?1 COLLATE NOCASE AND i.status IN ('IN_STOCK', 'RESERVED') LIMIT 3",
+        phone_hit_sql()
+    ))?;
+    let rows: Vec<PhoneHit> = stmt
+        .query_map([&resolved], map_phone_hit)?
+        .collect::<Result<Vec<_>, _>>()?;
+    match rows.len() {
+        1 => Ok(rows.into_iter().next().expect("len 1")),
+        0 => Err(DbError::Business("not_found".into())),
+        _ => Err(DbError::Business("many".into())),
+    }
+}
+
+pub fn set_phone_status(conn: &Connection, id: i64, status: &str) -> Result<PhoneHit, DbError> {
+    if status != "IN_STOCK" && status != "RESERVED" {
+        return Err(DbError::Business("status".into()));
+    }
+    let tx = conn.unchecked_transaction()?;
+    let current = get_item(&tx, id)?.ok_or_else(|| DbError::Business("not_found".into()))?;
+    if current.status == "SOLD" {
+        return Err(DbError::Business("sold".into()));
+    }
+    if current.status != "IN_STOCK" && current.status != "RESERVED" {
+        return Err(DbError::Business("status".into()));
+    }
+    if current.status != status {
+        tx.execute(
+            "UPDATE inventory_items SET status = ?1, updated_at = datetime('now') WHERE id = ?2",
+            params![status, id],
+        )?;
+        tx.execute(
+            "INSERT INTO stock_movements (
+                inventory_item_id, movement_type, from_status, to_status, note
+             ) VALUES (?1, 'ADJUSTMENT', ?2, ?3, 'telefon')",
+            params![id, current.status, status],
+        )?;
+    }
+    tx.commit()?;
+    find_phone_hit_by_id(conn, id)
+}
+
+pub fn find_phone_hit_by_id(conn: &Connection, id: i64) -> Result<PhoneHit, DbError> {
+    conn.query_row(
+        &format!("{} WHERE i.id = ?1", phone_hit_sql()),
+        [id],
+        map_phone_hit,
+    )
+    .optional()
+    .map_err(DbError::from)?
+    .ok_or_else(|| DbError::Business("not_found".into()))
+}
+
+pub fn save_catalog_sku_file(
+    conn: &Connection,
+    dir: &std::path::Path,
+    sku: &str,
+    bytes: &[u8],
+    mime: &str,
+) -> Result<String, DbError> {
+    if bytes.is_empty() || bytes.len() > MAX_PHOTO_BYTES {
+        return Err(DbError::Business("too_big".into()));
+    }
+    std::fs::create_dir_all(dir)?;
+    let ext = match mime {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "jpg",
+    };
+    let stem = catalog_stem(sku);
+    let path = dir.join(format!("{stem}.{ext}"));
+    std::fs::write(&path, bytes)?;
+    let stored = path.display().to_string();
+    conn.execute(
+        "UPDATE products SET image_path = ?1, updated_at = datetime('now') WHERE sku = ?2 COLLATE NOCASE",
+        params![stored, sku],
+    )?;
+    Ok(stored)
+}
+
+fn catalog_stem(sku: &str) -> String {
+    let safe: String = sku
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.is_empty() {
+        "sku".into()
+    } else {
+        safe
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -826,7 +1011,7 @@ fn list_price_history(
         Ok(PriceHistoryRow {
             id: row.get(0)?,
             inventory_item_id: row.get(1)?,
-            instance_number: row.get(2)?,
+            instance_number: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
             product_id: row.get(3)?,
             product_sku: row.get(4)?,
             market_value_grosze: row.get(5)?,
@@ -891,7 +1076,7 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InventoryItem> {
         product_name: row.get(3)?,
         product_series: row.get(4)?,
         product_type: row.get(5)?,
-        instance_number: row.get(6)?,
+        instance_number: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
         purchase_price_grosze: row.get(7)?,
         purchase_date: row.get(8)?,
         purchase_source: row.get(9)?,
@@ -980,11 +1165,11 @@ mod tests {
         db.with_conn(|conn| {
             let product_id = seed_product(conn, "75301");
             let first = allocate_instance_number(conn, product_id)?;
-            assert_eq!(first, "75301.001");
+            assert_eq!(first, "75301.1");
             let id = insert_item(conn, &create_input(product_id), &first)?;
             assert!(id > 0);
             let second = allocate_instance_number(conn, product_id)?;
-            assert_eq!(second, "75301.002");
+            assert_eq!(second, "75301.2");
             Ok(())
         })
         .unwrap();
@@ -1040,6 +1225,40 @@ mod tests {
             assert_eq!(listed[0].bo_value_grosze, Some(15_000));
             let counts = count_by_status(conn)?;
             assert_eq!(counts.in_stock, 1);
+            conn.execute(
+                "UPDATE inventory_items SET status = 'MISSING', instance_number = NULL WHERE id = ?1",
+                [id],
+            )?;
+            let hidden = list_items(
+                conn,
+                &InventoryListQuery {
+                    query: None,
+                    status: None,
+                    product_id: None,
+                    location_id: None,
+                    product_type: None,
+                    condition_label: None,
+                    has_photos: None,
+                    sort_by: "instance_number".into(),
+                    sort_dir: "asc".into(),
+                },
+            )?;
+            assert!(hidden.is_empty());
+            let missing = list_items(
+                conn,
+                &InventoryListQuery {
+                    query: None,
+                    status: Some("MISSING".into()),
+                    product_id: None,
+                    location_id: None,
+                    product_type: None,
+                    condition_label: None,
+                    has_photos: None,
+                    sort_by: "instance_number".into(),
+                    sort_dir: "asc".into(),
+                },
+            )?;
+            assert_eq!(missing.len(), 1);
             Ok(())
         })
         .unwrap();

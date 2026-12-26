@@ -1,5 +1,6 @@
 mod commands;
 mod db;
+mod phone;
 mod services;
 mod validation;
 
@@ -23,25 +24,19 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let config_dir = app.path().app_config_dir().map_err(|err| err.to_string())?;
             std::fs::create_dir_all(&config_dir)?;
-            db::layout::consume_reset_deletes(&config_dir).map_err(|err| err.to_string())?;
-            let layout = db::layout::resolve(&config_dir, &data_dir);
-            let db_path = std::path::PathBuf::from(&layout.db_path);
-            let secrets_dir = std::path::PathBuf::from(&layout.secrets_dir);
-            let backups_dir = std::path::PathBuf::from(&layout.backups_dir);
-            if let Some(parent) = db_path.parent() {
-                std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-            }
-            std::fs::create_dir_all(&secrets_dir).map_err(|err| err.to_string())?;
-            std::fs::create_dir_all(&backups_dir).map_err(|err| err.to_string())?;
-            let database = Database::open_with_layout(&db_path, &secrets_dir, &backups_dir)
-                .map_err(|err| err.to_string())?;
-            if let Err(err) = database.create_startup_backup() {
-                eprintln!("auto-backup przy starcie: {err}");
-            }
-            app.manage(database);
+            // Baza otwiera się dopiero po wyborze profilu. Tu tylko katalogi.
+            app.manage(Database::closed());
+            app.manage(commands::profiles::ProfileRuntime::new());
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.maximize();
             }
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.show();
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -51,6 +46,16 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::profiles::prepare_profiles,
+            commands::profiles::list_profiles,
+            commands::profiles::create_profile,
+            commands::profiles::rename_profile,
+            commands::profiles::delete_profile,
+            commands::profiles::open_profile,
+            commands::profiles::close_profile,
+            commands::profiles::active_profile,
+            commands::profiles::set_profile_password,
+            commands::profiles::clear_profile_password,
             commands::db_status,
             commands::open_external_url,
             commands::products::count_products,
@@ -75,6 +80,10 @@ pub fn run() {
             commands::inventory::get_inventory_photo,
             commands::inventory::read_catalog_image,
             commands::inventory::add_inventory_photo,
+            phone::phone_bridge_status,
+            phone::start_phone_bridge,
+            phone::stop_phone_bridge,
+            phone::reset_phone_bridge,
             commands::inventory::delete_inventory_photo,
             commands::inventory::list_item_price_history,
             commands::inventory::list_product_price_history,
@@ -83,6 +92,15 @@ pub fn run() {
             commands::purchases::create_purchase,
             commands::purchases::update_purchase_meta,
             commands::receipts::create_receipt,
+            commands::stocktake::list_stocktakes,
+            commands::stocktake::get_stocktake,
+            commands::stocktake::create_stocktake,
+            commands::stocktake::set_stocktake_counts,
+            commands::stocktake::mark_stocktake_line,
+            commands::stocktake::add_stocktake_surplus,
+            commands::stocktake::approve_stocktake,
+            commands::stocktake::cancel_stocktake,
+            commands::stocktake::undo_stocktake,
             commands::sales::list_sales,
             commands::sales::get_sale,
             commands::sales::create_sale,
@@ -99,6 +117,8 @@ pub fn run() {
             commands::reports::dashboard_stats,
             commands::reports::financial_report,
             commands::reports::warehouse_reports,
+            commands::reports::finance_series,
+            commands::reports::customer_chart,
             commands::reports::list_stock_movements,
             commands::reports::delete_stock_movement,
             commands::reports::update_market_value,
@@ -114,6 +134,9 @@ pub fn run() {
             commands::backup::list_local_backups,
             commands::backup::delete_local_backup,
             commands::backup::restore_database,
+            commands::backup::list_app_files,
+            commands::backup::delete_app_file,
+            commands::backup::delete_all_app_files,
             commands::backup::set_backups_dir,
             commands::backup::set_catalog_images_dir,
             commands::backup::get_backup_keep,
@@ -159,9 +182,16 @@ pub fn run() {
             commands::settings::set_reset_password,
             commands::settings::get_reset_hint_question,
             commands::settings::recover_reset_password,
+            commands::settings::save_reset_hint,
+            commands::profiles::check_profile_password,
+            commands::profiles::profile_hint_question,
+            commands::profiles::recover_profile_password,
+            commands::profiles::set_profile_avatar,
+            commands::profiles::set_profile_avatar_file,
+            commands::profiles::check_hint_answer,
+            commands::profiles::replace_reset_hint,
             commands::settings::issue_reset_recovery_code,
             commands::settings::reset_application,
-            commands::settings::reset_application_forgot,
             commands::settings::get_app_currency,
             commands::settings::set_app_currency,
             commands::settings::get_display_currency,

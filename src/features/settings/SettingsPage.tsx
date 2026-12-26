@@ -1,17 +1,29 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AddressFields } from "../../components/AddressFields";
+import { InfoHover } from "../../components/InfoHover";
 import { BusyOverlay } from "../../components/BusyOverlay";
 import { StatusOk } from "../../components/StatusOk";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { LOCALES, localeLabel, useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import {
+  activeProfile,
+  clearProfilePassword,
+  notifyProfileChanged,
+  recoverProfilePassword,
+  renameProfile,
+  replaceResetHint,
+  setProfilePassword,
+  checkHintAnswer,
+} from "../../lib/profilesApi";
+import {
   getAccountingConfig,
   setAccountingConfig,
   type AccountingConfig,
 } from "../../lib/accountingApi";
 import { loadNavAutoClose, saveNavAutoClose } from "../../lib/navPrefs";
+import { loadAutoDashboard, saveAutoDashboard } from "../../lib/autoDashboardPrefs";
 import {
   loadSkuLinkTarget,
   saveSkuLinkTarget,
@@ -28,8 +40,12 @@ import {
   exportDatabase,
   fetchDataPaths,
   getBackupKeep,
+  listAppFiles,
   listLocalBackups,
   restoreDatabase,
+  deleteAppFile,
+  deleteAllAppFiles,
+  type AppFile,
   setBackupKeep,
   setCatalogImagesDir,
   type BackupKeep,
@@ -65,14 +81,12 @@ import {
 import {
   applyUiScale,
   loadUiScale,
-  resetUiScale,
   saveUiScale,
   subscribeUiScale,
   UI_SCALES,
   type UiScale,
 } from "../../lib/uiScale";
 import { loadDisplayName, saveDisplayName } from "../../lib/displayName";
-import { resetThemeAfterWipe } from "../../lib/theme";
 import {
   isPriceRefreshInterval,
   loadPriceRefreshInterval,
@@ -90,14 +104,12 @@ import {
 import { loadLaunchFetch, saveLaunchFetch } from "../../lib/launchFetchPrefs";
 import {
   connectedAccountsStatus,
-  checkResetPassword,
   getResetHintQuestion,
   hasResetPassword,
   recoverResetPassword,
   resetApplication,
-  resetApplicationForgot,
+  saveResetHint,
   setResetPassword,
-  WIPE_CONFIRM_PHRASE,
   type ConnectedAccountsStatus,
 } from "../../lib/settingsApi";
 import { AccountsConnectSection } from "./AccountsConnectSection";
@@ -115,7 +127,7 @@ import {
 } from "../../types/import";
 import type { Location } from "../../types/location";
 
-export function SettingsPage() {
+export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void }) {
   const { t, locale, setLocale } = useI18n();
   const {
     bookCurrency,
@@ -132,8 +144,12 @@ export function SettingsPage() {
     format,
   } = useMoney();
   const { confirm, dialog } = useConfirm();
+  const [settingsTab, setSettingsTab] = useState<
+    "general" | "sales" | "catalog" | "security" | "data"
+  >("general");
   const [paths, setPaths] = useState<DataPaths | null>(null);
   const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [appFiles, setAppFiles] = useState<AppFile[]>([]);
   const [selectedBackups, setSelectedBackups] = useState<string[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [importWarehouse, setImportWarehouse] = useState<{ id: number; name: string } | null>(
@@ -155,14 +171,14 @@ export function SettingsPage() {
   const [oldPassword, setOldPassword] = useState("");
   const [hintQuestion, setHintQuestion] = useState("");
   const [hintAnswer, setHintAnswer] = useState("");
-  const [hintPassword, setHintPassword] = useState("");
   const [hintOk, setHintOk] = useState<boolean | null>(null);
   const [savedHint, setSavedHint] = useState<string | null>(null);
-  const [remindOpen, setRemindOpen] = useState(false);
   const [remindAnswer, setRemindAnswer] = useState("");
   const [remindPassword, setRemindPassword] = useState("");
   const [resetPassword, setResetPasswordInput] = useState("");
-  const [wipePhrase, setWipePhrase] = useState("");
+  const [appFilesPassword, setAppFilesPassword] = useState("");
+  const [backupPassword, setBackupPassword] = useState("");
+  const [profileRemindPassword, setProfileRemindPassword] = useState("");
   const [krMode, setKrMode] = useState<ListMode>("stock");
   const [krAddMinifigs, setKrAddMinifigs] = useState(false);
   const [blAddMinifigs, setBlAddMinifigs] = useState(false);
@@ -171,6 +187,7 @@ export function SettingsPage() {
   const [rbMode, setRbMode] = useState<ListMode>("stock");
   const [skuLink, setSkuLink] = useState<SkuLinkTarget>(() => loadSkuLinkTarget());
   const [navAutoClose, setNavAutoClose] = useState(() => loadNavAutoClose());
+  const [autoDashboard, setAutoDashboard] = useState(() => loadAutoDashboard());
   const [priceRefresh, setPriceRefresh] = useState<PriceRefreshInterval>(
     () => loadPriceRefreshInterval(),
   );
@@ -197,10 +214,11 @@ export function SettingsPage() {
 
   const load = useCallback(async () => {
     try {
-      const [dataPaths, localBackups, locationRows, hasPassword, accountStatus, accounting, sellerRow, keep, hint] =
+      const [dataPaths, localBackups, appFileRows, locationRows, hasPassword, accountStatus, accounting, sellerRow, keep, hint] =
         await Promise.all([
           fetchDataPaths(),
           listLocalBackups(),
+          listAppFiles(),
           listLocations(),
           hasResetPassword(),
           connectedAccountsStatus(),
@@ -211,6 +229,7 @@ export function SettingsPage() {
         ]);
       setPaths(dataPaths);
       setBackups(localBackups);
+      setAppFiles(appFileRows);
       setSelectedBackups((current) =>
         current.filter((path) => localBackups.some((backup) => backup.path === path)),
       );
@@ -244,12 +263,12 @@ export function SettingsPage() {
   useEffect(() => subscribeUiScale(setUiScale), []);
 
   useEffect(() => {
-    const value = hintPassword;
+    const value = remindAnswer;
     setHintOk(null);
-    if (!passwordConfigured || value.trim().length < 8) return;
+    if (!savedHint || value.trim().length < 3) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void checkResetPassword(value)
+      void checkHintAnswer(value)
         .then((ok) => {
           if (!cancelled) setHintOk(ok);
         })
@@ -261,7 +280,7 @@ export function SettingsPage() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [hintPassword, passwordConfigured]);
+  }, [remindAnswer, savedHint]);
 
   const refreshAccounts = useCallback(() => {
     void connectedAccountsStatus()
@@ -340,16 +359,21 @@ export function SettingsPage() {
     setBusy(true);
     try {
       const today = new Date().toISOString().slice(0, 10);
+      if (backupPassword.trim().length < 8) {
+        setError(t("settings.profilePasswordNeeded"));
+        setBusy(false);
+        return;
+      }
       const path = await save({
         title: t("dialog.exportDb"),
-        defaultPath: `warehouse-${today}.sqlite`,
-        filters: [{ name: "SQLite", extensions: ["sqlite", "db"] }],
+        defaultPath: `warehouse-${today}.zip`,
+        filters: [{ name: "ZIP", extensions: ["zip"] }],
       });
       if (!path) {
         setBusy(false);
         return;
       }
-      const info = await exportDatabase(path);
+      const info = await exportDatabase(path, backupPassword);
       setMessage(t("msg.backupExported", { path: info.path }));
       setError(null);
     } catch (err) {
@@ -363,7 +387,7 @@ export function SettingsPage() {
     const path = await open({
       title: t("settings.restoreTitle"),
       multiple: false,
-      filters: [{ name: "SQLite", extensions: ["sqlite", "db"] }],
+      filters: [{ name: "ZIP", extensions: ["zip"] }],
     });
     if (!path || Array.isArray(path)) return;
     await restoreFromPath(path);
@@ -377,9 +401,14 @@ export function SettingsPage() {
       danger: true,
     });
     if (!ok) return;
+    const zip = path.toLowerCase().endsWith(".zip");
+    if (zip && backupPassword.trim().length < 8) {
+      setError(t("settings.profilePasswordNeeded"));
+      return;
+    }
     setBusy(true);
     try {
-      await restoreDatabase(path);
+      await restoreDatabase(path, zip ? backupPassword : "");
       setMessage(t("msg.backupRestored", { path }));
       setError(null);
       await load();
@@ -875,7 +904,6 @@ export function SettingsPage() {
       await setResetPassword(pwd, passwordConfigured ? oldPassword : null, null);
       setNewPassword("");
       setOldPassword("");
-      setHintPassword("");
       setHintOk(null);
       setPasswordConfigured(true);
       setMessage(t("settings.passwordSaved"));
@@ -918,11 +946,7 @@ export function SettingsPage() {
   }
 
   async function afterWipe(deleteBackups: boolean) {
-    saveDisplayName("");
-    resetUiScale();
-    resetThemeAfterWipe();
     setResetPasswordInput("");
-    setWipePhrase("");
     setMessage(
       deleteBackups ? t("settings.appResetWithBackups") : t("settings.appReset"),
     );
@@ -934,14 +958,12 @@ export function SettingsPage() {
   async function onSaveHint() {
     setBusy(true);
     try {
-      await setResetPassword(hintPassword, hintPassword, {
-        question: hintQuestion,
-        answer: hintAnswer,
-      });
+      if (savedHint) await replaceResetHint(remindAnswer, hintQuestion, hintAnswer);
+      else await saveResetHint(null, hintQuestion, hintAnswer);
       setSavedHint(hintQuestion.trim());
       setHintQuestion("");
       setHintAnswer("");
-      setHintPassword("");
+      setRemindAnswer("");
       setHintOk(null);
       setMessage(t("settings.saveHint"));
       setError(null);
@@ -958,9 +980,27 @@ export function SettingsPage() {
       await recoverResetPassword(remindAnswer, remindPassword);
       setRemindAnswer("");
       setRemindPassword("");
-      setRemindOpen(false);
       setPasswordConfigured(true);
       setMessage(t("settings.remindSaved"));
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRemindProfilePassword() {
+    setBusy(true);
+    try {
+      const profile = await activeProfile();
+      if (!profile) {
+        setError(t("profiles.loadError"));
+        return;
+      }
+      await recoverProfilePassword(profile.id, remindAnswer, profileRemindPassword);
+      setProfileRemindPassword("");
+      setMessage(t("settings.remindProfileSaved"));
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -990,20 +1030,6 @@ export function SettingsPage() {
         hideCancel: true,
         danger: false,
       });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function onResetAppForgot() {
-    const deleteBackups = await confirmWipe();
-    if (deleteBackups === null) return;
-    setBusy(true);
-    try {
-      await resetApplicationForgot(wipePhrase, deleteBackups);
-      await afterWipe(deleteBackups);
-    } catch (err) {
-      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -1105,61 +1131,71 @@ export function SettingsPage() {
       {error ? <p className="app-error">{error}</p> : null}
       <StatusOk text={message} onClose={() => setMessage(null)} />
 
+      <div className="settings-tabs" role="tablist" aria-label={t("nav.settings")}>
+        {(
+          [
+            ["general", "settings.tabGeneral"],
+            ["sales", "settings.tabSales"],
+            ["catalog", "settings.tabCatalog"],
+            ["security", "settings.tabSecurity"],
+            ["data", "settings.tabData"],
+          ] as const
+        ).map(([id, key]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={settingsTab === id}
+            className={settingsTab === id ? "is-active" : undefined}
+            onClick={() => setSettingsTab(id)}
+          >
+            {t(key)}
+          </button>
+        ))}
+      </div>
+
+      <div className={settingsTab === "general" ? "grid gap-6 md:grid-cols-3" : "hidden"}>
       <SettingsFold title={t("settings.displayName")}>
         <label className="flex max-w-md flex-col gap-1 text-sm">
           <span className="app-muted">{t("setup.nick")}</span>
           <input
             className="app-input"
             value={displayName}
+            maxLength={40}
             placeholder={t("settings.displayNamePlaceholder")}
             onChange={(e) => {
-              const value = e.target.value;
+              const value = e.target.value.slice(0, 40);
               setDisplayName(value);
               saveDisplayName(value);
+            }}
+            onBlur={() => {
+              void (async () => {
+                const next = displayName.trim().slice(0, 40);
+                if (!next) return;
+                try {
+                  const profile = await activeProfile();
+                  if (profile && profile.name !== next) {
+                    await renameProfile(profile.id, next);
+                    notifyProfileChanged();
+                  }
+                  setDisplayName(next);
+                  saveDisplayName(next);
+                  setError(null);
+                } catch (err) {
+                  setError(errorMessage(err));
+                  const profile = await activeProfile().catch(() => null);
+                  const fallback = profile?.name || loadDisplayName();
+                  setDisplayName(fallback);
+                  saveDisplayName(fallback);
+                }
+              })();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
             }}
           />
           <span className="app-muted">{t("settings.displayNameHint")}</span>
         </label>
-      </SettingsFold>
-
-      <SettingsFold title={t("settings.seller")}>
-        <p className="app-muted text-sm">{t("settings.sellerHint")}</p>
-        <div className="mt-3 grid max-w-2xl gap-3 md:grid-cols-2">
-          {(
-            [
-              ["name", t("settings.sellerName")],
-              ["nip", t("field.nip")],
-              ["phone", t("field.phone")],
-              ["email", t("field.email")],
-            ] as const
-          ).map(([key, label]) => (
-            <label key={key} className="flex flex-col gap-1 text-sm">
-              <span className="app-muted">{label}</span>
-              <input
-                className="app-input"
-                value={seller[key]}
-                onChange={(e) => {
-                  const next = { ...seller, [key]: e.target.value };
-                  setSeller(next);
-                  void setSellerProfile(next);
-                }}
-              />
-            </label>
-          ))}
-          <AddressFields
-            value={{
-              street: seller.street,
-              postalCode: seller.postalCode,
-              city: seller.city,
-              country: seller.country,
-            }}
-            onChange={(next) => {
-              const profile = { ...seller, ...next };
-              setSeller(profile);
-              void setSellerProfile(profile);
-            }}
-          />
-        </div>
       </SettingsFold>
 
       <SettingsFold title={t("settings.language")}>
@@ -1217,6 +1253,66 @@ export function SettingsPage() {
           <span>{t("settings.navAutoClose")}</span>
         </label>
       </SettingsFold>
+
+      <SettingsFold title={t("settings.autoDashboard")}>
+        <label className="flex max-w-md items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={autoDashboard}
+            onChange={(e) => {
+              const value = e.target.checked;
+              setAutoDashboard(value);
+              saveAutoDashboard(value);
+            }}
+          />
+          <span>{t("settings.autoDashboard")}</span>
+        </label>
+      </SettingsFold>
+      </div>
+
+      <div className={settingsTab === "sales" ? "grid gap-6 md:grid-cols-3" : "hidden"}>
+      <div className="md:col-span-3">
+      <SettingsFold title={t("settings.seller")}>
+        <p className="app-muted text-sm">{t("settings.sellerHint")}</p>
+        <div className="mt-3 grid gap-3 md:grid-cols-3">
+          {(
+            [
+              ["name", t("settings.sellerName")],
+              ["nip", t("field.nip")],
+              ["phone", t("field.phone")],
+              ["email", t("field.email")],
+            ] as const
+          ).map(([key, label]) => (
+            <label key={key} className="flex flex-col gap-1 text-sm">
+              <span className="app-muted">{label}</span>
+              <input
+                className="app-input"
+                value={seller[key]}
+                onChange={(e) => {
+                  const next = { ...seller, [key]: e.target.value };
+                  setSeller(next);
+                  void setSellerProfile(next);
+                }}
+              />
+            </label>
+          ))}
+          <AddressFields
+            value={{
+              street: seller.street,
+              postalCode: seller.postalCode,
+              city: seller.city,
+              country: seller.country,
+            }}
+            onChange={(next) => {
+              const profile = { ...seller, ...next };
+              setSeller(profile);
+              void setSellerProfile(profile);
+            }}
+          />
+        </div>
+      </SettingsFold>
+      </div>
 
       <SettingsFold title={t("setup.accounting")}>
         <p className="app-muted text-sm">{t("setup.accountingHint")}</p>
@@ -1335,7 +1431,9 @@ export function SettingsPage() {
         ) : null}
         {fxError ? <p className="app-error mt-2">{fxError}</p> : null}
       </SettingsFold>
+      </div>
 
+      <div className={settingsTab === "catalog" ? "flex flex-col gap-6" : "hidden"}>
       <SettingsFold title={t("settings.launchFetch")}>
         <p className="app-muted text-sm">{t("settings.launchFetchHint")}</p>
         <label className="mt-3 flex items-center gap-2 text-sm">
@@ -1421,23 +1519,17 @@ export function SettingsPage() {
               setMessage(
                 value === "ask"
                   ? t("settings.skuOpensAsk")
-                  : value === "all"
-                    ? t("settings.skuOpensAll")
-                    : value === "both"
-                      ? t("settings.skuOpensBoth")
-                      : value === "rebrickable"
-                        ? t("settings.skuOpensRb")
-                        : value === "brickowl"
-                          ? t("settings.skuOpensBo")
-                          : t("settings.skuOpensBl"),
+                  : value === "rebrickable"
+                    ? t("settings.skuOpensRb")
+                    : value === "brickowl"
+                      ? t("settings.skuOpensBo")
+                      : t("settings.skuOpensBl"),
               );
             }}
           >
             <option value="bricklink">BrickLink</option>
             <option value="rebrickable">Rebrickable</option>
             <option value="brickowl">BrickOwl</option>
-            <option value="both">BrickLink + Rebrickable</option>
-            <option value="all">{t("settings.skuOpensAll")}</option>
             <option value="ask">{t("settings.skuOpensAsk")}</option>
           </select>
         </label>
@@ -1456,7 +1548,6 @@ export function SettingsPage() {
         </button>
       ) : null}
 
-      <div className="grid gap-3 md:grid-cols-3">
       <ExchangeSection
         title="KlockoRadar"
         hint={t("settings.hintKr")}
@@ -1504,7 +1595,6 @@ export function SettingsPage() {
           <MinifigsImportToggle checked={rbAddMinifigs} onChange={setRbAddMinifigs} />
         }
       />
-      </div>
 
       {preview ? (
         <section ref={previewSectionRef} className="flex flex-col gap-3">
@@ -1604,129 +1694,213 @@ export function SettingsPage() {
           </div>
         </section>
       ) : null}
+      </div>
 
-      <SettingsFold title={t("settings.passwordReset")} danger>
-        <p className="app-muted text-sm">{t("settings.passwordResetHint")}</p>
-        <p className="app-muted mt-1 text-sm">{t("settings.resetUsesCurrent")}</p>
-        <div className="mt-3 grid gap-4 lg:grid-cols-2">
-          <section className="flex flex-col gap-2">
-            <p className="font-medium">{t("settings.passwordCol")}</p>
-            {passwordConfigured ? (
+      <div className={settingsTab === "security" ? "flex flex-col gap-6" : "hidden"}>
+      <SettingsFold
+        title={t("settings.passwordReset")}
+        info={`${t("settings.passwordResetHint")} ${t("settings.resetUsesCurrent")}`}
+        danger
+      >
+        <div className="grid gap-4 lg:grid-cols-3">
+          <section className="flex flex-col gap-3">
+            <div className="flex flex-col gap-2">
+              <p className="inline-flex items-center gap-2 font-medium">
+                {t("profiles.passwordTitle")}
+                <InfoHover text={t("profiles.passwordHint")} />
+              </p>
+              <ProfilePasswordPanel onSwitchProfile={onSwitchProfile} />
+            </div>
+            <div className="flex flex-col gap-2">
+              <p className="font-medium">{t("settings.resetPasswordCol")}</p>
+              {passwordConfigured ? (
+                <input
+                  type="password"
+                  className="app-input"
+                  placeholder={t("settings.oldPassword")}
+                  value={oldPassword}
+                  onChange={(e) => setOldPassword(e.target.value)}
+                />
+              ) : null}
               <input
                 type="password"
                 className="app-input"
-                placeholder={t("settings.oldPassword")}
-                value={oldPassword}
-                onChange={(e) => setOldPassword(e.target.value)}
+                placeholder={
+                  passwordConfigured
+                    ? t("settings.newPasswordPlaceholder")
+                    : t("settings.setPasswordPlaceholder")
+                }
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
               />
-            ) : null}
-            <input
-              type="password"
-              className="app-input"
-              placeholder={
-                passwordConfigured
-                  ? t("settings.newPasswordPlaceholder")
-                  : t("settings.setPasswordPlaceholder")
-              }
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-            />
-            <button
-              type="button"
-              disabled={
-                busy ||
-                newPassword.trim().length < 8 ||
-                (passwordConfigured && oldPassword.trim().length === 0)
-              }
-              onClick={() => void onSaveResetPassword()}
-              className="app-btn app-btn-secondary"
-            >
-              {passwordConfigured ? t("settings.changePassword") : t("settings.savePassword")}
-            </button>
+              <button
+                type="button"
+                disabled={
+                  busy ||
+                  newPassword.trim().length < 8 ||
+                  (passwordConfigured && oldPassword.trim().length === 0)
+                }
+                onClick={() => void onSaveResetPassword()}
+                className="app-btn app-btn-secondary"
+              >
+                {passwordConfigured ? t("settings.changePassword") : t("settings.savePassword")}
+              </button>
+            </div>
           </section>
           <section className="flex flex-col gap-2">
             <p className="font-medium">{t("settings.hintCol")}</p>
-            <p className="app-muted text-sm">{t("settings.hintNeedPassword")}</p>
-            <p className="app-muted text-sm">{t("setup.hintHint")}</p>
-            {savedHint ? <p className="text-sm">{savedHint}</p> : null}
-            {passwordConfigured ? (
-              <div className="flex items-center gap-2">
-                <input
-                  type="password"
-                  className="app-input min-w-0 flex-1"
-                  placeholder={t("settings.oldPassword")}
-                  value={hintPassword}
-                  onChange={(e) => setHintPassword(e.target.value)}
-                  autoComplete="current-password"
-                />
-                <span
-                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center"
-                  style={{ color: hintOk ? "var(--ok)" : "var(--danger)" }}
-                  role={hintOk === null ? undefined : "img"}
-                  aria-label={
-                    hintOk === null
-                      ? undefined
-                      : t(hintOk ? "settings.hintPasswordOk" : "settings.hintPasswordBad")
-                  }
-                  title={
-                    hintOk === null
-                      ? undefined
-                      : t(hintOk ? "settings.hintPasswordOk" : "settings.hintPasswordBad")
-                  }
-                >
-                  {hintOk === true ? (
-                    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-                      <path
-                        d="M4 10.5 8.2 14.5 16 6"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                      />
-                    </svg>
-                  ) : hintOk === false ? (
-                    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-                      <path
-                        d="M5 5 15 15 M15 5 5 15"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                      />
-                    </svg>
-                  ) : null}
-                </span>
-              </div>
+            {savedHint ? (
+              <>
+                <p className="text-sm font-medium">{savedHint}</p>
+                <div className="flex items-center gap-2">
+                  <input
+                    className="app-input min-w-0 flex-1"
+                    placeholder={t("setup.hintAnswer")}
+                    value={remindAnswer}
+                    onChange={(e) => setRemindAnswer(e.target.value)}
+                    autoComplete="off"
+                  />
+                  <span
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center"
+                    style={{ color: hintOk ? "var(--ok)" : "var(--danger)" }}
+                    role={hintOk === null ? undefined : "img"}
+                    aria-label={
+                      hintOk === null
+                        ? undefined
+                        : t(hintOk ? "settings.hintAnswerOk" : "settings.hintAnswerBad")
+                    }
+                    title={
+                      hintOk === null
+                        ? undefined
+                        : t(hintOk ? "settings.hintAnswerOk" : "settings.hintAnswerBad")
+                    }
+                  >
+                    {hintOk === true ? (
+                      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                        <path
+                          d="M4 10.5 8.2 14.5 16 6"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                        />
+                      </svg>
+                    ) : hintOk === false ? (
+                      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                        <path
+                          d="M5 5 15 15 M15 5 5 15"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                        />
+                      </svg>
+                    ) : null}
+                  </span>
+                </div>
+                {hintOk === true ? (
+                  <>
+                    <details className="rounded-xl border border-[var(--border)] p-3">
+                      <summary className="cursor-pointer font-medium">{t("settings.changeHint")}</summary>
+                      <div className="mt-2 flex flex-col gap-2">
+                        <input
+                          className="app-input"
+                          placeholder={t("setup.hintQuestion")}
+                          value={hintQuestion}
+                          onChange={(e) => setHintQuestion(e.target.value)}
+                        />
+                        <input
+                          className="app-input"
+                          placeholder={t("setup.hintAnswer")}
+                          value={hintAnswer}
+                          onChange={(e) => setHintAnswer(e.target.value)}
+                          autoComplete="off"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            busy ||
+                            hintQuestion.trim().length < 3 ||
+                            hintAnswer.trim().length < 3
+                          }
+                          onClick={() => void onSaveHint()}
+                          className="app-btn app-btn-secondary"
+                        >
+                          {t("settings.saveHint")}
+                        </button>
+                      </div>
+                    </details>
+                    <details className="rounded-xl border border-[var(--border)] p-3">
+                      <summary className="cursor-pointer font-medium">{t("settings.changeProfileByHint")}</summary>
+                      <div className="mt-2 flex flex-col gap-2">
+                        <input
+                          type="password"
+                          className="app-input"
+                          placeholder={t("profiles.newPassword")}
+                          value={profileRemindPassword}
+                          onChange={(e) => setProfileRemindPassword(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="app-btn app-btn-secondary"
+                          disabled={busy || profileRemindPassword.trim().length < 8}
+                          onClick={() => void onRemindProfilePassword()}
+                        >
+                          {t("settings.remindProfilePassword")}
+                        </button>
+                      </div>
+                    </details>
+                    <details className="rounded-xl border border-[var(--border)] p-3">
+                      <summary className="cursor-pointer font-medium">{t("settings.changeResetByHint")}</summary>
+                      <div className="mt-2 flex flex-col gap-2">
+                        <input
+                          type="password"
+                          className="app-input"
+                          placeholder={t("settings.remindNew")}
+                          value={remindPassword}
+                          onChange={(e) => setRemindPassword(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="app-btn app-btn-secondary"
+                          disabled={busy || remindPassword.trim().length < 8}
+                          onClick={() => void onRemindPassword()}
+                        >
+                          {t("settings.remindResetPassword")}
+                        </button>
+                      </div>
+                    </details>
+                  </>
+                ) : null}
+              </>
             ) : (
-              <p className="app-muted text-sm">{t("settings.passwordNeeded")}</p>
+              <>
+                <p className="app-muted text-sm">{t("settings.remindNoQuestion")}</p>
+                <input
+                  className="app-input"
+                  placeholder={t("setup.hintQuestion")}
+                  value={hintQuestion}
+                  onChange={(e) => setHintQuestion(e.target.value)}
+                />
+                <input
+                  className="app-input"
+                  placeholder={t("setup.hintAnswer")}
+                  value={hintAnswer}
+                  onChange={(e) => setHintAnswer(e.target.value)}
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  disabled={
+                    busy ||
+                    hintQuestion.trim().length < 3 ||
+                    hintAnswer.trim().length < 3
+                  }
+                  onClick={() => void onSaveHint()}
+                  className="app-btn app-btn-secondary"
+                >
+                  {t("settings.saveHint")}
+                </button>
+              </>
             )}
-            <input
-              className="app-input"
-              placeholder={t("setup.hintQuestion")}
-              value={hintQuestion}
-              onChange={(e) => setHintQuestion(e.target.value)}
-              disabled={hintOk !== true}
-            />
-            <input
-              type="password"
-              className="app-input"
-              placeholder={t("setup.hintAnswer")}
-              value={hintAnswer}
-              onChange={(e) => setHintAnswer(e.target.value)}
-              autoComplete="off"
-              disabled={hintOk !== true}
-            />
-            <button
-              type="button"
-              disabled={
-                busy ||
-                hintOk !== true ||
-                hintQuestion.trim().length < 3 ||
-                hintAnswer.trim().length < 3
-              }
-              onClick={() => void onSaveHint()}
-              className="app-btn app-btn-secondary"
-            >
-              {t("settings.saveHint")}
-            </button>
           </section>
           <section className="flex flex-col gap-2">
             <p className="font-medium">{t("settings.resetCol")}</p>
@@ -1746,129 +1920,74 @@ export function SettingsPage() {
               {t("settings.resetApp")}
             </button>
           </section>
-          <section className="flex flex-col gap-2">
-            <p className="font-medium">{t("settings.forgotCol")}</p>
-          {passwordConfigured ? (
-            <>
-              <button
-                type="button"
-                className="app-btn app-btn-secondary"
-                disabled={busy}
-                onClick={() => setRemindOpen((open) => !open)}
-              >
-                {t("settings.remindPassword")}
-              </button>
-              {remindOpen ? (
-                savedHint ? (
-                  <>
-                    <p className="app-muted text-sm">{t("settings.remindHint")}</p>
-                    <p className="text-sm font-medium">{savedHint}</p>
-                    <input
-                      className="app-input"
-                      placeholder={t("setup.hintAnswer")}
-                      value={remindAnswer}
-                      onChange={(e) => setRemindAnswer(e.target.value)}
-                      autoComplete="off"
-                    />
-                    <input
-                      type="password"
-                      className="app-input"
-                      placeholder={t("settings.remindNew")}
-                      value={remindPassword}
-                      onChange={(e) => setRemindPassword(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="app-btn app-btn-secondary"
-                      disabled={
-                        busy ||
-                        remindAnswer.trim().length < 3 ||
-                        remindPassword.trim().length < 8
-                      }
-                      onClick={() => void onRemindPassword()}
-                    >
-                      {t("settings.remindPassword")}
-                    </button>
-                  </>
-                ) : (
-                  <p className="app-muted text-sm">{t("settings.remindNoQuestion")}</p>
-                )
-              ) : null}
-              <p className="app-muted mt-2 text-sm">
-                {t("settings.forgotHint", { phrase: WIPE_CONFIRM_PHRASE })}
-              </p>
-              <input
-                className="app-input"
-                placeholder={t("settings.forgotPlaceholder", {
-                  phrase: WIPE_CONFIRM_PHRASE,
-                })}
-                value={wipePhrase}
-                onChange={(e) => setWipePhrase(e.target.value)}
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <button
-                type="button"
-                disabled={busy || wipePhrase.trim() !== WIPE_CONFIRM_PHRASE}
-                onClick={() => void onResetAppForgot()}
-                className="app-btn app-btn-danger"
-              >
-                {t("settings.forgotBtn")}
-              </button>
-            </>
-          ) : (
-            <p className="app-muted text-sm">{t("settings.passwordNeeded")}</p>
-          )}
-          </section>
         </div>
       </SettingsFold>
+      </div>
 
+      <div className={settingsTab === "data" ? "flex flex-col gap-6" : "hidden"}>
       <SettingsFold title={t("settings.backups")}>
-        <p className="app-muted text-sm">{t("settings.intro")}</p>
-        <p className="app-muted mt-2 text-sm">{t("settings.backupKeepHint")}</p>
-        <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
-          <span className="app-muted">{t("settings.backupKeep")}</span>
-          <select
-            className="app-input"
-            value={backupKeep}
-            onChange={(e) => {
-              const value = Number(e.target.value) as BackupKeep;
-              setBackupKeepState(value);
-              void setBackupKeep(value);
-            }}
-          >
-            {BACKUP_KEEP_OPTIONS.map((n) => (
-              <option key={n} value={n}>
-                {t(`settings.backupKeep.${n}` as "settings.backupKeep.0")}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="mt-3 flex flex-wrap gap-2">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void onLocalBackup()}
-          className="app-btn app-btn-secondary"
-        >
-          {t("settings.createLocalBackup")}
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void onExport()}
-          className="app-btn app-btn-secondary"
-        >
-          {t("settings.exportDb")}
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void onRestoreFromFile()}
-          className="app-btn app-btn-secondary"
-        >
-          {t("settings.restore")}…
-        </button>
+        <div className="grid gap-4 md:grid-cols-2">
+          <section className="flex flex-col gap-2">
+            <p className="inline-flex items-center gap-2 font-medium">
+              {t("settings.backupKeep")}
+              <InfoHover text={t("settings.backupKeepHint")} />
+            </p>
+            <select
+              className="app-input"
+              value={backupKeep}
+              onChange={(e) => {
+                const value = Number(e.target.value) as BackupKeep;
+                setBackupKeepState(value);
+                void setBackupKeep(value);
+              }}
+            >
+              {BACKUP_KEEP_OPTIONS.map((n) => (
+                <option key={n} value={n}>
+                  {t(`settings.backupKeep.${n}` as "settings.backupKeep.0")}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void onLocalBackup()}
+              className="app-btn app-btn-secondary w-fit"
+            >
+              {t("settings.createLocalBackup")}
+            </button>
+          </section>
+          <section className="flex flex-col gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onExport()}
+                className="app-btn app-btn-secondary"
+              >
+                {t("settings.exportDb")}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void onRestoreFromFile()}
+                className="app-btn app-btn-secondary"
+              >
+                {t("settings.restore")}…
+              </button>
+            </div>
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="inline-flex items-center gap-2 app-muted">
+                {t("profiles.passwordTitle")}
+                <InfoHover text={t("settings.manualZipHint")} />
+              </span>
+              <input
+                type="password"
+                className="app-input"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+              />
+            </label>
+          </section>
         </div>
       <div className="app-table-wrap mt-3">
         <div className="flex flex-wrap items-center justify-end gap-2 border-b border-[var(--border)] bg-[var(--surface-2)] px-4 py-3">
@@ -2035,6 +2154,107 @@ export function SettingsPage() {
         </div>
       </SettingsFold>
 
+      <SettingsFold
+        title={
+          <span className="inline-flex items-center gap-2">
+            <WarnIcon />
+            {t("settings.appFiles")}
+          </span>
+        }
+        danger
+        defaultOpen={false}
+      >
+        <p className="mt-2 text-sm text-[var(--danger)]">{t("settings.appFilesHint")}</p>
+        <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
+          <span className="app-muted">{t("settings.resetPasswordCol")}</span>
+          <input
+            type="password"
+            className="app-input"
+            placeholder={t("settings.resetPasswordPlaceholder")}
+            value={appFilesPassword}
+            onChange={(e) => setAppFilesPassword(e.target.value)}
+          />
+        </label>
+        <button
+          type="button"
+          className="app-btn app-btn-danger mt-3"
+          disabled={busy || !passwordConfigured || appFilesPassword.trim().length < 8}
+          onClick={() => {
+            void (async () => {
+              if (!passwordConfigured) {
+                setError(t("settings.passwordNeeded"));
+                return;
+              }
+              const ok = await confirm({
+                title: t("settings.deleteAllAppFiles"),
+                message: t("settings.deleteAllAppFilesMsg"),
+                confirmLabel: t("common.delete"),
+                danger: true,
+              });
+              if (!ok) return;
+              setBusy(true);
+              try {
+                await deleteAllAppFiles(appFilesPassword);
+                window.location.reload();
+              } catch (err) {
+                setError(errorMessage(err));
+              } finally {
+                setBusy(false);
+              }
+            })();
+          }}
+        >
+          {t("settings.deleteAllAppFiles")}
+        </button>
+        <ul className="mt-3 flex flex-col gap-2">
+          {appFiles.map((file) => (
+            <li key={file.path} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span className="break-all">{file.path}</span>
+              <button
+                type="button"
+                className="app-btn app-btn-danger"
+                disabled={busy || !passwordConfigured || appFilesPassword.trim().length < 8}
+                onClick={() => {
+                  void (async () => {
+                    if (!passwordConfigured) {
+                      setError(t("settings.passwordNeeded"));
+                      return;
+                    }
+                    const ok = await confirm({
+                      title: t("settings.deleteAppFile"),
+                      message: t("settings.deleteAppFileMsg", { name: file.name }),
+                      confirmLabel: t("common.delete"),
+                      danger: true,
+                    });
+                    if (!ok) return;
+                    setBusy(true);
+                    try {
+                      await deleteAppFile(file.path, appFilesPassword);
+                      if (
+                        file.path === paths?.dbPath ||
+                        file.name === "account.key" ||
+                        file.name === "profiles.json"
+                      ) {
+                        window.location.reload();
+                        return;
+                      }
+                      await load();
+                    } catch (err) {
+                      setError(errorMessage(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  })();
+                }}
+              >
+                {t("settings.deleteAppFile")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </SettingsFold>
+      </div>
+
     </div>
   );
 }
@@ -2137,16 +2357,119 @@ function ExchangeSection({
   );
 }
 
+function ProfilePasswordPanel({ onSwitchProfile }: { onSwitchProfile?: () => void }) {
+  const { t } = useI18n();
+  const [hasPassword, setHasPassword] = useState(false);
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void activeProfile()
+      .then((profile) => setHasPassword(Boolean(profile?.hasPassword)))
+      .catch(() => setHasPassword(false));
+  }, []);
+
+  return (
+    <div className="flex flex-col gap-2">
+      {hasPassword ? (
+        <p className="text-sm" style={{ color: "var(--ok)" }}>
+          {t("profiles.passwordPresent")}
+        </p>
+      ) : (
+        <>
+          <p className="text-sm">{t("profiles.noPassword")}</p>
+          <input
+            className="app-input"
+            type="password"
+            autoComplete="off"
+            placeholder={t("profiles.newPassword")}
+            value={next}
+            onChange={(event) => setNext(event.target.value)}
+          />
+        </>
+      )}
+      {hasPassword ? (
+        <input
+          className="app-input"
+          type="password"
+          autoComplete="off"
+          placeholder={t("profiles.currentPassword")}
+          value={current}
+          onChange={(event) => setCurrent(event.target.value)}
+        />
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        {hasPassword ? null : (
+          <button
+            type="button"
+            className="app-btn app-btn-secondary"
+            onClick={() => {
+              void setProfilePassword(next)
+                .then(() => {
+                  setHasPassword(true);
+                  setNext("");
+                  setCurrent("");
+                  setError(null);
+                  setNote(t("profiles.saved"));
+                })
+                .catch((err: unknown) => {
+                  setNote(null);
+                  setError(errorMessage(err));
+                });
+            }}
+          >
+            {t("profiles.setPassword")}
+          </button>
+        )}
+        {hasPassword ? (
+          <button
+            type="button"
+            className="app-btn app-btn-secondary"
+            onClick={() => {
+              void clearProfilePassword(current)
+                .then(() => {
+                  setHasPassword(false);
+                  setCurrent("");
+                  setError(null);
+                  setNote(t("profiles.cleared"));
+                })
+                .catch((err: unknown) => {
+                  setNote(null);
+                  setError(errorMessage(err));
+                });
+            }}
+          >
+            {t("profiles.clearPassword")}
+          </button>
+        ) : null}
+        {onSwitchProfile ? (
+          <button type="button" className="app-btn app-btn-secondary" onClick={onSwitchProfile}>
+            {t("profiles.switch")}
+          </button>
+        ) : null}
+      </div>
+      {note ? <p className="text-sm">{note}</p> : null}
+      {error ? <p className="text-sm text-[var(--danger)]">{error}</p> : null}
+    </div>
+  );
+}
+
 function SettingsFold({
   title,
   children,
   danger,
+  info,
+  defaultOpen = true,
 }: {
-  title: string;
+  title: ReactNode;
   children: ReactNode;
   danger?: boolean;
+  info?: string;
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(defaultOpen);
   return (
     <details
       open={open}
@@ -2156,9 +2479,31 @@ function SettingsFold({
       <summary
         className={`cursor-pointer px-4 py-3 text-base font-medium${danger ? " text-[var(--danger)]" : ""}`}
       >
-        {title}
+        <span className="inline-flex items-center gap-2">
+          {title}
+          {info ? (
+            <span
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+              }}
+            >
+              <InfoHover text={info} />
+            </span>
+          ) : null}
+        </span>
       </summary>
       <div className="border-t border-[var(--border)] p-4">{children}</div>
     </details>
+  );
+}
+
+function WarnIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+      <path d="m10.3 4.7-7.2 12.5A2 2 0 0 0 4.8 20h14.4a2 2 0 0 0 1.7-2.8L13.7 4.7a2 2 0 0 0-3.4 0Z" />
+    </svg>
   );
 }

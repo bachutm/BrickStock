@@ -10,7 +10,13 @@ import { CustomersPage } from "./features/customers/CustomersPage";
 import { SalesPage } from "./features/sales/SalesPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { FirstWarehouseGate } from "./features/setup/FirstWarehouseGate";
+import { ProfileGate } from "./features/profiles/ProfileGate";
+import { ProfileMenu } from "./features/profiles/ProfileMenu";
+import { warehouseViewKey } from "./features/profiles/profileSession";
+import { activeProfile, closeProfile, PROFILE_CHANGED, type ProfileSummary } from "./lib/profilesApi";
+import { markSkipAutoDashboard, saveLastProfileId } from "./lib/autoDashboardPrefs";
 import { StockPage } from "./features/stock/StockPage";
+import { StocktakePage } from "./features/stocktake/StocktakePage";
 import { ValuationPage } from "./features/valuation/ValuationPage";
 import { WishlistPage } from "./features/wishlist/WishlistPage";
 import { errorMessage } from "./lib/api";
@@ -18,7 +24,8 @@ import { formatClock, formatDate } from "./lib/date";
 import { listLocations } from "./lib/locationsApi";
 import { useMoney } from "./lib/CurrencyProvider";
 import { DATA_CHANGED, notifyDataChanged } from "./lib/dataEvents";
-import { greetingKey, loadDisplayName, subscribeDisplayName } from "./lib/displayName";
+import { pushPhoneSaleCode } from "./lib/phoneSaleCode";
+import { greetingKey, loadDisplayName, saveDisplayName, subscribeDisplayName } from "./lib/displayName";
 import { createAutoBackup } from "./lib/backupApi";
 import { listInventory } from "./lib/inventoryApi";
 import { loadLaunchFetch } from "./lib/launchFetchPrefs";
@@ -39,7 +46,13 @@ import {
   type AccountProbeInterval,
 } from "./lib/accountProbePrefs";
 import { runAccountProbe } from "./lib/accountProbe";
-import { fetchDashboardStats } from "./lib/reportsApi";
+import {
+  fetchCustomerChart,
+  fetchDashboardStats,
+  type CustomerChart,
+} from "./lib/reportsApi";
+import { CustomerChartList } from "./components/CustomerChartList";
+import { FinanceStats } from "./components/FinanceStats";
 import {
   connectedAccountsStatus,
   fetchCatalogPhotosForSkus,
@@ -96,6 +109,7 @@ const NAV = [
   { id: "dashboard", labelKey: "nav.dashboard" },
   { id: "receipts", labelKey: "nav.receipts" },
   { id: "stock", labelKey: "nav.stock" },
+  { id: "stocktake", labelKey: "nav.stocktake" },
   { id: "locations", labelKey: "nav.locations" },
   { id: "wishlist", labelKey: "nav.wishlist" },
   { id: "sales", labelKey: "nav.sales" },
@@ -116,7 +130,43 @@ function todayIso(): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
+function openProfileSession(next: ProfileSummary, setProfile: (profile: ProfileSummary) => void) {
+  const name = next.name.trim();
+  if (name && name !== "Domyślny") saveDisplayName(name);
+  saveLastProfileId(next.id);
+  setProfile(next);
+}
+
 export default function App() {
+  const [profile, setProfile] = useState<ProfileSummary | null>(null);
+  const handleProfileOpened = useCallback((next: ProfileSummary) => {
+    openProfileSession(next, setProfile);
+  }, []);
+  if (!profile) {
+    return <ProfileGate onOpened={handleProfileOpened} />;
+  }
+  return (
+    <WarehouseApp
+      key={warehouseViewKey(profile.id)}
+      profile={profile}
+      onProfileOpened={handleProfileOpened}
+      onSwitchProfile={() => {
+        markSkipAutoDashboard();
+        void closeProfile().finally(() => setProfile(null));
+      }}
+    />
+  );
+}
+
+function WarehouseApp({
+  profile,
+  onProfileOpened,
+  onSwitchProfile,
+}: {
+  profile: ProfileSummary;
+  onProfileOpened: (profile: ProfileSummary) => void;
+  onSwitchProfile: () => void;
+}) {
   const { t } = useI18n();
   const { confirm, dialog } = useConfirm();
   const quittingRef = useRef(false);
@@ -159,6 +209,7 @@ export default function App() {
   const viewRef = useRef(view);
   const tabsRef = useRef(tabs);
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: ViewId } | null>(null);
+  const [profileHub, setProfileHub] = useState(false);
   viewRef.current = view;
   tabsRef.current = tabs;
 
@@ -175,6 +226,18 @@ export default function App() {
     notifyDataChanged();
   }, [view]);
 
+  useEffect(() => {
+    function refreshProfile() {
+      void activeProfile()
+        .then((next) => {
+          if (next && next.id === profile.id) onProfileOpened(next);
+        })
+        .catch(() => {});
+    }
+    window.addEventListener(PROFILE_CHANGED, refreshProfile);
+    return () => window.removeEventListener(PROFILE_CHANGED, refreshProfile);
+  }, [profile.id, onProfileOpened]);
+
   const openTab = useCallback(
     (id: ViewId) => {
       setTabs((open) => (open.includes(id) ? open : [...open, id]));
@@ -182,6 +245,27 @@ export default function App() {
     },
     [activateView],
   );
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let dead = false;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<string>("phone-sale-code", (event) => {
+        const code = typeof event.payload === "string" ? event.payload.trim() : "";
+        if (!code) return;
+        setSalesOpen(true);
+        openTab("sales");
+        pushPhoneSaleCode(code);
+      }).then((fn) => {
+        if (dead) fn();
+        else unlisten = fn;
+      }),
+    );
+    return () => {
+      dead = true;
+      unlisten?.();
+    };
+  }, [openTab]);
 
   const closeOtherTabs = useCallback(() => {
     setTabs((open) => {
@@ -250,7 +334,7 @@ export default function App() {
     }
   }, []);
 
-  const WAREHOUSE_IDS = ["receipts", "stock", "locations", "wishlist"] as const;
+  const WAREHOUSE_IDS = ["receipts", "stock", "stocktake", "locations", "wishlist"] as const;
   const SALES_IDS = ["sales", "valuation", "customers"] as const;
   const ADMIN_IDS = ["reports", "history", "settings"] as const;
   const FINANCE_IDS = ["accounting"] as const;
@@ -882,8 +966,8 @@ export default function App() {
             applyUiScale(value);
             setUiScale(value);
           }}
-          profileActive={view === "profile"}
-          onProfile={() => openTab("profile")}
+          profileActive={profileHub}
+          onProfile={() => setProfileHub(true)}
         />
       </aside>
       <main className="app-main relative flex flex-1 flex-col">
@@ -936,6 +1020,13 @@ export default function App() {
           </div>
           <ApiQuotaBar rows={quotaRows} accounts={quotaAccounts} />
           <div className="flex shrink-0 items-center gap-2 px-2 pb-2">
+            <ProfileMenu
+              profile={profile}
+              open={profileHub}
+              onOpenChange={setProfileHub}
+              onSwitchProfile={onSwitchProfile}
+              onOpened={onProfileOpened}
+            />
             {view !== "settings" ? (
               <button
                 type="button"
@@ -987,6 +1078,8 @@ export default function App() {
                 <ReceiptPage active={id === view} />
               ) : id === "stock" ? (
                 <StockPage />
+              ) : id === "stocktake" ? (
+                <StocktakePage />
               ) : id === "wishlist" ? (
                 <WishlistPage active={id === view} />
               ) : id === "sales" ? (
@@ -1002,7 +1095,7 @@ export default function App() {
               ) : id === "history" ? (
                 <HistoryPage />
               ) : id === "settings" ? (
-                <SettingsPage />
+                <SettingsPage onSwitchProfile={onSwitchProfile} />
               ) : id === "accounting" && accountingOn ? (
                 <AccountingPage />
               ) : id === "profile" ? (
@@ -1185,7 +1278,13 @@ function Dashboard({
   const { t } = useI18n();
   const { format } = useMoney();
   const [displayName, setDisplayName] = useState(() => loadDisplayName());
+  const [customers, setCustomers] = useState<CustomerChart[]>([]);
   useEffect(() => subscribeDisplayName(() => setDisplayName(loadDisplayName())), []);
+  useEffect(() => {
+    void fetchCustomerChart()
+      .then(setCustomers)
+      .catch(() => setCustomers([]));
+  }, [stats]);
   const cards: Array<{
     key: string;
     label: string;
@@ -1240,7 +1339,7 @@ function Dashboard({
   ];
 
   return (
-    <div className={windowsHidden ? "dash-plain flex min-h-full flex-col pb-14" : "flex min-h-full flex-col pb-14"}>
+    <div className={windowsHidden ? "dash-plain flex min-h-full flex-col pb-8" : "flex min-h-full flex-col pb-8"}>
       <div className="dash-windows flex min-h-0 flex-1 flex-col">
       <section className="dash-hero app-card">
         <div className="dash-hero-copy">
@@ -1270,7 +1369,13 @@ function Dashboard({
           </article>
         ))}
       </div>
-      <div className="grid gap-3 lg:grid-cols-2">
+      <div className="mt-3 grid gap-3 xl:grid-cols-4">
+        <FinanceStats metrics={["revenue", "orders", "customers"]} />
+        <section className="app-card p-4">
+          <h3 className="mb-2 font-semibold tracking-tight">{t("charts.byCustomer")}</h3>
+          <p className="app-muted mb-2 text-xs">{t("charts.orders")}</p>
+          <CustomerChartList rows={customers} />
+        </section>
         <section className="app-card p-4">
           <h3 className="font-semibold tracking-tight">{t("dash.recentPurchases")}</h3>
           {!stats || stats.recentPurchases.length === 0 ? (

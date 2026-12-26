@@ -4,16 +4,12 @@ export type SkuLinkTarget =
   | "bricklink"
   | "rebrickable"
   | "brickowl"
-  | "both"
-  | "all"
   | "ask";
 
 export const SKU_LINK_OPEN_TARGETS = [
   "bricklink",
   "rebrickable",
   "brickowl",
-  "both",
-  "all",
 ] as const satisfies ReadonlyArray<Exclude<SkuLinkTarget, "ask">>;
 
 const STORAGE_KEY = "lego-warehouse-sku-link";
@@ -23,14 +19,13 @@ export function isSkuLinkTarget(value: string): value is SkuLinkTarget {
     value === "bricklink" ||
     value === "rebrickable" ||
     value === "brickowl" ||
-    value === "both" ||
-    value === "all" ||
     value === "ask"
   );
 }
 
 export function loadSkuLinkTarget(): SkuLinkTarget {
   const raw = localStorage.getItem(STORAGE_KEY);
+  if (raw === "both" || raw === "all") return "ask";
   return raw && isSkuLinkTarget(raw) ? raw : "bricklink";
 }
 
@@ -112,13 +107,13 @@ export function skuCatalogUrls(
   rebrickableSku?: string | null,
 ): string[] {
   const urls: string[] = [];
-  if (target === "bricklink" || target === "both" || target === "all") {
+  if (target === "bricklink") {
     urls.push(bricklinkUrl(sku, productType));
   }
-  if (target === "rebrickable" || target === "both" || target === "all") {
+  if (target === "rebrickable") {
     urls.push(rebrickableUrl(sku, productType, rebrickableSku));
   }
-  if (target === "brickowl" || target === "all") {
+  if (target === "brickowl") {
     urls.push(brickowlUrl(sku));
   }
   return urls;

@@ -235,6 +235,18 @@ export async function getResetHintQuestion(): Promise<string | null> {
   return invoke<string | null>("get_reset_hint_question");
 }
 
+export async function saveResetHint(
+  password: string | null,
+  question: string,
+  answer: string,
+): Promise<void> {
+  return invoke<void>("save_reset_hint", { password, question, answer });
+}
+
+export async function checkProfilePassword(password: string): Promise<boolean> {
+  return invoke<boolean>("check_profile_password", { password });
+}
+
 export async function recoverResetPassword(answer: string, newPassword: string): Promise<void> {
   return invoke<void>("recover_reset_password", { answer, newPassword });
 }
@@ -248,15 +260,6 @@ export async function resetApplication(
   deleteBackups = false,
 ): Promise<void> {
   return invoke<void>("reset_application", { password, deleteBackups });
-}
-
-export const WIPE_CONFIRM_PHRASE = "USUN MAGAZYN";
-
-export async function resetApplicationForgot(
-  phrase: string,
-  deleteBackups = false,
-): Promise<void> {
-  return invoke<void>("reset_application_forgot", { phrase, deleteBackups });
 }
 
 export async function getAppCurrency(): Promise<string> {

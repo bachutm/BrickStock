@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allocateExtra, convertGrosze, formatMoney, parseMoney } from "./money";
+import { allocateExtra, convertGrosze, formatMoney, limitMoneyDraft, parseMoney } from "./money";
 
 describe("formatMoney", () => {
   it("formats minor units with currency suffix", () => {
@@ -20,6 +20,10 @@ describe("parseMoney", () => {
   it("parses money text to minor units", () => {
     expect(parseMoney("12,50")).toBe(1250);
     expect(parseMoney("1 234,56 zł")).toBe(123456);
+    expect(parseMoney("100 zł")).toBe(10000);
+    expect(parseMoney("100zł")).toBe(10000);
+    expect(parseMoney("12,50 zł.")).toBe(1250);
+    expect(parseMoney("12,50 ZŁ")).toBe(1250);
     expect(parseMoney("10 EUR")).toBe(1000);
     expect(parseMoney("$12.50")).toBe(1250);
     expect(parseMoney("10")).toBe(1000);
@@ -32,6 +36,14 @@ describe("parseMoney", () => {
     expect(parseMoney("-0,01")).toBe("err.amountRange");
     expect(parseMoney("100000000")).toBe("err.amountRange");
     expect(parseMoney("9".repeat(40))).toBe("err.amountRange");
+  });
+});
+
+describe("limitMoneyDraft", () => {
+  it("drops a trailing currency and keeps the number", () => {
+    expect(limitMoneyDraft("100 zł")).toBe("100");
+    expect(limitMoneyDraft("12,50 zł")).toBe("12,50");
+    expect(limitMoneyDraft("1 234,56 €")).toBe("1 234,56");
   });
 });
 

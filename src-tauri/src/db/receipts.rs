@@ -10,6 +10,27 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReceiptLine {
+    pub product_id: Option<i64>,
+    pub sku: Option<String>,
+    pub name: Option<String>,
+    pub product_type: Option<String>,
+    pub series: Option<String>,
+    pub release_year: Option<i32>,
+    pub piece_count: Option<i32>,
+    pub quantity: i32,
+    pub unit_cost_grosze: i64,
+    #[serde(default)]
+    pub unit_costs_grosze: Vec<i64>,
+    pub condition_label: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub image_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReceiptInput {
     /// Istniejący produkt — jeśli None, tworzymy z pól poniżej.
     pub product_id: Option<i64>,
@@ -38,25 +59,30 @@ pub struct ReceiptInput {
     pub description: Option<String>,
     #[serde(default)]
     pub image_path: Option<String>,
+    /// Więcej niż jeden SKU. Puste = pola SKU powyżej.
+    #[serde(default)]
+    pub lines: Vec<ReceiptLine>,
 }
 
 pub fn create_receipt(conn: &Connection, input: &ReceiptInput) -> Result<PurchaseDetail, DbError> {
     if input.location_id <= 0 {
         return Err(DbError::Business("Magazyn docelowy jest wymagany".into()));
     }
-    if input.quantity <= 0 {
-        return Err(DbError::Business("Ilość musi być większa od zera".into()));
-    }
-    if input.quantity > 999 {
-        return Err(DbError::Business("Ilość nie może przekroczyć 999".into()));
-    }
     if input.extra_costs_grosze < 0 {
         return Err(DbError::Business("Koszt dostawy nie może być ujemny".into()));
     }
-    let unit_costs = receipt_unit_costs(input)?;
+    let lines = effective_lines(input)?;
 
     let tx = conn.unchecked_transaction()?;
-    let product_id = resolve_receipt_product(&tx, input)?;
+    let mut purchase_lines = Vec::with_capacity(lines.len());
+    for line in &lines {
+        let product_id = resolve_receipt_product(&tx, line)?;
+        purchase_lines.push(PurchaseLineInput {
+            product_id,
+            quantity: line.quantity,
+            unit_costs_grosze: receipt_unit_costs(line)?,
+        });
+    }
     let purchase = validate_purchase_input(&PurchaseInput {
         vendor: input.vendor.clone(),
         purchase_date: input.purchase_date.clone(),
@@ -64,12 +90,11 @@ pub fn create_receipt(conn: &Connection, input: &ReceiptInput) -> Result<Purchas
         extra_costs_grosze: input.extra_costs_grosze,
         notes: input.notes.clone(),
         location_id: Some(input.location_id),
-        condition_label: input.condition_label.clone(),
-        lines: vec![PurchaseLineInput {
-            product_id,
-            quantity: input.quantity,
-            unit_costs_grosze: unit_costs,
-        }],
+        condition_label: lines
+            .first()
+            .and_then(|line| line.condition_label.clone())
+            .or_else(|| input.condition_label.clone()),
+        lines: purchase_lines,
     })
     .map_err(|err| DbError::Business(err.to_string()))?;
 
@@ -109,6 +134,7 @@ mod tests {
                     extra_costs_grosze: 0,
                     description: None,
                     image_path: None,
+                    lines: vec![],
                 },
             )
             .unwrap_err();
@@ -152,6 +178,7 @@ mod tests {
                     extra_costs_grosze: 0,
                     description: None,
                     image_path: None,
+                    lines: vec![],
                 },
             )?;
             let mut costs: Vec<i64> = detail.items.iter().map(|item| item.unit_cost_grosze).collect();
@@ -161,9 +188,101 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[test]
+    fn two_skus_land_on_one_receipt() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let location_id: i64 =
+                conn.query_row("SELECT id FROM locations", [], |row| row.get(0))?;
+            let detail = create_receipt(
+                conn,
+                &ReceiptInput {
+                    product_id: None,
+                    sku: None,
+                    name: None,
+                    product_type: None,
+                    series: None,
+                    release_year: None,
+                    piece_count: None,
+                    quantity: 1,
+                    unit_cost_grosze: 0,
+                    unit_costs_grosze: vec![],
+                    location_id,
+                    purchase_date: "2024-07-10".into(),
+                    vendor: None,
+                    notes: None,
+                    condition_label: None,
+                    extra_costs_grosze: 0,
+                    description: None,
+                    image_path: None,
+                    lines: vec![
+                        ReceiptLine {
+                            product_id: None,
+                            sku: Some("75301".into()),
+                            name: Some("X-Wing".into()),
+                            product_type: Some("SET".into()),
+                            series: None,
+                            release_year: None,
+                            piece_count: None,
+                            quantity: 1,
+                            unit_cost_grosze: 10_000,
+                            unit_costs_grosze: vec![],
+                            condition_label: None,
+                            description: None,
+                            image_path: None,
+                        },
+                        ReceiptLine {
+                            product_id: None,
+                            sku: Some("sw0001".into()),
+                            name: Some("Luke".into()),
+                            product_type: Some("FIGURE".into()),
+                            series: None,
+                            release_year: None,
+                            piece_count: None,
+                            quantity: 2,
+                            unit_cost_grosze: 500,
+                            unit_costs_grosze: vec![],
+                            condition_label: None,
+                            description: None,
+                            image_path: None,
+                        },
+                    ],
+                },
+            )?;
+            assert_eq!(detail.items.len(), 3);
+            let skus: Vec<&str> = detail.items.iter().map(|item| item.product_sku.as_str()).collect();
+            assert!(skus.contains(&"75301"));
+            assert_eq!(skus.iter().filter(|sku| **sku == "sw0001").count(), 2);
+            Ok(())
+        })
+        .unwrap();
+    }
 }
 
-fn receipt_unit_costs(input: &ReceiptInput) -> Result<Vec<i64>, DbError> {
+fn effective_lines(input: &ReceiptInput) -> Result<Vec<ReceiptLine>, DbError> {
+    if !input.lines.is_empty() {
+        return Ok(input.lines.clone());
+    }
+    Ok(vec![ReceiptLine {
+        product_id: input.product_id,
+        sku: input.sku.clone(),
+        name: input.name.clone(),
+        product_type: input.product_type.clone(),
+        series: input.series.clone(),
+        release_year: input.release_year,
+        piece_count: input.piece_count,
+        quantity: input.quantity,
+        unit_cost_grosze: input.unit_cost_grosze,
+        unit_costs_grosze: input.unit_costs_grosze.clone(),
+        condition_label: input.condition_label.clone(),
+        description: input.description.clone(),
+        image_path: input.image_path.clone(),
+    }])
+}
+
+fn receipt_unit_costs(input: &ReceiptLine) -> Result<Vec<i64>, DbError> {
     let qty = input.quantity as usize;
     let costs = if input.unit_costs_grosze.is_empty() {
         vec![input.unit_cost_grosze]
@@ -184,7 +303,7 @@ fn receipt_unit_costs(input: &ReceiptInput) -> Result<Vec<i64>, DbError> {
     ))
 }
 
-fn resolve_receipt_product(conn: &Connection, input: &ReceiptInput) -> Result<i64, DbError> {
+fn resolve_receipt_product(conn: &Connection, input: &ReceiptLine) -> Result<i64, DbError> {
     if let Some(product_id) = input.product_id.filter(|id| *id > 0) {
         if products::get_product(conn, product_id)?.is_none() {
             return Err(DbError::Business(format!(

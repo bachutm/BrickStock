@@ -66,6 +66,7 @@ fn ten_steps_on_separate_file_db() {
                 extra_costs_grosze: 0,
                 description: None,
                 image_path: None,
+                lines: vec![],
             },
         )
         .expect("1–2: przyjęcie 3 sztuk");
@@ -78,7 +79,7 @@ fn ten_steps_on_separate_file_db() {
             .collect();
         assert_eq!(
             numbers,
-            vec!["75301.001", "75301.002", "75301.003"],
+            vec!["75301.1", "75301.2", "75301.3"],
             "3: unikalne numery"
         );
 
@@ -112,13 +113,14 @@ fn ten_steps_on_separate_file_db() {
                     ..Default::default()
                 }),
                 gift_inventory_item_ids: vec![],
+                extra_items: vec![],
                 payment_method: None,
                 shipping_method: None,
             },
         )
         .expect("6: sprzedaż .002");
 
-        assert_eq!(sale.sale.instance_number, "75301.002");
+        assert_eq!(sale.sale.instance_number, "75301.2");
         assert_eq!(sale.sale.result_grosze, expected_profit, "9: zysk");
         assert_eq!(sale.sale.issue_number.as_deref(), Some("WZ 1/2026"));
 
@@ -137,9 +139,9 @@ fn ten_steps_on_separate_file_db() {
         .expect("7: lista IN_STOCK");
         assert_eq!(in_stock.len(), 2, "7: dwa dostępne");
         let leftover: Vec<&str> = in_stock.iter().map(|i| i.instance_number.as_str()).collect();
-        assert!(leftover.contains(&"75301.001"));
-        assert!(leftover.contains(&"75301.003"));
-        assert!(!leftover.contains(&"75301.002"));
+        assert!(leftover.contains(&"75301.1"));
+        assert!(leftover.contains(&"75301.3"));
+        assert!(!leftover.contains(&"75301.2"));
 
         let history = sales::list_sales(&db, Some(10)).expect("8: historia");
         assert_eq!(history.len(), 1);
@@ -177,5 +179,5 @@ fn ten_steps_on_separate_file_db() {
     assert_eq!(stats.realized_profit_grosze, expected_profit);
     let history = sales::list_sales(&db, Some(10)).expect("reopen sales");
     assert_eq!(history.len(), 1);
-    assert_eq!(history[0].instance_number, "75301.002");
+    assert_eq!(history[0].instance_number, "75301.2");
 }

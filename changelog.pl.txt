@@ -1,3 +1,37 @@
+v0.1.5 — 2026-12-26
+
+Co doszło od 0.1.4:
+
+Profile
+- Kilka profili. Każdy ma własną kolekcję
+- Hasło profilu jest opcjonalne. Pytanie pomocnicze ustawia nowe hasło
+- Avatar: 4 gotowe albo własny plik. Zmiana małym przyciskiem przy nazwie
+- PNG, JPG, WEBP albo GIF. Najwyżej 2 MB
+
+BrickAir
+- Telefon w tej samej sieci Wi-Fi. Kod QR otwiera skaner
+- Skan dopisuje sztukę do sprzedaży. Zdjęcie zapisuje się przy egzemplarzu
+
+Inwentaryzacja
+- Spis magazynu po egzemplarzach: znalezione, brak, nadmiar
+- Zatwierdzenie zapisuje dokument INW. Magazyn nie kasuje sztuk po cichu
+
+Sprzedaż i dokumenty
+- Jedna sprzedaż może mieć kilka sztuk i różne SKU
+- Druk paragonu i podgląd dokumentu
+
+Finanse
+- Pulpit księgi pokazuje zysk magazynu, przychód podatkowy i dochód podatkowy
+- Sprzedaż w księdze liczy sztuki. Zakup dolicza koszty dodatkowe
+- Dokument z różnymi SKU pokazuje każdy SKU, jak inwentaryzacja
+- Eksport PIT CSV i XLSX ma wszystkie SKU. XLSX ma też zakupy
+- PIT zostaje zestawieniem pomocniczym, nie deklaracją
+
+Pulpit i okna
+- Wykresy wyniku, klientów i limitu
+- Powiadomienia znikają po chwili
+- SKU otwiera jeden katalog albo pyta. Nie ma już „oba” i „wszystkie”
+
 v0.1.4 — 2026-12-17
 
 Co doszło od 0.1.3:

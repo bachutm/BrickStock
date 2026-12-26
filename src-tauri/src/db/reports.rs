@@ -342,6 +342,7 @@ pub fn list_stock_movements(
                   WHEN m.reference_type = 'purchase' THEN purch.order_number
                   WHEN m.movement_type = 'SALE' THEN sale.issue_number
                   WHEN m.reference_type = 'sale_undo' THEN sale.reverse_number
+                  WHEN m.reference_type = 'stocktake' THEN st.doc_number
                   ELSE NULL
                 END AS doc_number
          FROM stock_movements m
@@ -354,7 +355,9 @@ pub fn list_stock_movements(
          LEFT JOIN sales sale
            ON sale.id = m.reference_id
           AND m.reference_type IN ('sale', 'sale_undo', 'sale_edit')
-         WHERE 1 = 1",
+         LEFT JOIN stocktakes st
+           ON m.reference_type = 'stocktake' AND st.id = m.reference_id
+         WHERE (m.reference_type IS NULL OR m.reference_type != 'stocktake' OR IFNULL(st.status, '') != 'cancelled')",
     );
     let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
     if let Some(item_id) = inventory_item_id {
@@ -371,7 +374,7 @@ pub fn list_stock_movements(
         Ok(StockMovementRow {
             id: row.get(0)?,
             inventory_item_id: row.get(1)?,
-            instance_number: row.get(2)?,
+            instance_number: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
             product_sku: row.get(3)?,
             product_name: row.get(4)?,
             movement_type: row.get(5)?,
@@ -424,6 +427,11 @@ pub fn update_market_value(
     if parsed == ItemStatus::Sold {
         return Err(DbError::Business(
             "Nie można wyceniać sprzedanego egzemplarza".into(),
+        ));
+    }
+    if parsed == ItemStatus::Missing {
+        return Err(DbError::Business(
+            "Nie można wyceniać brakującego egzemplarza".into(),
         ));
     }
 
@@ -632,6 +640,191 @@ fn channel_stats(conn: &Connection, scope: LocationScope) -> Result<Vec<ChannelS
     Ok(by_channel)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinanceMonth {
+    pub month: String,
+    pub purchase_grosze: i64,
+    pub revenue_grosze: i64,
+    pub result_grosze: i64,
+    pub order_count: i64,
+    pub item_count: i64,
+    pub customer_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomerChart {
+    pub name: String,
+    pub country: Option<String>,
+    pub order_count: i64,
+    pub revenue_grosze: i64,
+}
+
+pub fn finance_series(conn: &Connection, range: Option<&str>) -> Result<Vec<FinanceMonth>, DbError> {
+    let range = range.unwrap_or("12m");
+    let mut months = Vec::new();
+    if let Some(span) = range.strip_suffix('m').and_then(|value| value.parse::<i32>().ok()) {
+        let span = span.clamp(1, 60);
+        for back in (0..span).rev() {
+            let month: String = conn.query_row(
+                "SELECT strftime('%Y-%m', 'now', ?1)",
+                [format!("-{back} months")],
+                |row| row.get(0),
+            )?;
+            months.push(month);
+        }
+    } else if range == "prev" {
+        let year: i32 = conn
+            .query_row("SELECT strftime('%Y', 'now')", [], |row| row.get::<_, String>(0))?
+            .parse()
+            .unwrap_or(2026)
+            - 1;
+        for month in 1..=12 {
+            months.push(format!("{year}-{month:02}"));
+        }
+    } else if range == "year" {
+        let year: String = conn.query_row("SELECT strftime('%Y', 'now')", [], |row| row.get(0))?;
+        let current: String = conn.query_row("SELECT strftime('%Y-%m', 'now')", [], |row| row.get(0))?;
+        for month in 1..=12 {
+            let label = format!("{year}-{month:02}");
+            if label > current {
+                break;
+            }
+            months.push(label);
+        }
+    } else if range == "all" {
+        let start: Option<String> = conn.query_row(
+            "SELECT MIN(month) FROM (
+                SELECT substr(purchase_date, 1, 7) AS month FROM inventory_items WHERE purchase_date IS NOT NULL
+                UNION ALL
+                SELECT substr(sale_date, 1, 7) FROM sales
+             )",
+            [],
+            |row| row.get(0),
+        )?;
+        let current: String = conn.query_row("SELECT strftime('%Y-%m', 'now')", [], |row| row.get(0))?;
+        if let Some(mut cursor) = start.filter(|value| value.len() == 7) {
+            while cursor <= current {
+                months.push(cursor.clone());
+                let year: i32 = cursor[0..4].parse().unwrap_or(2026);
+                let month: i32 = cursor[5..7].parse().unwrap_or(1);
+                cursor = if month == 12 {
+                    format!("{}-01", year + 1)
+                } else {
+                    format!("{year}-{:02}", month + 1)
+                };
+            }
+        }
+        if months.is_empty() {
+            months.push(current);
+        }
+    } else if months.is_empty() {
+        for back in (0..12).rev() {
+            let month: String = conn.query_row(
+                "SELECT strftime('%Y-%m', 'now', ?1)",
+                [format!("-{back} months")],
+                |row| row.get(0),
+            )?;
+            months.push(month);
+        }
+    }
+    let mut purchases = std::collections::HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT substr(purchase_date, 1, 7), COALESCE(SUM(purchase_price_grosze), 0)
+         FROM inventory_items
+         WHERE purchase_date IS NOT NULL
+         GROUP BY 1",
+    )?;
+    for row in stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))? {
+        let (month, value) = row?;
+        purchases.insert(month, value);
+    }
+    let mut sales = std::collections::HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT substr(s.sale_date, 1, 7),
+                COALESCE(SUM(si.sale_price_grosze), 0),
+                COALESCE(SUM(si.result_grosze), 0),
+                COUNT(DISTINCT s.id),
+                COUNT(si.id),
+                COUNT(DISTINCT s.customer_id)
+         FROM sale_items si
+         JOIN sales s ON s.id = si.sale_id
+         GROUP BY 1",
+    )?;
+    for row in stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, i64>(5)?,
+        ))
+    })? {
+        let (month, revenue, result, orders, items, customers) = row?;
+        sales.insert(month, (revenue, result, orders, items, customers));
+    }
+    Ok(months
+        .into_iter()
+        .map(|month| {
+            let (revenue, result, orders, items, customers) =
+                sales.get(&month).copied().unwrap_or((0, 0, 0, 0, 0));
+            FinanceMonth {
+                purchase_grosze: purchases.get(&month).copied().unwrap_or(0),
+                revenue_grosze: revenue,
+                result_grosze: result,
+                order_count: orders,
+                item_count: items,
+                customer_count: customers,
+                month,
+            }
+        })
+        .collect())
+}
+
+pub fn customer_chart(conn: &Connection) -> Result<Vec<CustomerChart>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT s.customer_id, COUNT(DISTINCT s.id), COALESCE(SUM(si.sale_price_grosze), 0)
+         FROM sales s
+         LEFT JOIN sale_items si ON si.sale_id = s.id
+         GROUP BY s.customer_id
+         ORDER BY 3 DESC
+         LIMIT 8",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, Option<i64>>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (customer_id, order_count, revenue) in rows {
+        let (name, country) = match customer_id {
+            Some(id) => {
+                let customer = super::customers::get_customer(conn, id)?;
+                let name = customer
+                    .as_ref()
+                    .map(|row| row.name.trim().to_string())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "—".into());
+                (name, customer.and_then(|row| row.country))
+            }
+            None => ("—".into(), None),
+        };
+        out.push(CustomerChart {
+            name,
+            country,
+            order_count,
+            revenue_grosze: revenue,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -705,12 +898,18 @@ mod tests {
                         ..Default::default()
                     }),
                     gift_inventory_item_ids: vec![],
+                    extra_items: vec![],
                     payment_method: None,
                     shipping_method: None,
                 })
                 .unwrap(),
             )?;
 
+            let chart = customer_chart(conn)?;
+            assert_eq!(chart.len(), 1);
+            assert_eq!(chart[0].name, "Klient test");
+            assert_eq!(chart[0].order_count, 1);
+            assert_eq!(chart[0].revenue_grosze, 20_000);
             let stats = dashboard_stats(conn)?;
             assert_eq!(stats.in_warehouse_count, 1);
             assert_eq!(stats.sold_count, 1);

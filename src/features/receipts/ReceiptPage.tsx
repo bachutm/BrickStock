@@ -1,6 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { createPortal } from "react-dom";
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { SortTh, useClientSort } from "../../components/SortTh";
 import { BusyOverlay } from "../../components/BusyOverlay";
 import { StatusOk } from "../../components/StatusOk";
@@ -12,7 +11,7 @@ import { type MessageKey, useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { notifyDataChanged, useDataReload } from "../../lib/dataEvents";
 import { formatDate } from "../../lib/date";
-import { addInventoryPhoto, readCatalogImage, type CatalogImage } from "../../lib/inventoryApi";
+import { addInventoryPhoto } from "../../lib/inventoryApi";
 import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
@@ -20,13 +19,28 @@ import { allocateExtra, MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/m
 import { listProducts, markWanted } from "../../lib/productsApi";
 import { loadUnwantOnStock } from "../../lib/wantedPrefs";
 import { getPurchase, listPurchases, updatePurchaseMeta } from "../../lib/purchasesApi";
-import { CatalogDbLinks } from "../../components/CatalogDbLinks";
 import { fillFromCatalog, skusMatch } from "../../lib/catalogLookup";
-import { createReceipt } from "../../lib/receiptsApi";
+import { createReceipt, type ReceiptLine } from "../../lib/receiptsApi";
+import { clearReceiptDraft, loadReceiptDraft, saveReceiptDraft } from "../../lib/receiptDraft";
+import { printReceiptDocument, receiptDocumentHtml, type ReceiptPrintInput } from "./printReceipt";
+import { PaperPreview } from "../../components/PaperPreview";
 import { lookupSetMinifigs } from "../../lib/settingsApi";
 import type { Location } from "../../types/location";
 import type { Product } from "../../types/product";
 import type { PurchaseDetail, PurchaseSummary } from "../../types/purchase";
+
+type ExtraLine = {
+  sku: string;
+  name: string;
+  productType: string;
+  series: string;
+  quantity: number;
+  unitCosts: number[];
+  conditionLabel: string;
+  imagePath: string | null;
+  photoPaths: string[];
+  addMinifigs: boolean;
+};
 
 function todayIso(): string {
   const now = new Date();
@@ -42,11 +56,6 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
   const [receipts, setReceipts] = useState<PurchaseSummary[]>([]);
   const receiptSort = useClientSort<PurchaseSummary>();
   const [detail, setDetail] = useState<PurchaseDetail | null>(null);
-  const [previewRow, setPreviewRow] = useState<PurchaseDetail["items"][number] | null>(null);
-  const [detailImage, setDetailImage] = useState<CatalogImage | null>(null);
-  useEffect(() => {
-    if (!detail) setPreviewRow(null);
-  }, [detail]);
   const [sku, setSku] = useState("");
   const [name, setName] = useState("");
   const [productType, setProductType] = useState("SET");
@@ -63,6 +72,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
   const [photoPaths, setPhotoPaths] = useState<string[]>([]);
   const [catalogImagePath, setCatalogImagePath] = useState<string | null>(null);
   const [addMinifigs, setAddMinifigs] = useState(false);
+  const [extraLines, setExtraLines] = useState<ExtraLine[]>([]);
   const [matchedSku, setMatchedSku] = useState<Product | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -75,6 +85,78 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
   const [apiBusy, setApiBusy] = useState<string | null>(null);
+  const draftReady = useRef(false);
+
+  useEffect(() => {
+    void loadReceiptDraft()
+      .then((draft) => {
+        if (!draft) return;
+        setSku(draft.sku);
+        setName(draft.name);
+        setProductType(draft.productType);
+        setSeries(draft.series);
+        setQuantity(draft.quantity);
+        setUnitCost(draft.unitCost);
+        setPieceCosts(draft.pieceCosts);
+        setShippingCost(draft.shippingCost);
+        setLocationId(draft.locationId);
+        setPurchaseDate(draft.purchaseDate);
+        setVendor(draft.vendor);
+        setNotes(draft.notes);
+        setConditionLabel(draft.conditionLabel);
+        setPhotoPaths(draft.photoPaths);
+        setCatalogImagePath(draft.catalogImagePath);
+        setAddMinifigs(draft.addMinifigs);
+        setExtraLines(draft.extraLines);
+        setFormOpen(true);
+      })
+      .finally(() => {
+        draftReady.current = true;
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!draftReady.current || editingId != null) return;
+    if (!sku.trim() && extraLines.length === 0 && !vendor.trim() && !notes.trim()) return;
+    void saveReceiptDraft({
+      sku,
+      name,
+      productType,
+      series,
+      quantity,
+      unitCost,
+      pieceCosts,
+      shippingCost,
+      locationId,
+      purchaseDate,
+      vendor,
+      notes,
+      conditionLabel,
+      photoPaths,
+      catalogImagePath,
+      addMinifigs,
+      extraLines,
+    });
+  }, [
+    sku,
+    name,
+    productType,
+    series,
+    quantity,
+    unitCost,
+    pieceCosts,
+    shippingCost,
+    locationId,
+    purchaseDate,
+    vendor,
+    notes,
+    conditionLabel,
+    photoPaths,
+    catalogImagePath,
+    addMinifigs,
+    extraLines,
+    editingId,
+  ]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -102,24 +184,6 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
     void load();
   }, [load]);
   useDataReload(load);
-
-  useEffect(() => {
-    if (!previewRow) {
-      setDetailImage(null);
-      return;
-    }
-    let alive = true;
-    readCatalogImage(previewRow.productSku)
-      .then((image) => {
-        if (alive) setDetailImage(image);
-      })
-      .catch(() => {
-        if (alive) setDetailImage(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [previewRow]);
 
   useEffect(() => {
     const trimmed = sku.trim().toLowerCase();
@@ -155,6 +219,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
     setPhotoPaths([]);
     setCatalogImagePath(null);
     setAddMinifigs(false);
+    setExtraLines([]);
     setMatchedSku(null);
     setPurchaseDate(todayIso());
     setEditingId(null);
@@ -167,6 +232,76 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
     });
     if (!selected) return;
     setPhotoPaths(Array.isArray(selected) ? selected : [selected]);
+  }
+
+  function captureCurrent(): ExtraLine | string {
+    if (!sku.trim()) return "err.skuRequired";
+    if (!matchedSku && !name.trim()) return "err.nameForNewSku";
+    const qty = Number(quantity);
+    if (!Number.isInteger(qty) || qty <= 0) return "err.qtyPositive";
+    if (qty > 9999) return "err.qtyMax";
+    const priceFields = qty > 1 ? resizePieceCosts(pieceCosts, qty, unitCost) : [unitCost];
+    const costs: number[] = [];
+    for (let i = 0; i < qty; i += 1) {
+      const parsed = parse(priceFields[i] ?? "");
+      if (typeof parsed === "string") return parsed;
+      costs.push(parsed);
+    }
+    return {
+      sku: (matchedSku?.sku ?? sku).trim(),
+      name: name.trim() || matchedSku?.name || sku.trim(),
+      productType,
+      series: series.trim(),
+      quantity: qty,
+      unitCosts: costs,
+      conditionLabel,
+      imagePath: catalogImagePath,
+      photoPaths: [
+        ...photoPaths,
+        ...(catalogImagePath && !photoPaths.includes(catalogImagePath) ? [catalogImagePath] : []),
+      ],
+      addMinifigs: addMinifigs && productType === "SET",
+    };
+  }
+
+  function clearItemFields() {
+    setSku("");
+    setName("");
+    setProductType("SET");
+    setSeries("");
+    setQuantity("1");
+    setUnitCost("");
+    setPieceCosts([""]);
+    setConditionLabel("New");
+    setPhotoPaths([]);
+    setCatalogImagePath(null);
+    setAddMinifigs(false);
+    setMatchedSku(null);
+  }
+
+  function onAddAnother() {
+    const line = captureCurrent();
+    if (typeof line === "string") {
+      setError(t(line as MessageKey));
+      return;
+    }
+    setExtraLines((rows) => [...rows, line]);
+    clearItemFields();
+    setError(null);
+  }
+
+  function toReceiptLine(line: ExtraLine): ReceiptLine {
+    return {
+      sku: line.sku,
+      name: line.name,
+      productType: line.productType,
+      series: line.series || null,
+      quantity: line.quantity,
+      unitCostGrosze: line.unitCosts[0] ?? 0,
+      unitCostsGrosze: line.unitCosts,
+      conditionLabel: line.conditionLabel,
+      imagePath: line.imagePath,
+    };
   }
 
   async function onSubmit(event: FormEvent) {
@@ -196,6 +331,83 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
       }
       return;
     }
+    if (!sku.trim() && extraLines.length === 0) {
+      setError(t("err.skuRequired"));
+      return;
+    }
+    if (extraLines.length > 0) {
+      const lines = [...extraLines];
+      if (sku.trim()) {
+        const current = captureCurrent();
+        if (typeof current === "string") {
+          setError(t(current as MessageKey));
+          return;
+        }
+        lines.push(current);
+      }
+      const resolvedLocationId = locationId || (locations[0] ? String(locations[0].id) : "");
+      if (!resolvedLocationId) {
+        setError(t("err.noWarehouseMenu"));
+        return;
+      }
+      const shipping = shippingCost.trim() ? parse(shippingCost) : 0;
+      if (typeof shipping === "string") {
+        setError(t(shipping as MessageKey));
+        return;
+      }
+      if (shipping < 0) {
+        setError(t("err.amountRange"));
+        return;
+      }
+      setSaving(true);
+      try {
+        const created = await createReceipt({
+          quantity: 1,
+          unitCostGrosze: 0,
+          extraCostsGrosze: shipping,
+          locationId: Number(resolvedLocationId),
+          purchaseDate,
+          vendor: vendor.trim() || null,
+          notes: notes.trim() || null,
+          lines: lines.map(toReceiptLine),
+        });
+        let offset = 0;
+        for (const line of lines) {
+          const slice = created.items.slice(offset, offset + line.quantity);
+          offset += line.quantity;
+          for (const item of slice) {
+            for (const path of line.photoPaths) {
+              await addInventoryPhoto(item.inventoryItemId, path);
+            }
+          }
+          if (loadUnwantOnStock() && slice[0]) {
+            await markWanted(slice[0].productId, false);
+          }
+        }
+        const warehouse =
+          locations.find((location) => String(location.id) === resolvedLocationId)?.name ??
+          "magazyn";
+        setDetail(created);
+        setMessage(
+          t("msg.received", {
+            count: created.items.length,
+            warehouse,
+            order: receiptDocLabel(created.purchase.orderNumber, created.purchase.id),
+            skuNote: "",
+          }),
+        );
+        resetForm();
+        setFormOpen(false);
+        void clearReceiptDraft();
+        notifyDataChanged();
+        setError(null);
+      } catch (err) {
+        setError(errorMessage(err));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     if (!sku.trim()) {
       setError(t("err.skuRequired"));
       return;
@@ -215,7 +427,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
       setError(t("err.qtyPositive"));
       return;
     }
-    if (qty > 999) {
+    if (qty > 9999) {
       setError(t("err.qtyMax"));
       return;
     }
@@ -315,6 +527,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
       );
       resetForm();
       setFormOpen(false);
+      void clearReceiptDraft();
       notifyDataChanged();
       setError(null);
     } catch (err) {
@@ -328,8 +541,6 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
   async function openReceipt(id: number) {
     try {
       setDetail(await getPurchase(id));
-      setPreviewRow(null);
-      setDetailImage(null);
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -393,7 +604,6 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
           className={`app-disclosure${formOpen ? " is-open" : ""}`}
           aria-expanded={formOpen}
           onClick={() => {
-            if (formOpen) resetForm();
             setFormOpen((v) => !v);
           }}
         >
@@ -410,9 +620,10 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
           </span>
         </button>
         {formOpen ? (
-      <form onSubmit={onSubmit} className="grid gap-3 border-t border-[var(--border)] p-5 md:grid-cols-2">
+      <form onSubmit={onSubmit} className="grid gap-3 border-t border-[var(--border)] p-5 md:grid-cols-3">
         {editingId == null ? (
         <>
+        <div className="md:col-span-3">
         <Field
           label={
             <span className="inline-flex items-center gap-1.5">
@@ -426,7 +637,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
               value={sku}
               onChange={(e) => setSku(e.target.value)}
               placeholder="75301"
-              required
+              required={extraLines.length === 0}
             />
             <button
               type="button"
@@ -447,31 +658,29 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
             ) : null}
           </div>
         </Field>
+        </div>
 
-        {matchedSku || sku.trim() ? (
-          <div className="flex items-end">
-            <p className="app-muted rounded-xl bg-[var(--surface-2)] px-3 py-2 text-sm">
-              {matchedSku
-                ? t("receipts.skuMatched", {
-                    sku: matchedSku.sku,
-                    name: matchedSku.name,
-                  })
-                : t("receipts.skuNewHint")}
-            </p>
-          </div>
-        ) : (
-          <div />
-        )}
-
+        <div className="md:col-span-3">
         <Field label={matchedSku ? t("field.nameFromDb") : `${t("field.name")} *`}>
           <input
             className="app-input"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            required={!matchedSku}
+            required={!matchedSku && extraLines.length === 0}
             readOnly={Boolean(matchedSku)}
           />
         </Field>
+        {matchedSku || sku.trim() ? (
+          <p className="app-muted mt-2 rounded-xl bg-[var(--surface-2)] px-3 py-2 text-sm">
+            {matchedSku
+              ? t("receipts.skuMatched", {
+                  sku: matchedSku.sku,
+                  name: matchedSku.name,
+                })
+              : t("receipts.skuNewHint")}
+          </p>
+        ) : null}
+        </div>
 
         {locations.length > 1 ? (
           <Field label={t("field.warehouse")}>
@@ -520,21 +729,21 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
             className="app-input"
             type="number"
             min={1}
-            max={999}
+            max={9999}
             step={1}
             value={quantity}
             onChange={(e) => {
               const value = e.target.value;
               setQuantity(value);
               const n = Number(value);
-              if (!Number.isInteger(n) || n <= 0 || n > 999) return;
+              if (!Number.isInteger(n) || n <= 0 || n > 9999) return;
               setPieceCosts((prev) => resizePieceCosts(prev, n, unitCost));
             }}
-            required
+            required={extraLines.length === 0 || Boolean(sku.trim())}
           />
         </Field>
         {Number(quantity) > 1 ? (
-          <div className="md:col-span-2 grid gap-3 md:grid-cols-2">
+          <div className="md:col-span-3 grid gap-3 md:grid-cols-2">
             {resizePieceCosts(pieceCosts, Number(quantity), unitCost).map((value, index) => (
               <Field key={index} label={`${t("field.pricePiece", { n: index + 1 })} *`}>
                 <input
@@ -548,11 +757,11 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
                     if (index === 0) setUnitCost(next[index]);
                   }}
                   placeholder="199,99"
-                  required
+                  required={extraLines.length === 0 || Boolean(sku.trim())}
                 />
               </Field>
             ))}
-            <div className="md:col-span-2">
+            <div className="md:col-span-3">
               <button
                 type="button"
                 className="app-btn app-btn-secondary"
@@ -579,7 +788,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
                 setPieceCosts([next]);
               }}
               placeholder="199,99"
-              required
+              required={extraLines.length === 0 || Boolean(sku.trim())}
             />
           </Field>
         )}
@@ -638,7 +847,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
           </div>
         </Field>
         {productType === "SET" ? (
-          <label className="md:col-span-2 flex items-start gap-2 text-sm">
+          <label className="md:col-span-3 flex items-start gap-2 text-sm">
             <input
               type="checkbox"
               className="mt-1"
@@ -651,131 +860,98 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
           </>
         ) : null}
 
-        <div className="md:col-span-2 flex gap-2">
-          <button
-            type="submit"
-            disabled={saving || (editingId == null && locations.length === 0)}
-            className="app-btn app-btn-primary"
-          >
-            {editingId != null ? t("common.save") : t("receipts.addStock")}
-          </button>
+        {editingId == null && extraLines.length > 0 ? (
+          <div className="md:col-span-3 flex flex-col gap-1 text-sm">
+            <span className="app-muted">{t("receipts.lineList")}</span>
+            {extraLines.map((line, index) => (
+              <div key={`${line.sku}-${index}`} className="flex items-center justify-between gap-2">
+                <span>
+                  {line.sku} · {line.name} · {line.quantity}
+                </span>
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary"
+                  onClick={() => setExtraLines((rows) => rows.filter((_, i) => i !== index))}
+                >
+                  {t("receipts.removeLine")}
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div className="md:col-span-3 flex flex-wrap items-center gap-2">
+          {editingId == null ? (
+            <button
+              type="button"
+              className="app-btn app-btn-secondary"
+              disabled={saving || !sku.trim()}
+              onClick={onAddAnother}
+            >
+              {t("receipts.addAnother")}
+            </button>
+          ) : null}
           <button
             type="button"
-            className="app-btn app-btn-secondary"
+            className="app-btn app-btn-danger"
             onClick={() => {
               resetForm();
               setFormOpen(false);
+              if (editingId == null) void clearReceiptDraft();
             }}
           >
             {t("common.cancel")}
+          </button>
+          {editingId == null ? (
+            <button
+              type="button"
+              className="app-btn app-btn-secondary"
+              disabled={saving}
+              onClick={() => {
+                void saveReceiptDraft({
+                  sku,
+                  name,
+                  productType,
+                  series,
+                  quantity,
+                  unitCost,
+                  pieceCosts,
+                  shippingCost,
+                  locationId,
+                  purchaseDate,
+                  vendor,
+                  notes,
+                  conditionLabel,
+                  photoPaths,
+                  catalogImagePath,
+                  addMinifigs,
+                  extraLines,
+                }).then(() => setMessage(t("msg.draftSaved")));
+              }}
+            >
+              {t("common.save")}
+            </button>
+          ) : null}
+          <button
+            type="submit"
+            disabled={saving || (editingId == null && locations.length === 0)}
+            className="app-btn app-btn-primary ml-auto"
+          >
+            {editingId != null ? t("common.save") : t("receipts.addStock")}
           </button>
         </div>
       </form>
         ) : null}
       </div>
 
-      {detail
-        ? createPortal(
-            <div className="confirm-root" role="presentation">
-              <button
-                type="button"
-                className="confirm-backdrop"
-                aria-label={t("common.close")}
-                onClick={() => setDetail(null)}
-              />
-              <div className="confirm-dialog receipt-preview" role="dialog" aria-modal="true">
-                <div className="receipt-preview-product">
-                  {previewRow ? (
-                    <>
-                      <button
-                        type="button"
-                        className="app-muted self-start hover:underline"
-                        onClick={() => setPreviewRow(null)}
-                      >
-                        ← {t("receipts.backToList")}
-                      </button>
-                      {detailImage ? (
-                        <img
-                          className="receipt-preview-photo"
-                          alt=""
-                          src={`data:${detailImage.mimeType};base64,${detailImage.dataBase64}`}
-                        />
-                      ) : (
-                        <div className="receipt-preview-photo" />
-                      )}
-                      <p className="text-lg font-semibold">{previewRow.productName}</p>
-                      <p className="text-sm">
-                        {previewRow.instanceNumber} · {previewRow.productSku} ·{" "}
-                        {format(previewRow.unitCostGrosze)}
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex items-start justify-between gap-3">
-                        <h3 className="font-semibold tracking-tight">
-                          {t("receipts.purchaseTitle", {
-                            order: receiptDocLabel(detail.purchase.orderNumber, detail.purchase.id),
-                          })}
-                        </h3>
-                        <button
-                          type="button"
-                          className="app-muted hover:underline"
-                          onClick={() => setDetail(null)}
-                        >
-                          {t("common.close")}
-                        </button>
-                      </div>
-                      <div className="app-table-wrap">
-                        <table className="app-table">
-                          <thead>
-                            <tr>
-                              <th>{t("field.instance")}</th>
-                              <th>{t("field.sku")}</th>
-                              <th>{t("field.name")}</th>
-                              <th>{t("common.price")}</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {detail.items.map((item) => (
-                              <tr
-                                key={item.id}
-                                className="cursor-pointer hover:bg-[var(--surface-2)]"
-                                onClick={() => setPreviewRow(item)}
-                              >
-                                <td>{item.instanceNumber}</td>
-                                <td>{item.productSku}</td>
-                                <td>{item.productName}</td>
-                                <td>{format(item.unitCostGrosze)}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </>
-                  )}
-                </div>
-                <div className="receipt-preview-ask">
-                  <p className="app-muted text-sm">
-                    {t("receipts.purchaseMeta", {
-                      date: formatDate(detail.purchase.purchaseDate),
-                      count: detail.items.length,
-                      total: format(
-                        detail.purchase.itemsTotalGrosze + detail.purchase.extraCostsGrosze,
-                      ),
-                    })}
-                  </p>
-                  <CatalogDbLinks
-                    sku={previewRow?.productSku ?? ""}
-                    productType={
-                      products.find((row) => row.sku === previewRow?.productSku)?.productType
-                    }
-                  />
-                </div>
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+      {detail ? (
+        <PaperPreview
+          title={receiptPrintInput(detail, t, format).title}
+          html={receiptDocumentHtml(receiptPrintInput(detail, t, format))}
+          printLabel={t("receipts.print")}
+          onPrint={() => printReceiptDocument(receiptPrintInput(detail, t, format))}
+          onClose={() => setDetail(null)}
+        />
+      ) : null}
 
       <section className="app-table-wrap">
         <div className="border-b border-[var(--border)] bg-[var(--surface-2)] px-4 py-3 font-semibold">
@@ -851,6 +1027,17 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
                     <button
                       type="button"
                       className="text-[var(--accent)] hover:underline"
+                      onClick={() =>
+                        void getPurchase(row.id)
+                          .then((purchase) => printReceiptDocument(receiptPrintInput(purchase, t, format)))
+                          .catch((err) => setError(errorMessage(err)))
+                      }
+                    >
+                      {t("receipts.print")}
+                    </button>
+                    <button
+                      type="button"
+                      className="text-[var(--accent)] hover:underline"
                       onClick={() => void startEdit(row.id)}
                     >
                       {t("common.edit")}
@@ -885,7 +1072,7 @@ function ShippingPreview({
   const { format, parse } = useMoney();
   const qty = Number(quantity);
   const shipping = shippingCost.trim() ? parse(shippingCost) : 0;
-  if (!Number.isInteger(qty) || qty <= 0 || qty > 999) return null;
+  if (!Number.isInteger(qty) || qty <= 0 || qty > 9999) return null;
   const bases: number[] = [];
   for (let i = 0; i < qty; i += 1) {
     const cost = parse(pieceCosts[i] ?? pieceCosts[0] ?? "");
@@ -896,7 +1083,7 @@ function ShippingPreview({
   const shares = allocateExtra(bases, shipping);
   const sum = shares.reduce((acc, value) => acc + value, 0);
   return (
-    <p className="app-muted text-sm md:col-span-2">
+    <p className="app-muted text-sm md:col-span-3">
       {t("receipts.shippingPreview", {
         shipping: format(shipping),
         count: qty,
@@ -906,6 +1093,43 @@ function ShippingPreview({
       })}
     </p>
   );
+}
+
+function receiptPrintInput(
+  detail: PurchaseDetail,
+  t: (key: MessageKey, vars?: Record<string, string | number>) => string,
+  format: (grosze: number) => string,
+): ReceiptPrintInput {
+  return {
+    title: t("receipts.purchaseTitle", {
+      order: receiptDocLabel(detail.purchase.orderNumber, detail.purchase.id),
+    }),
+    date: formatDate(detail.purchase.purchaseDate),
+    vendor: detail.purchase.vendor ?? "—",
+    extra: format(detail.purchase.extraCostsGrosze),
+    total: format(detail.purchase.itemsTotalGrosze + detail.purchase.extraCostsGrosze),
+    skuLabel: t("field.sku"),
+    itemLabel: t("field.instance"),
+    nameLabel: t("field.name"),
+    priceLabel: t("common.price"),
+    meta: [
+      detail.locationName ? `${t("field.warehouse")}: ${detail.locationName}` : "",
+      `${t("field.delivery")}: ${format(detail.purchase.extraCostsGrosze)}`,
+      detail.purchase.notes ? `${t("field.notes")}: ${detail.purchase.notes}` : "",
+      ...detail.items
+        .map((item) => item.conditionLabel)
+        .filter((value, index, all) => value && all.indexOf(value) === index)
+        .map((value) => `${t("field.condition")}: ${value}`),
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    lines: detail.items.map((item) => ({
+      sku: item.productSku,
+      instance: item.instanceNumber || "—",
+      name: item.conditionLabel ? `${item.productName} · ${item.conditionLabel}` : item.productName,
+      price: format(item.unitCostGrosze),
+    })),
+  };
 }
 
 function receiptDocLabel(orderNumber: string | null | undefined, id: number): string {

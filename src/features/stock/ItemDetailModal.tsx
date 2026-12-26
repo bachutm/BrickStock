@@ -1,5 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { SkuLink } from "../../components/SkuLink";
 import { StatusOk } from "../../components/StatusOk";
@@ -234,9 +235,9 @@ export function ItemDetailModal({
 
   const conditionDisplayKey = conditionStatusKey(current.conditionLabel);
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="confirm-root"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -246,31 +247,35 @@ export function ItemDetailModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="item-detail-title"
-        className="app-card flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden"
+        className="confirm-dialog item-detail-dialog"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
-          <div>
-            <h3 id="item-detail-title" className="text-lg font-semibold tracking-tight">
-              {current.instanceNumber}
+        <div className="receipt-preview-product">
+          <div className="flex items-start justify-between gap-3">
+            <h3 id="item-detail-title" className="font-semibold tracking-tight">
+              {current.instanceNumber || "—"}
             </h3>
-            <p className="app-muted text-sm">
-              {t("field.sku")}:{" "}
-              <SkuLink sku={current.productSku} productType={current.productType} />
-            </p>
-            <p className="text-sm">{current.productName}</p>
-            {current.productSeries ? (
-              <p className="app-muted text-sm">
-                {t("field.series")}: {current.productSeries}
-              </p>
-            ) : null}
+            <button type="button" className="app-muted hover:underline" onClick={onClose}>
+              {t("common.close")}
+            </button>
           </div>
-          <button type="button" className="app-muted hover:underline" onClick={onClose}>
-            {t("common.close")}
-          </button>
+          {skuImage ? (
+            <img
+              className="receipt-preview-photo"
+              alt=""
+              src={`data:${skuImage.mimeType};base64,${skuImage.dataBase64}`}
+            />
+          ) : (
+            <div className="receipt-preview-photo" />
+          )}
+          <p className="text-lg font-semibold">{current.productName}</p>
+          <p className="app-muted text-sm">
+            {t("field.sku")}: <SkuLink sku={current.productSku} productType={current.productType} />
+            {current.productSeries ? ` · ${current.productSeries}` : ""}
+          </p>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-auto p-5">
+        <div className="receipt-preview-ask overflow-auto">
           {error ? <p className="app-error">{error}</p> : null}
           <StatusOk text={notice} onClose={() => setNotice(null)} />
 
@@ -278,7 +283,7 @@ export function ItemDetailModal({
             <form onSubmit={(event) => void onSaveEdit(event)} className="grid gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1 text-sm">
                 <span className="app-muted">{t("field.instance")}</span>
-                <input className="app-input" value={current.instanceNumber} disabled />
+                <input className="app-input" value={current.instanceNumber || "—"} disabled />
                 <span className="app-muted text-xs">{t("item.instanceLocked")}</span>
               </label>
               <label className="flex flex-col gap-1 text-sm">
@@ -382,6 +387,8 @@ export function ItemDetailModal({
               </dl>
               {current.status === "SOLD" ? (
                 <p className="app-muted text-sm">{t("item.soldLocked")}</p>
+              ) : current.status === "MISSING" ? (
+                <p className="app-muted text-sm">{t("item.missingLocked")}</p>
               ) : (
                 <button type="button" className="text-[var(--accent)] hover:underline" onClick={beginEdit}>
                   {t("common.edit")}
@@ -544,7 +551,8 @@ export function ItemDetailModal({
           </section>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

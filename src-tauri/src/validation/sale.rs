@@ -32,6 +32,13 @@ pub struct CustomerDraft {
     pub notes: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SaleLineInput {
+    pub inventory_item_id: i64,
+    pub sale_price_grosze: i64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleInput {
@@ -50,6 +57,8 @@ pub struct SaleInput {
     pub customer: Option<CustomerDraft>,
     #[serde(default)]
     pub gift_inventory_item_ids: Vec<i64>,
+    #[serde(default)]
+    pub extra_items: Vec<SaleLineInput>,
     #[serde(default)]
     pub payment_method: Option<String>,
     #[serde(default)]
@@ -70,6 +79,7 @@ pub struct ValidatedSale {
     pub customer_id: Option<i64>,
     pub customer: Option<CustomerDraft>,
     pub gift_inventory_item_ids: Vec<i64>,
+    pub extra_items: Vec<SaleLineInput>,
     pub payment_method: Option<String>,
     pub shipping_method: Option<String>,
 }
@@ -171,6 +181,24 @@ pub fn validate_sale_input(input: &SaleInput) -> Result<ValidatedSale, SaleValid
             }
             ids
         },
+        extra_items: {
+            let mut lines = Vec::new();
+            for line in &input.extra_items {
+                if line.inventory_item_id <= 0
+                    || line.inventory_item_id == input.inventory_item_id
+                    || lines
+                        .iter()
+                        .any(|row: &SaleLineInput| row.inventory_item_id == line.inventory_item_id)
+                {
+                    continue;
+                }
+                if line.sale_price_grosze < 0 {
+                    return Err(SaleValidationError::NegativeSalePrice);
+                }
+                lines.push(line.clone());
+            }
+            lines
+        },
         payment_method: empty_to_none(input.payment_method.as_deref()),
         shipping_method: empty_to_none(input.shipping_method.as_deref()),
     })
@@ -236,6 +264,7 @@ mod tests {
                 ..Default::default()
             }),
             gift_inventory_item_ids: vec![],
+            extra_items: vec![],
             payment_method: None,
             shipping_method: None,
         };
@@ -258,6 +287,7 @@ mod tests {
             customer_id: Some(1),
             customer: None,
             gift_inventory_item_ids: vec![],
+            extra_items: vec![],
             payment_method: None,
             shipping_method: None,
         };

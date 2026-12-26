@@ -4,6 +4,7 @@ pub mod api_quota;
 pub mod backup;
 pub mod customers;
 pub mod layout;
+pub mod profiles;
 pub mod exchange;
 pub mod import_csv;
 pub mod list_mode;
@@ -16,6 +17,7 @@ pub mod purchases;
 pub mod receipts;
 pub mod reports;
 pub mod sales;
+pub mod stocktake;
 pub(crate) mod secret;
 pub mod settings;
 
@@ -86,11 +88,15 @@ pub enum DbError {
     Business(String),
 }
 
-pub struct Database {
-    pub path: PathBuf,
-    pub backups_dir: PathBuf,
-    pub secrets_dir: PathBuf,
+struct LiveDb {
+    path: PathBuf,
+    backups_dir: PathBuf,
+    secrets_dir: PathBuf,
     conn: Mutex<Connection>,
+}
+
+pub struct Database {
+    live: Mutex<Option<LiveDb>>,
 }
 
 impl Database {
@@ -143,12 +149,56 @@ impl Database {
         configure(&conn)?;
         migrate(&conn)?;
 
-        Ok(Self {
+        Ok(Self::from_live(LiveDb {
             path,
             backups_dir,
             secrets_dir,
             conn: Mutex::new(conn),
-        })
+        }))
+    }
+
+    pub fn closed() -> Self {
+        Self {
+            live: Mutex::new(None),
+        }
+    }
+
+    fn from_live(live: LiveDb) -> Self {
+        Self {
+            live: Mutex::new(Some(live)),
+        }
+    }
+
+    /// Zamyka połączenie i klucz szyfrowania. Pliku bazy nie rusza.
+    pub fn close(&self) {
+        if let Ok(mut slot) = self.live.lock() {
+            if let Some(live) = slot.take() {
+                if let Ok(conn) = live.conn.lock() {
+                    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                }
+            }
+        }
+        secret::clear_key();
+    }
+
+    /// Podmienia otwartą bazę. Poprzednie połączenie jest zamykane.
+    /// Klucza nie kasuje: `next` już wczytał klucz nowego profilu.
+    pub fn replace_with(&self, next: Database) -> Result<(), DbError> {
+        let next_live = next
+            .live
+            .into_inner()
+            .map_err(|_| DbError::Business("mutex bazy zatruty".into()))?;
+        let mut slot = self
+            .live
+            .lock()
+            .map_err(|_| DbError::Business("mutex bazy zatruty".into()))?;
+        if let Some(live) = slot.take() {
+            if let Ok(conn) = live.conn.lock() {
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+        }
+        *slot = next_live;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -157,31 +207,71 @@ impl Database {
         let conn = Connection::open_in_memory()?;
         configure(&conn)?;
         migrate(&conn)?;
-        Ok(Self {
+        Ok(Self::from_live(LiveDb {
             path: PathBuf::from(":memory:"),
             backups_dir: PathBuf::from("/tmp/lego-warehouse-backups-test"),
             secrets_dir: PathBuf::from("/tmp/lego-warehouse-secrets-test"),
             conn: Mutex::new(conn),
-        })
+        }))
+    }
+
+    pub fn db_path(&self) -> PathBuf {
+        self.live
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|live| live.path.clone()))
+            .unwrap_or_default()
+    }
+
+    pub fn secrets_dir(&self) -> PathBuf {
+        self.live
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|live| live.secrets_dir.clone()))
+            .unwrap_or_default()
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.live
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|live| live.backups_dir.clone()))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn with_live_conn<T>(
+        &self,
+        f: impl FnOnce(&Path, &Mutex<Connection>) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let slot = self
+            .live
+            .lock()
+            .map_err(|_| DbError::Business("mutex bazy zatruty".into()))?;
+        let live = slot
+            .as_ref()
+            .ok_or_else(|| DbError::Business("Najpierw wybierz profil".into()))?;
+        f(&live.path, &live.conn)
     }
 
     pub fn with_conn<T>(
         &self,
         f: impl FnOnce(&Connection) -> Result<T, DbError>,
     ) -> Result<T, DbError> {
-        let conn = self.conn.lock().expect("mutex bazy zatruty");
-        f(&conn)
+        self.with_live_conn(|_, conn| {
+            let conn = conn.lock().expect("mutex bazy zatruty");
+            f(&conn)
+        })
     }
 
     pub fn accounting_docs_dir(&self) -> PathBuf {
-        self.path
+        self.db_path()
             .parent()
             .map(|parent| parent.join("accounting-docs"))
             .unwrap_or_else(|| PathBuf::from("accounting-docs"))
     }
 
     pub fn default_catalog_images_dir(&self) -> PathBuf {
-        self.path
+        self.db_path()
             .parent()
             .map(|parent| parent.join("catalog-images"))
             .unwrap_or_else(|| PathBuf::from("catalog-images"))

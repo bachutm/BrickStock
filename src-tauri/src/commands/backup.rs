@@ -1,6 +1,6 @@
 use crate::commands::CommandError;
 use crate::db::{
-    backup::{ApplyPathsResult, BackupInfo, DataPaths},
+    backup::{AppFile, ApplyPathsResult, BackupInfo, DataPaths},
     Database,
 };
 use crate::services::backup;
@@ -13,10 +13,14 @@ pub fn data_paths(db: State<'_, Database>) -> Result<DataPaths, CommandError> {
 
 #[tauri::command]
 pub fn export_database(
+    app: AppHandle,
     db: State<'_, Database>,
+    runtime: State<'_, crate::commands::profiles::ProfileRuntime>,
     path: String,
+    password: String,
 ) -> Result<BackupInfo, CommandError> {
-    Ok(backup::export_database(&db, path)?)
+    require_profile_password(&app, &runtime, &password)?;
+    Ok(backup::export_database(&db, path, password)?)
 }
 
 #[tauri::command]
@@ -40,8 +44,106 @@ pub fn delete_local_backup(db: State<'_, Database>, path: String) -> Result<(), 
 }
 
 #[tauri::command]
-pub fn restore_database(db: State<'_, Database>, path: String) -> Result<(), CommandError> {
-    Ok(backup::restore_database(&db, path)?)
+pub fn restore_database(
+    db: State<'_, Database>,
+    path: String,
+    password: String,
+) -> Result<(), CommandError> {
+    Ok(backup::restore_database(&db, path, password)?)
+}
+
+fn require_profile_password(
+    app: &AppHandle,
+    runtime: &crate::commands::profiles::ProfileRuntime,
+    password: &str,
+) -> Result<(), CommandError> {
+    let config_dir = app.path().app_config_dir().map_err(|err| CommandError {
+        message: err.to_string(),
+    })?;
+    let id = runtime
+        .active_id
+        .lock()
+        .map_err(|_| CommandError {
+            message: "mutex profilu".into(),
+        })?
+        .clone()
+        .ok_or_else(|| CommandError {
+            message: "Najpierw wybierz profil".into(),
+        })?;
+    let profile = crate::db::profiles::get(&config_dir, &id).map_err(CommandError::from)?;
+    if !profile.has_password {
+        return Err(CommandError {
+            message: "Najpierw ustaw hasło profilu".into(),
+        });
+    }
+    crate::db::profiles::verify_open(&config_dir, &id, Some(password)).map_err(CommandError::from)?;
+    Ok(())
+}
+
+fn app_dirs(app: &AppHandle) -> Result<(std::path::PathBuf, std::path::PathBuf), CommandError> {
+    let data_dir = app.path().app_data_dir().map_err(|err| CommandError {
+        message: err.to_string(),
+    })?;
+    let config_dir = app.path().app_config_dir().map_err(|err| CommandError {
+        message: err.to_string(),
+    })?;
+    Ok((config_dir, data_dir))
+}
+
+#[tauri::command]
+pub fn list_app_files(app: AppHandle, db: State<'_, Database>) -> Result<Vec<AppFile>, CommandError> {
+    let (config_dir, data_dir) = app_dirs(&app)?;
+    crate::db::backup::list_app_files(&db, &config_dir, &data_dir).map_err(CommandError::from)
+}
+
+fn require_reset_password(db: &Database, password: &str) -> Result<(), CommandError> {
+    if !crate::services::settings::has_reset_password(db).map_err(CommandError::from)? {
+        return Err(CommandError {
+            message: "Najpierw ustaw hasło resetu".into(),
+        });
+    }
+    if !crate::services::settings::check_reset_password(db, password.to_string())
+        .map_err(CommandError::from)?
+    {
+        return Err(CommandError {
+            message: "Nieprawidłowe hasło resetu".into(),
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_app_file(
+    app: AppHandle,
+    db: State<'_, Database>,
+    path: String,
+    password: String,
+) -> Result<(), CommandError> {
+    require_reset_password(&db, &password)?;
+    let (config_dir, data_dir) = app_dirs(&app)?;
+    let target = std::path::PathBuf::from(&path);
+    let live = db.db_path();
+    let key = db.secrets_dir().join("account.key");
+    crate::db::backup::delete_app_file(&db, &config_dir, &data_dir, &target)
+        .map_err(CommandError::from)?;
+    if target == live || target == key {
+        db.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_all_app_files(
+    app: AppHandle,
+    db: State<'_, Database>,
+    password: String,
+) -> Result<(), CommandError> {
+    require_reset_password(&db, &password)?;
+    let (config_dir, data_dir) = app_dirs(&app)?;
+    crate::db::backup::delete_all_app_files(&db, &config_dir, &data_dir)
+        .map_err(CommandError::from)?;
+    db.close();
+    Ok(())
 }
 
 #[tauri::command]

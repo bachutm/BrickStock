@@ -53,12 +53,31 @@ export function PriceHistoryPanel({ productId, productSku }: Props) {
         <p className="app-muted text-sm">{t("priceHistory.empty")}</p>
       ) : (
         <div className="space-y-4">
-          {[...groups.entries()].map(([instance, points]) => (
-            <div key={instance}>
-              <p className="mb-1 text-sm font-medium">{instance}</p>
-              <PriceChart values={points.map((point) => point.marketValueGrosze)} />
-            </div>
-          ))}
+          {[...groups.entries()].map(([instance, points]) => {
+            const values = points.map((point) => point.marketValueGrosze);
+            const current = values[0] ?? 0;
+            const previous = values[1];
+            const low = Math.min(...values);
+            const high = Math.max(...values);
+            const delta = previous == null ? 0 : current - previous;
+            const seq = instance.includes(".") ? instance.slice(instance.lastIndexOf(".") + 1) : instance;
+            return (
+              <div key={instance}>
+                <p className="mb-1 text-sm font-medium tabular-nums">{seq || "—"}</p>
+                <p className="app-muted mb-1 text-xs">
+                  {t("priceHistory.current")} {format(current)}
+                  {" · "}
+                  {t("priceHistory.low")} {format(low)}
+                  {" · "}
+                  {t("priceHistory.high")} {format(high)}
+                  {" · "}
+                  {t("priceHistory.change")} {delta > 0 ? "+" : ""}
+                  {format(delta)}
+                </p>
+                <PriceChart values={values} />
+              </div>
+            );
+          })}
           <table className="app-table">
             <thead>
               <tr>
@@ -72,7 +91,11 @@ export function PriceHistoryPanel({ productId, productSku }: Props) {
               {rows.map((row) => (
                 <tr key={row.id}>
                   <td>{formatTimestamp(row.recordedAt)}</td>
-                  <td>{row.instanceNumber}</td>
+                  <td className="tabular-nums">
+                    {row.instanceNumber.includes(".")
+                      ? row.instanceNumber.slice(row.instanceNumber.lastIndexOf(".") + 1)
+                      : row.instanceNumber || "—"}
+                  </td>
                   <td>{format(row.marketValueGrosze)}</td>
                   <td>
                     {t(originKey(row.origin))}

@@ -9,7 +9,7 @@ impl std::fmt::Display for InstanceNumberError {
         match self {
             Self::EmptySku => write!(f, "SKU jest puste"),
             Self::SequenceOverflow => {
-                write!(f, "Numer egzemplarza przekroczył 999 dla tego SKU")
+                write!(f, "Numer egzemplarza przekroczył 9999 dla tego SKU")
             }
         }
     }
@@ -17,16 +17,16 @@ impl std::fmt::Display for InstanceNumberError {
 
 impl std::error::Error for InstanceNumberError {}
 
-/// Buduje numer `SKU.001`.
+/// Buduje numer `SKU.1`.
 pub fn format_instance_number(sku: &str, sequence: u32) -> Result<String, InstanceNumberError> {
     let sku = sku.trim();
     if sku.is_empty() {
         return Err(InstanceNumberError::EmptySku);
     }
-    if sequence == 0 || sequence > 999 {
+    if sequence == 0 || sequence > 9999 {
         return Err(InstanceNumberError::SequenceOverflow);
     }
-    Ok(format!("{sku}.{sequence:03}"))
+    Ok(format!("{sku}.{sequence}"))
 }
 
 /// Następny wolny numer na podstawie istniejących `SKU.NNN`.
@@ -56,7 +56,7 @@ fn parse_sequence(sku: &str, instance: &str) -> Option<u32> {
     if !left.eq_ignore_ascii_case(sku) {
         return None;
     }
-    if right.len() < 3 || !right.chars().all(|c| c.is_ascii_digit()) {
+    if right.is_empty() || !right.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
     right.parse().ok()
@@ -67,31 +67,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn starts_at_001() {
-        assert_eq!(next_instance_number("75301", None::<&str>).unwrap(), "75301.001");
+    fn starts_at_1() {
+        assert_eq!(next_instance_number("75301", None::<&str>).unwrap(), "75301.1");
     }
 
     #[test]
     fn increments_max_existing() {
-        let existing = ["75301.001", "75301.003", "other.009"];
+        let existing = ["75301.1", "75301.3", "other.9"];
         assert_eq!(
             next_instance_number("75301", existing).unwrap(),
-            "75301.004"
+            "75301.4"
+        );
+    }
+
+    #[test]
+    fn padded_old_numbers_count_as_same_sequence() {
+        assert_eq!(
+            next_instance_number("75301", ["75301.001"]).unwrap(),
+            "75301.2"
         );
     }
 
     #[test]
     fn supports_figure_sku() {
         assert_eq!(
-            next_instance_number("SW0001", ["SW0001.001"]).unwrap(),
-            "SW0001.002"
+            next_instance_number("SW0001", ["SW0001.1"]).unwrap(),
+            "SW0001.2"
         );
     }
 
     #[test]
-    fn rejects_overflow_past_999() {
+    fn rejects_overflow_past_9999() {
         assert_eq!(
-            next_instance_number("75301", ["75301.999"]),
+            next_instance_number("75301", ["75301.9999"]),
             Err(InstanceNumberError::SequenceOverflow)
         );
     }

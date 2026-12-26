@@ -1,3 +1,37 @@
+v0.1.5 — 2026-12-26
+
+Neu seit 0.1.4:
+
+Profile
+- Mehrere Profile. Jedes hat die eigene Sammlung
+- Das Profilpasswort ist optional. Die Hilfsfrage setzt ein neues Passwort
+- Avatar: 4 Vorlagen oder eigene Datei. Ändern mit dem kleinen Knopf neben dem Namen
+- PNG, JPG, WEBP oder GIF. Höchstens 2 MB
+
+BrickAir
+- Ein Telefon im selben WLAN. Der QR-Code öffnet den Scanner
+- Ein Scan legt das Stück in den Verkauf. Das Foto wird am Exemplar gespeichert
+
+Inventur
+- Lager zählen nach Exemplar: gefunden, fehlt, Überschuss
+- Die Freigabe schreibt den Beleg INW. Die Inventur löscht Stücke nicht still
+
+Verkauf und Belege
+- Ein Verkauf kann mehrere Stücke und verschiedene SKUs haben
+- Bondruck und Belegvorschau
+
+Finanzen
+- Die Buchübersicht zeigt Lagergewinn, steuerlichen Umsatz und steuerlichen Gewinn
+- Ein Buchverkauf zählt Stücke. Ein Einkauf rechnet Zusatzkosten dazu
+- Ein Beleg mit verschiedenen SKUs zeigt jede SKU, wie die Inventur
+- PIT-Export CSV und XLSX hat alle SKUs. XLSX hat auch Einkäufe
+- PIT bleibt eine Hilfsaufstellung, keine Steuererklärung
+
+Übersicht und Fenster
+- Diagramme für Ergebnis, Kunden und Limit
+- Hinweise verschwinden nach kurzer Zeit
+- Eine SKU öffnet einen Katalog oder fragt. „Beide“ und „alle“ sind weg
+
 v0.1.4 — 2026-12-17
 
 Neu seit 0.1.3:

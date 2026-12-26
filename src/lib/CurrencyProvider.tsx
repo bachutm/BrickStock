@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useI18n, type MessageKey } from "../i18n";
 import { errorMessage } from "./api";
+import { PROFILE_CHANGED } from "./profilesApi";
 import {
   fetchFxQuote,
   getAppCurrency,
@@ -84,28 +85,33 @@ export function CurrencyProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([getAppCurrency(), getDisplayCurrency(), getFxEnabled(), getFxIntervalMin()])
-      .then(([book, display, fx, interval]) => {
-        if (!alive) return;
-        if (isCurrency(book)) {
-          saveCached(STORAGE_KEY, book);
-          setBookState(book);
-        }
-        if (isCurrency(display)) {
-          saveCached(DISPLAY_KEY, display);
-          setDisplayState(display);
-        }
-        saveCached(FX_KEY, fx ? "1" : "0");
-        setFxState(fx);
-        const minutes = isFxInterval(interval) ? interval : DEFAULT_FX_INTERVAL;
-        saveCached(FX_INTERVAL_KEY, String(minutes));
-        setFxIntervalState(minutes);
-      })
-      .catch(() => {
-        /* browser without Tauri keeps cache */
-      });
+    function reload() {
+      Promise.all([getAppCurrency(), getDisplayCurrency(), getFxEnabled(), getFxIntervalMin()])
+        .then(([book, display, fx, interval]) => {
+          if (!alive) return;
+          if (isCurrency(book)) {
+            saveCached(STORAGE_KEY, book);
+            setBookState(book);
+          }
+          if (isCurrency(display)) {
+            saveCached(DISPLAY_KEY, display);
+            setDisplayState(display);
+          }
+          saveCached(FX_KEY, fx ? "1" : "0");
+          setFxState(fx);
+          const minutes = isFxInterval(interval) ? interval : DEFAULT_FX_INTERVAL;
+          saveCached(FX_INTERVAL_KEY, String(minutes));
+          setFxIntervalState(minutes);
+        })
+        .catch(() => {
+          /* browser without Tauri keeps cache */
+        });
+    }
+    reload();
+    window.addEventListener(PROFILE_CHANGED, reload);
     return () => {
       alive = false;
+      window.removeEventListener(PROFILE_CHANGED, reload);
     };
   }, []);
 

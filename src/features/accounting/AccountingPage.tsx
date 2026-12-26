@@ -1,6 +1,9 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { InfoHover } from "../../components/InfoHover";
+import { NameWarehouseLink } from "../../components/NameWarehouseLink";
+import { SkuLink } from "../../components/SkuLink";
+import { FinanceStats } from "../../components/FinanceStats";
 import { StatusOk } from "../../components/StatusOk";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { useI18n, type MessageKey } from "../../i18n";
@@ -37,6 +40,7 @@ import {
   type AccountingDashboard,
   type AccountingDocRow,
   type AccountingPurchaseRow,
+  type AccountingDocLine,
   type AccountingSaleRow,
   type ActivityLimit,
   type Pit36Report,
@@ -266,6 +270,29 @@ export function AccountingPage() {
           ) : dash.alertLevel ? (
             <p className="app-ok">{t("acc.alert", { pct: String(dash.alertLevel) })}</p>
           ) : null}
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="app-card p-3">
+              <p className="app-muted inline-flex items-center gap-1 text-xs">
+                {t("acc.warehouseProfit")}
+                <InfoHover text={t("acc.warehouseProfitHint")} />
+              </p>
+              <p className="mt-1 font-semibold">{format(dash.warehouseProfitGrosze)}</p>
+            </div>
+            <div className="app-card p-3">
+              <p className="app-muted inline-flex items-center gap-1 text-xs">
+                {t("acc.taxRev")}
+                <InfoHover text={t("acc.taxRevHint")} />
+              </p>
+              <p className="mt-1 font-semibold">{format(dash.taxRevenueGrosze)}</p>
+            </div>
+            <div className="app-card p-3">
+              <p className="app-muted inline-flex items-center gap-1 text-xs">
+                {t("acc.taxIncome")}
+                <InfoHover text={t("acc.pitIncomeHint")} />
+              </p>
+              <p className="mt-1 font-semibold">{format(dash.taxIncomeGrosze)}</p>
+            </div>
+          </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {(
               [
@@ -299,34 +326,43 @@ export function AccountingPage() {
               <p className="mt-1 font-semibold">{dash.setsSold}</p>
             </div>
           </div>
-          <div className="app-card p-3">
-            <p className="app-muted text-sm">
-              {t("acc.usage", { pct: String(dash.usagePct), q: String(dash.quarter) })}
-            </p>
-            <div className="mt-2 h-3 overflow-hidden rounded bg-[var(--border)]">
-              <div
-                className="h-full bg-[var(--accent)]"
-                style={{ width: `${barPct}%` }}
-              />
+          <div className="grid gap-3 xl:grid-cols-4">
+            <FinanceStats metrics={["revenue", "result", "orders"]} />
+            <div className="app-card p-3">
+              <p className="app-muted text-sm">
+                {t("acc.usage", { pct: String(dash.usagePct), q: String(dash.quarter) })}
+              </p>
+              <div className="mt-2 h-3 overflow-hidden rounded bg-[var(--border)]">
+                <div
+                  className="h-full bg-[var(--accent)]"
+                  style={{ width: `${barPct}%` }}
+                />
+              </div>
             </div>
-          </div>
-          <div className="app-card p-3">
-            <p className="mb-2 text-sm font-medium">{t("acc.chart")}</p>
-            <div className="flex h-32 items-end gap-4">
-              <div
-                className="w-16 bg-[var(--accent)]"
-                style={{ height: `${chartH(dueYear)}%` }}
-                title={t("acc.yearDue")}
-              />
-              <div
-                className="w-16 bg-[color-mix(in_srgb,var(--text)_35%,transparent)]"
-                style={{ height: `${chartH(costsYear)}%` }}
-                title={t("acc.yearCosts")}
-              />
+            <div className="app-card p-3">
+              <p className="mb-2 text-sm font-medium">{t("acc.chart")}</p>
+              <div className="flex h-32 items-end gap-4">
+                <div
+                  className="w-16 bg-[var(--accent)]"
+                  style={{ height: `${chartH(dueYear)}%` }}
+                  title={t("acc.yearDue")}
+                />
+                <div
+                  className="w-16 bg-[color-mix(in_srgb,var(--text)_35%,transparent)]"
+                  style={{ height: `${chartH(costsYear)}%` }}
+                  title={t("acc.yearCosts")}
+                />
+              </div>
+              <p className="app-muted mt-2 text-xs">
+                {t("acc.yearDue")} · {t("acc.yearCosts")}
+              </p>
             </div>
-            <p className="app-muted mt-2 text-xs">
-              {t("acc.yearDue")} · {t("acc.yearCosts")}
-            </p>
+            <div className="app-card p-3">
+              <p className="app-muted text-xs">{t("acc.yearDue")}</p>
+              <p className="mt-1 font-semibold">{format(dash.yearDueGrosze)}</p>
+              <p className="app-muted mt-3 text-xs">{t("acc.yearCosts")}</p>
+              <p className="mt-1 font-semibold">{format(dash.yearTaxCostsGrosze)}</p>
+            </div>
           </div>
         </div>
       ) : null}
@@ -344,6 +380,7 @@ export function AccountingPage() {
                 <th className="px-3 py-2">{t("acc.buyer")}</th>
                 <th className="px-3 py-2">SKU</th>
                 <th className="px-3 py-2">{t("acc.set")}</th>
+                <th className="px-3 py-2">{t("acc.qty")}</th>
                 <th className="px-3 py-2">
                   <span className="inline-flex items-center gap-1">
                     {t("acc.due")}
@@ -405,8 +442,15 @@ export function AccountingPage() {
                       }}
                     />
                   </td>
-                  <td className="px-3 py-2">{row.sku}</td>
-                  <td className="px-3 py-2">{row.setName}</td>
+                  <td className="px-3 py-2">
+                    <DocSkuList lines={row.lines} fallbackSku={row.sku} fallbackName={row.setName} fallbackQty={row.qty} field="sku" />
+                  </td>
+                  <td className="px-3 py-2">
+                    <DocSkuList lines={row.lines} fallbackSku={row.sku} fallbackName={row.setName} fallbackQty={row.qty} field="name" />
+                  </td>
+                  <td className="px-3 py-2">
+                    <DocSkuList lines={row.lines} fallbackSku={row.sku} fallbackName={row.setName} fallbackQty={row.qty} field="qty" />
+                  </td>
                   <td className="px-3 py-2">{format(row.dueRevenueGrosze)}</td>
                   <td className="px-3 py-2">{format(row.taxRevenueGrosze)}</td>
                   <td className="px-3 py-2">
@@ -538,8 +582,12 @@ export function AccountingPage() {
                   </td>
                   <td className="px-3 py-2">{row.purchaseDate}</td>
                   <td className="px-3 py-2">{row.vendor ?? "—"}</td>
-                  <td className="px-3 py-2">{row.sku ?? "—"}</td>
-                  <td className="px-3 py-2">{row.setName ?? "—"}</td>
+                  <td className="px-3 py-2">
+                    <DocSkuList lines={row.lines} fallbackSku={row.sku ?? "—"} fallbackName={row.setName ?? "—"} fallbackQty={row.qty} field="sku" />
+                  </td>
+                  <td className="px-3 py-2">
+                    <DocSkuList lines={row.lines} fallbackSku={row.sku ?? "—"} fallbackName={row.setName ?? "—"} fallbackQty={row.qty} field="name" />
+                  </td>
                   <td className="px-3 py-2">
                     <input
                       className="app-input w-28"
@@ -551,7 +599,9 @@ export function AccountingPage() {
                       }}
                     />
                   </td>
-                  <td className="px-3 py-2">{row.qty}</td>
+                  <td className="px-3 py-2">
+                    <DocSkuList lines={row.lines} fallbackSku={row.sku ?? "—"} fallbackName={row.setName ?? "—"} fallbackQty={row.qty} field="qty" />
+                  </td>
                   <td className="px-3 py-2">{format(row.lineTotalGrosze)}</td>
                   <td className="px-3 py-2">
                     <input
@@ -1093,6 +1143,40 @@ export function AccountingPage() {
         </form>
       ) : null}
       {dialog}
+    </div>
+  );
+}
+
+function DocSkuList({
+  lines,
+  fallbackSku,
+  fallbackName,
+  fallbackQty,
+  field,
+}: {
+  lines: AccountingDocLine[] | undefined;
+  fallbackSku: string;
+  fallbackName: string;
+  fallbackQty: number;
+  field: "sku" | "name" | "qty";
+}) {
+  const rows =
+    lines && lines.length > 0
+      ? lines
+      : [{ sku: fallbackSku, name: fallbackName, qty: fallbackQty }];
+  return (
+    <div className="flex flex-col gap-1">
+      {rows.map((line) =>
+        field === "sku" ? (
+          <SkuLink key={`${line.sku}-${line.name}`} sku={line.sku} />
+        ) : field === "name" ? (
+          <NameWarehouseLink key={`${line.sku}-${line.name}`} sku={line.sku}>
+            {line.name}
+          </NameWarehouseLink>
+        ) : (
+          <span key={`${line.sku}-${line.name}`}>{line.qty}</span>
+        ),
+      )}
     </div>
   );
 }

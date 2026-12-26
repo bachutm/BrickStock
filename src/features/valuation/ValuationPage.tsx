@@ -11,6 +11,7 @@ import { PageBar } from "../../components/PageBar";
 import { StatusOk } from "../../components/StatusOk";
 import { InfoHover } from "../../components/InfoHover";
 import { PriceStamp } from "../../components/PriceStamp";
+import { NameWarehouseLink } from "../../components/NameWarehouseLink";
 import { SkuLink } from "../../components/SkuLink";
 import { loadPriceStamp } from "../../lib/priceFetchStamp";
 import { pageSlice } from "../../lib/useFitPage";
@@ -496,8 +497,13 @@ function ValuationGroup({
                       >
                         <SkuLink sku={item.productSku} productType={item.productType} />
                       </td>
-                      <td>
-                        <div>{item.productName}</div>
+                      <td
+                        onClick={(event) => event.stopPropagation()}
+                        onMouseDown={(event) => event.stopPropagation()}
+                      >
+                        <NameWarehouseLink inventoryItemId={item.id} sku={item.productSku}>
+                          {item.productName}
+                        </NameWarehouseLink>
                         {(item.blValueGrosze ?? 0) > 0 || (item.boValueGrosze ?? 0) > 0 ? (
                           <div className="app-muted mt-1 text-xs">
                             {(item.blValueGrosze ?? 0) > 0 ? (

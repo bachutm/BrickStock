@@ -57,6 +57,7 @@ export type SaleSummary = {
   reversedAt?: string | null;
   reverseNumber?: string | null;
   customerRating?: number | null;
+  itemCount?: number;
 };
 
 export type SaleGift = {
@@ -66,10 +67,19 @@ export type SaleGift = {
   productName: string;
 };
 
+export type SaleLine = {
+  inventoryItemId: number;
+  instanceNumber: string;
+  productSku: string;
+  productName: string;
+  salePriceGrosze: number;
+};
+
 export type SaleDetail = {
   sale: SaleSummary;
   customer: CustomerView | null;
   gifts?: SaleGift[];
+  lines?: SaleLine[];
 };
 
 export type SaleInput = {
@@ -85,6 +95,7 @@ export type SaleInput = {
   customerId: number | null;
   customer: CustomerDraft | null;
   giftInventoryItemIds?: number[];
+  extraItems?: { inventoryItemId: number; salePriceGrosze: number }[];
   paymentMethod?: string | null;
   shippingMethod?: string | null;
 };

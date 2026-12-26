@@ -85,4 +85,14 @@ export function applyTheme(resolved: ResolvedTheme): void {
   const root = document.documentElement;
   root.dataset.theme = next;
   root.style.colorScheme = next === "light" ? "light" : "dark";
+  root.style.background =
+    next === "light"
+      ? "#f5f5f7"
+      : next === "xmas"
+        ? "#14080c"
+        : next === "halloween"
+          ? "#1a1008"
+          : next === "starwars"
+            ? "#071422"
+            : "#0b1020";
 }
