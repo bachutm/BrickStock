@@ -63,6 +63,10 @@ export async function updateInventoryItem(
   return invoke<InventoryItem>("update_inventory_item", { id, input });
 }
 
+export async function markPurchaseReceivedFree(purchaseId: number): Promise<void> {
+  return invoke<void>("mark_purchase_received_free", { purchaseId });
+}
+
 export async function listItemPriceHistory(
   inventoryItemId: number,
 ): Promise<PriceHistoryRow[]> {

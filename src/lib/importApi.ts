@@ -19,11 +19,13 @@ export async function importKlockoradarCsv(
   path: string,
   locationId?: number | null,
   mode: ListMode = "stock",
+  receivedFree = false,
 ): Promise<ImportResult> {
   return invoke<ImportResult>("import_klockoradar_csv", {
     path,
     locationId: locationId ?? null,
     mode,
+    receivedFree,
   });
 }
 
@@ -53,11 +55,13 @@ export async function importRebrickableCsv(
   path: string,
   locationId?: number | null,
   mode: ListMode = "stock",
+  receivedFree = false,
 ): Promise<ImportResult> {
   return invoke<ImportResult>("import_rebrickable_csv", {
     path,
     locationId: locationId ?? null,
     mode,
+    receivedFree,
   });
 }
 
@@ -79,11 +83,13 @@ export async function importBricklinkXml(
   path: string,
   locationId?: number | null,
   mode: ListMode = "stock",
+  receivedFree = false,
 ): Promise<ImportResult> {
   return invoke<ImportResult>("import_bricklink_xml", {
     path,
     locationId: locationId ?? null,
     mode,
+    receivedFree,
   });
 }
 

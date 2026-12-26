@@ -10,6 +10,7 @@ import { useI18n, type MessageKey } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { useDataReload } from "../../lib/dataEvents";
 import { useMoney } from "../../lib/CurrencyProvider";
+import { compactDocLines } from "../../lib/docSkuList";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
 import {
   COST_CATEGORIES,
@@ -116,7 +117,7 @@ export function AccountingPage() {
   const [newDocType, setNewDocType] = useState("other");
   const [config, setConfig] = useState<AccountingConfig | null>(null);
   const [query, setQuery] = useState("");
-  const [includeWanted, setIncludeWanted] = useState(false);
+  const [profitScope, setProfitScope] = useState<"stock" | "stockWanted" | "wanted">("stock");
   const [simSku, setSimSku] = useState("");
   const [simPrice, setSimPrice] = useState("");
   const [targetProfit, setTargetProfit] = useState("");
@@ -144,7 +145,11 @@ export function AccountingPage() {
         listAccountingSales({ fromDate: from, toDate: to, query: query || undefined, limit: 200 }),
         listAccountingPurchases({ fromDate: from, toDate: to, query: query || undefined, limit: 200 }),
         listAccountingCosts({ fromDate: from, toDate: to, limit: 200 }),
-        fetchProfitability(query || undefined, includeWanted),
+        fetchProfitability(
+          query || undefined,
+          profitScope === "stockWanted",
+          profitScope === "wanted",
+        ),
         listActivityLimits(),
         listAccountingDocs(),
       ]);
@@ -160,7 +165,7 @@ export function AccountingPage() {
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [from, to, query, includeWanted]);
+  }, [from, to, query, profitScope]);
 
   useEffect(() => {
     void load();
@@ -369,7 +374,7 @@ export function AccountingPage() {
 
       {tab === "sales" ? (
         <div className="app-card overflow-auto p-0">
-          <table className="w-full min-w-[70rem] text-left text-sm">
+          <table className="w-full min-w-[70rem] text-left text-sm align-top">
             <thead>
               <tr className="app-muted border-b border-[var(--border)]">
                 <th className="px-3 py-2">ID</th>
@@ -535,7 +540,7 @@ export function AccountingPage() {
               {t("acc.deleteAll")}
             </button>
           </div>
-          <table className="w-full min-w-[60rem] text-left text-sm">
+          <table className="w-full min-w-[60rem] text-left text-sm align-top">
             <thead>
               <tr className="app-muted border-b border-[var(--border)]">
                 <th className="px-3 py-2">
@@ -815,12 +820,18 @@ export function AccountingPage() {
               onChange={(e) => setQuery(e.target.value)}
             />
             <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={includeWanted}
-                onChange={(e) => setIncludeWanted(e.target.checked)}
-              />
-              {t("acc.includeWanted")}
+              <span className="app-muted">{t("acc.profitScope")}</span>
+              <select
+                className="app-input"
+                value={profitScope}
+                onChange={(e) =>
+                  setProfitScope(e.target.value as "stock" | "stockWanted" | "wanted")
+                }
+              >
+                <option value="stock">{t("acc.profitScope.stock")}</option>
+                <option value="stockWanted">{t("acc.includeWanted")}</option>
+                <option value="wanted">{t("acc.profitScope.wanted")}</option>
+              </select>
             </label>
           </div>
           <div className="app-card overflow-auto p-0">
@@ -1160,13 +1171,18 @@ function DocSkuList({
   fallbackQty: number;
   field: "sku" | "name" | "qty";
 }) {
+  const { t } = useI18n();
   const rows =
     lines && lines.length > 0
       ? lines
       : [{ sku: fallbackSku, name: fallbackName, qty: fallbackQty }];
+  const compact = compactDocLines(rows);
+  if (field === "qty" && compact.extra > 0) {
+    return <span>{fallbackQty}</span>;
+  }
   return (
     <div className="flex flex-col gap-1">
-      {rows.map((line) =>
+      {compact.shown.map((line) =>
         field === "sku" ? (
           <SkuLink key={`${line.sku}-${line.name}`} sku={line.sku} />
         ) : field === "name" ? (
@@ -1177,6 +1193,9 @@ function DocSkuList({
           <span key={`${line.sku}-${line.name}`}>{line.qty}</span>
         ),
       )}
+      {compact.extra > 0 && field !== "qty" ? (
+        <span className="app-muted">{t("acc.moreLines", { n: compact.extra })}</span>
+      ) : null}
     </div>
   );
 }

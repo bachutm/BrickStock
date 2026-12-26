@@ -497,6 +497,14 @@ pub fn on_purchase_created(conn: &Connection, purchase_id: i64) -> Result<(), Db
     audit(conn, "purchase", purchase_id, "create", None)
 }
 
+pub fn resync_purchase_snapshot(conn: &Connection, purchase_id: i64) -> Result<(), DbError> {
+    conn.execute(
+        "DELETE FROM accounting_purchases WHERE purchase_id = ?1",
+        [purchase_id],
+    )?;
+    insert_purchase_snapshot(conn, purchase_id)
+}
+
 fn insert_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> {
     let exists: i64 = conn.query_row(
         "SELECT COUNT(*) FROM accounting_sales WHERE sale_id = ?1",
@@ -1604,6 +1612,7 @@ pub fn profitability(
     conn: &Connection,
     query: Option<&str>,
     include_wanted: bool,
+    wanted_only: bool,
 ) -> Result<Vec<ProfitabilityRow>, DbError> {
     backfill(conn)?;
     let mut sql = "
@@ -1618,7 +1627,7 @@ pub fn profitability(
                    (SELECT SUM(si.sale_price_grosze) / NULLIF(COUNT(*), 0) FROM sale_items si
                     JOIN inventory_items i2 ON i2.id = si.inventory_item_id
                     WHERE i2.product_id = p.id),
-                   CASE WHEN ?1 = 1 AND p.wanted = 1
+                   CASE WHEN (?1 = 1 OR ?2 = 1) AND p.wanted = 1
                         THEN COALESCE(NULLIF(p.bl_price_grosze, 0), NULLIF(p.bo_price_grosze, 0))
                    END,
                    0
@@ -1637,18 +1646,22 @@ pub fn profitability(
                          WHERE i2.product_id = p.id), 0)
         FROM products p
         WHERE (
-            EXISTS (SELECT 1 FROM inventory_items i WHERE i.product_id = p.id)
-            OR (?1 = 1 AND p.wanted = 1)
+            (?2 = 1 AND p.wanted = 1)
+            OR (?2 = 0 AND (
+                EXISTS (SELECT 1 FROM inventory_items i WHERE i.product_id = p.id)
+                OR (?1 = 1 AND p.wanted = 1)
+            ))
         )
     "
     .to_string();
     if query.is_some() {
-        sql.push_str(" AND (p.sku LIKE ?2 OR p.name LIKE ?2)");
+        sql.push_str(" AND (p.sku LIKE ?3 OR p.name LIKE ?3)");
     }
     sql.push_str(" ORDER BY p.sku LIMIT 200");
     let mut stmt = conn.prepare(&sql)?;
     let like = query.map(|q| format!("%{q}%"));
     let include = i64::from(include_wanted);
+    let only = i64::from(wanted_only);
     let mapper = |row: &rusqlite::Row<'_>| -> rusqlite::Result<ProfitabilityRow> {
         let purchase: i64 = row.get(2)?;
         let sale: i64 = row.get(3)?;
@@ -1677,11 +1690,11 @@ pub fn profitability(
     };
     let mut rows = Vec::new();
     if let Some(q) = like.as_deref() {
-        for row in stmt.query_map(params![include, q], mapper)? {
+        for row in stmt.query_map(params![include, only, q], mapper)? {
             rows.push(row?);
         }
     } else {
-        for row in stmt.query_map(params![include], mapper)? {
+        for row in stmt.query_map(params![include, only], mapper)? {
             rows.push(row?);
         }
     }
@@ -1689,7 +1702,7 @@ pub fn profitability(
 }
 
 pub fn simulate_price(conn: &Connection, input: &PriceSimInput) -> Result<ProfitabilityRow, DbError> {
-    let mut rows = profitability(conn, Some(&input.sku), true)?;
+    let mut rows = profitability(conn, Some(&input.sku), true, false)?;
     let mut row = rows
         .drain(..)
         .find(|r| r.sku.eq_ignore_ascii_case(input.sku.trim()))
@@ -3055,7 +3068,7 @@ mod tests {
             }
             let sales = list_sales(conn, Some("2026-01-01"), Some("2026-12-31"), None, 200, 0)?;
             let purchases = list_purchases(conn, Some("2026-01-01"), Some("2026-12-31"), None, 200)?;
-            let profit = profitability(conn, None, false)?;
+            let profit = profitability(conn, None, false, false)?;
             let dash = dashboard(conn, "2026-01-01", "2026-12-31")?;
             assert_eq!(sales.len(), 10);
             assert_eq!(purchases.len(), 12);
@@ -3176,6 +3189,67 @@ mod tests {
             assert!(xml.contains("X-Wing | Bonsai"));
             assert!(xml.contains("zakupy"));
             assert!(xml.contains("Smyths"));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn profitability_can_show_wishlist_only() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let stock_id = seed_product(conn);
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("Smyths".into()),
+                    purchase_date: "2026-01-10".into(),
+                    order_number: None,
+                    extra_costs_grosze: 0,
+                    notes: None,
+                    location_id: Some(1),
+                    condition_label: None,
+                    lines: vec![PurchaseLineInput {
+                        product_id: stock_id,
+                        quantity: 1,
+                        unit_costs_grosze: vec![20_000],
+                    }],
+                })
+                .unwrap(),
+            )?;
+            let wanted_id = insert_product(
+                conn,
+                &validate_product_input(&ProductInput {
+                    sku: "10281".into(),
+                    name: "Bonsai".into(),
+                    product_type: "SET".into(),
+                    series: None,
+                    release_year: None,
+                    piece_count: None,
+                    image_path: None,
+                    description: None,
+                    notes: None,
+                    wanted: true,
+                    wanted_price_grosze: Some(15_000),
+                    wanted_qty: Some(1),
+                })
+                .unwrap(),
+            )?;
+            crate::db::products::mark_wanted(conn, wanted_id, true, Some(15_000))?;
+            conn.execute(
+                "UPDATE products SET bl_price_grosze = 22_000 WHERE id = ?1",
+                [wanted_id],
+            )?;
+            let stock = profitability(conn, None, false, false)?;
+            assert_eq!(stock.iter().map(|row| row.sku.as_str()).collect::<Vec<_>>(), vec!["75301"]);
+            let both = profitability(conn, None, true, false)?;
+            assert_eq!(both.len(), 2);
+            let only = profitability(conn, None, false, true)?;
+            assert_eq!(only.len(), 1);
+            assert_eq!(only[0].sku, "10281");
+            assert_eq!(only[0].purchase_grosze, 15_000);
+            assert_eq!(only[0].sale_grosze, 22_000);
             Ok(())
         })
         .unwrap();

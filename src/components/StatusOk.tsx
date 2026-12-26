@@ -7,10 +7,12 @@ export function StatusOk({
   text,
   onClose,
   className = "",
+  tone = "ok",
 }: {
   text: string | null;
   onClose: () => void;
   className?: string;
+  tone?: "ok" | "error";
 }) {
   const { t } = useI18n();
   const closeRef = useRef(onClose);
@@ -22,7 +24,7 @@ export function StatusOk({
   }, [text]);
   if (!text) return null;
   return (
-    <p className={`app-ok app-ok-toast ${className}`.trim()}>
+    <p className={`${tone === "error" ? "app-error" : "app-ok"} app-ok-toast ${className}`.trim()}>
       <span>{text}</span>
       <button type="button" className="app-ok-close" aria-label={t("common.close")} onClick={onClose}>
         ×

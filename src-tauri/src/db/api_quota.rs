@@ -7,12 +7,16 @@ use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const API_QUOTA_KEY: &str = "api.request_quota";
+pub const API_QUOTA_CAP_KEY: &str = "api.quota_cap_pct";
+pub const API_QUOTA_QUEUE_KEY: &str = "api.quota_queue";
 
 /// Soft limit / dobę (UTC). Po wyczerpaniu blokada do północy UTC.
 pub const LIMIT_BRICKLINK: i64 = 4_000;
 pub const LIMIT_BRICKOWL: i64 = 1_000;
 pub const LIMIT_REBRICKABLE: i64 = 1_000;
 const WARN_PCT: i64 = 85;
+const CAP_PCT_DEFAULT: i64 = 100;
+const CAP_PCT_MIN: i64 = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiProvider {
@@ -69,6 +73,25 @@ pub struct QuotaStatus {
     pub blocked: bool,
     pub resets_at_unix: i64,
     pub resets_in_secs: i64,
+    pub cap_pct: i64,
+    pub cap: i64,
+    pub over_cap: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaQueue {
+    #[serde(default)]
+    pub queued_day: String,
+    #[serde(default)]
+    pub kinds: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaQueueStatus {
+    pub kinds: Vec<String>,
+    pub ready: bool,
 }
 
 fn utc_day() -> String {
@@ -134,13 +157,35 @@ fn refresh_day(bucket: &mut DayBucket) {
     }
 }
 
-fn status_from(provider: ApiProvider, count: i64) -> QuotaStatus {
+pub fn clamp_cap_pct(pct: i64) -> i64 {
+    pct.clamp(CAP_PCT_MIN, 100)
+}
+
+pub fn cap_limit(limit: i64, pct: i64) -> i64 {
+    ((limit * clamp_cap_pct(pct)) / 100).max(1)
+}
+
+pub fn get_cap_pct(conn: &Connection) -> Result<i64, DbError> {
+    Ok(match get_setting(conn, API_QUOTA_CAP_KEY)?.as_deref() {
+        Some(raw) => clamp_cap_pct(raw.parse::<i64>().unwrap_or(CAP_PCT_DEFAULT)),
+        None => CAP_PCT_DEFAULT,
+    })
+}
+
+pub fn set_cap_pct(conn: &Connection, pct: i64) -> Result<i64, DbError> {
+    let pct = clamp_cap_pct(pct);
+    set_setting(conn, API_QUOTA_CAP_KEY, &pct.to_string())?;
+    Ok(pct)
+}
+
+fn status_from(provider: ApiProvider, count: i64, cap_pct: i64) -> QuotaStatus {
     let limit = provider.limit();
     let remaining = (limit - count).max(0);
     let resets_at_unix = next_utc_midnight_unix();
     let resets_in_secs = (resets_at_unix - now_unix()).max(0);
     let blocked = count >= limit;
     let warn = !blocked && count * 100 >= limit * WARN_PCT;
+    let cap = cap_limit(limit, cap_pct);
     QuotaStatus {
         provider: provider.as_str().into(),
         count,
@@ -150,6 +195,9 @@ fn status_from(provider: ApiProvider, count: i64) -> QuotaStatus {
         blocked,
         resets_at_unix,
         resets_in_secs,
+        cap_pct: clamp_cap_pct(cap_pct),
+        cap,
+        over_cap: count >= cap,
     }
 }
 
@@ -159,7 +207,7 @@ pub fn status(conn: &Connection, provider: ApiProvider) -> Result<QuotaStatus, D
     refresh_day(b);
     let count = b.count;
     save(conn, &store)?;
-    Ok(status_from(provider, count))
+    Ok(status_from(provider, count, get_cap_pct(conn)?))
 }
 
 pub fn status_all(conn: &Connection) -> Result<Vec<QuotaStatus>, DbError> {
@@ -177,7 +225,7 @@ pub fn consume(conn: &Connection, provider: ApiProvider) -> Result<QuotaStatus, 
     refresh_day(b);
     let limit = provider.limit();
     if b.count >= limit {
-        let st = status_from(provider, b.count);
+        let st = status_from(provider, b.count, get_cap_pct(conn)?);
         return Err(DbError::Business(format!(
             "Limit API {} wyczerpany ({}/{}). Odblokowanie ~za {} min (północ UTC).",
             provider.as_str(),
@@ -189,5 +237,84 @@ pub fn consume(conn: &Connection, provider: ApiProvider) -> Result<QuotaStatus, 
     b.count += 1;
     let count = b.count;
     save(conn, &store)?;
-    Ok(status_from(provider, count))
+    Ok(status_from(provider, count, get_cap_pct(conn)?))
+}
+
+fn clean_kinds(kinds: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for kind in kinds {
+        let kind = kind.trim();
+        if matches!(kind, "prices" | "photos" | "sku") && !out.iter().any(|item| item == kind) {
+            out.push(kind.to_string());
+        }
+    }
+    out
+}
+
+pub fn get_queue(conn: &Connection) -> Result<QuotaQueueStatus, DbError> {
+    let raw = get_setting(conn, API_QUOTA_QUEUE_KEY)?.unwrap_or_else(|| "{}".into());
+    let stored: QuotaQueue = serde_json::from_str(&raw).unwrap_or_default();
+    let kinds = clean_kinds(&stored.kinds);
+    let today = utc_day();
+    Ok(QuotaQueueStatus {
+        ready: !kinds.is_empty() && stored.queued_day != today,
+        kinds,
+    })
+}
+
+pub fn set_queue(conn: &Connection, kinds: &[String]) -> Result<QuotaQueueStatus, DbError> {
+    let kinds = clean_kinds(kinds);
+    if kinds.is_empty() {
+        return clear_queue(conn);
+    }
+    let stored = QuotaQueue {
+        queued_day: utc_day(),
+        kinds,
+    };
+    set_setting(
+        conn,
+        API_QUOTA_QUEUE_KEY,
+        &serde_json::to_string(&stored).unwrap_or_else(|_| "{}".into()),
+    )?;
+    get_queue(conn)
+}
+
+pub fn clear_queue(conn: &Connection) -> Result<QuotaQueueStatus, DbError> {
+    set_setting(conn, API_QUOTA_QUEUE_KEY, "{}")?;
+    get_queue(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+
+    #[test]
+    fn cap_limit_uses_percent_of_hard_limit() {
+        assert_eq!(cap_limit(4_000, 70), 2_800);
+        assert_eq!(cap_limit(1_000, 70), 700);
+        assert_eq!(clamp_cap_pct(40), 50);
+        assert_eq!(clamp_cap_pct(140), 100);
+    }
+
+    #[test]
+    fn queue_waits_until_next_utc_day() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            set_queue(conn, &["prices".into(), "photos".into(), "nope".into()])?;
+            let queued = get_queue(conn)?;
+            assert_eq!(queued.kinds, vec!["prices", "photos"]);
+            assert!(!queued.ready);
+            set_setting(
+                conn,
+                API_QUOTA_QUEUE_KEY,
+                r#"{"queuedDay":"2000-01-01","kinds":["sku"]}"#,
+            )?;
+            let ready = get_queue(conn)?;
+            assert_eq!(ready.kinds, vec!["sku"]);
+            assert!(ready.ready);
+            Ok(())
+        })
+        .unwrap();
+    }
 }

@@ -2,31 +2,52 @@ import { useCallback, useEffect, useState, type MouseEvent } from "react";
 import {
   getInventoryPhoto,
   listInventoryPhotos,
+  readCatalogImage,
 } from "../lib/inventoryApi";
+import { catalogSrc } from "../lib/catalogSrc";
 import { fileSrc } from "../lib/fileSrc";
 
 type Props = {
   inventoryItemId: number;
+  productSku?: string;
   productImagePath?: string | null;
   photoCount: number;
+  onZoom?: (src: string) => void;
 };
 
 export function StockPhotoThumb({
   inventoryItemId,
+  productSku,
   productImagePath,
   photoCount,
+  onZoom,
 }: Props) {
-  const skuSrc = fileSrc(productImagePath);
+  const protocolSrc = catalogSrc(productSku) ?? fileSrc(productImagePath);
+  const [skuSrc, setSkuSrc] = useState<string | null>(protocolSrc);
   const [userSrcs, setUserSrcs] = useState<string[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    setSkuSrc(catalogSrc(productSku) ?? fileSrc(productImagePath));
     setUserSrcs([]);
     setLoaded(false);
     setIndex(0);
-  }, [inventoryItemId, productImagePath, photoCount]);
+  }, [inventoryItemId, productImagePath, productSku, photoCount]);
+
+  const loadCatalogFallback = useCallback(async (): Promise<string | null> => {
+    if (!productSku) return fileSrc(productImagePath);
+    try {
+      const catalog = await readCatalogImage(productSku);
+      if (!catalog) return fileSrc(productImagePath);
+      const src = `data:${catalog.mimeType};base64,${catalog.dataBase64}`;
+      setSkuSrc(src);
+      return src;
+    } catch {
+      return fileSrc(productImagePath);
+    }
+  }, [productImagePath, productSku]);
 
   const ensureUser = useCallback(async (): Promise<string[]> => {
     if (loaded || photoCount < 1 || busy) return userSrcs;
@@ -48,21 +69,29 @@ export function StockPhotoThumb({
 
   async function onClick(event: MouseEvent) {
     event.stopPropagation();
-    const had = (skuSrc ? 1 : 0) + userSrcs.length;
+    let catalog = skuSrc;
+    if (!catalog && productSku) {
+      catalog = await loadCatalogFallback();
+    }
     let user = userSrcs;
     if (!loaded && photoCount > 0) {
       user = await ensureUser();
     }
-    const count = (skuSrc ? 1 : 0) + user.length;
-    if (count <= 1) {
-      setIndex(0);
+    const slides: string[] = [];
+    if (catalog) slides.push(catalog);
+    slides.push(...user);
+    if (slides.length === 0) return;
+    const current = slides[Math.min(index, slides.length - 1)] ?? slides[0]!;
+    if (onZoom) {
+      onZoom(current);
+      if (slides.length > 1) {
+        setIndex((prev) => (prev + 1) % slides.length);
+      }
       return;
     }
-    if (had === 0) {
-      setIndex(0);
-      return;
+    if (slides.length > 1) {
+      setIndex((prev) => (prev + 1) % slides.length);
     }
-    setIndex((prev) => (prev + 1) % count);
   }
 
   const slides: string[] = [];
@@ -71,18 +100,27 @@ export function StockPhotoThumb({
   const current = slides[Math.min(index, Math.max(slides.length - 1, 0))];
 
   if (!current) {
-    return <span className="stock-thumb stock-thumb-empty" aria-hidden />;
-  }
-
-  const canCycle = (skuSrc ? 1 : 0) + Math.max(photoCount, userSrcs.length) > 1;
-
-  if (!canCycle) {
-    return <img src={current} alt="" className="stock-thumb" />;
+    if (!productImagePath && !productSku && photoCount < 1) {
+      return <span className="stock-thumb stock-thumb-empty" aria-hidden />;
+    }
+    return (
+      <button type="button" className="stock-thumb-btn" onClick={(e) => void onClick(e)}>
+        <span className="stock-thumb stock-thumb-empty" aria-hidden />
+      </button>
+    );
   }
 
   return (
     <button type="button" className="stock-thumb-btn" onClick={(e) => void onClick(e)}>
-      <img src={current} alt="" className="stock-thumb" />
+      <img
+        src={current}
+        alt=""
+        className="stock-thumb"
+        onError={() => {
+          if (skuSrc?.startsWith("data:")) return;
+          void loadCatalogFallback();
+        }}
+      />
     </button>
   );
 }

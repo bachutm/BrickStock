@@ -26,6 +26,25 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+export async function latestGithubDownloadUrl(): Promise<string> {
+  try {
+    const release = await fetch(`${API}/releases/latest`, { headers: HEADERS });
+    if (!release.ok) return GITHUB_URL;
+    const data = (await release.json()) as {
+      html_url?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string }>;
+    };
+    const asset = (data.assets ?? []).find((row) =>
+      String(row.name ?? "")
+        .toLowerCase()
+        .endsWith(".appimage"),
+    );
+    return asset?.browser_download_url || data.html_url || GITHUB_URL;
+  } catch {
+    return GITHUB_URL;
+  }
+}
+
 export async function checkGithubUpdate(): Promise<GithubUpdate> {
   try {
     const release = await fetch(`${API}/releases/latest`, { headers: HEADERS });

@@ -1,3 +1,6 @@
+import changelogDe from "./app-changelog.de.txt?raw";
+import changelogEn from "./app-changelog.en.txt?raw";
+import changelogPl from "./app-changelog.pl.txt?raw";
 import { APP_VERSION } from "./appMeta";
 import { compareSemver, GITHUB_REPO } from "./githubUpdate";
 import type { Locale } from "../i18n/locale";
@@ -6,6 +9,12 @@ const RELEASE_SECTION: Record<Locale, string> = {
   pl: "Polski",
   en: "English",
   de: "Deutsch",
+};
+
+const BUNDLED_CHANGELOG: Record<Locale, string> = {
+  pl: changelogPl,
+  en: changelogEn,
+  de: changelogDe,
 };
 
 const SEEN_KEY = "lego-warehouse-seen-version";
@@ -29,17 +38,35 @@ export function parseChangelog(raw: string): ChangelogEntry[] {
   });
 }
 
+function notesIfVersioned(text: string): string | null {
+  const trimmed = text.trim();
+  if (!/^v\d/m.test(trimmed)) return null;
+  return trimmed;
+}
+
 export function extractReleaseNotes(body: string, locale: Locale): string | null {
   const title = RELEASE_SECTION[locale];
-  const match = body.match(
+  const details = body.match(
     new RegExp(`<details>\\s*<summary>\\s*${title}\\s*</summary>([\\s\\S]*?)</details>`, "i"),
   );
-  const text = match?.[1]?.trim() ?? "";
-  if (!/^v\d/m.test(text)) return null;
-  return text;
+  const fromDetails = notesIfVersioned(details?.[1] ?? "");
+  if (fromDetails) return fromDetails;
+
+  const others = Object.values(RELEASE_SECTION)
+    .filter((name) => name !== title)
+    .join("|");
+  const heading = body.match(
+    new RegExp(
+      `(?:^|\\n)\\s*${title}\\s*\\n([\\s\\S]*?)(?=\\n\\s*(?:${others})\\s*(?:\\n|$)|$)`,
+      "i",
+    ),
+  );
+  return notesIfVersioned(heading?.[1] ?? "");
 }
 
 async function loadBundledChangelog(locale: Locale): Promise<ChangelogEntry[]> {
+  const raw = (BUNDLED_CHANGELOG[locale] ?? BUNDLED_CHANGELOG.en).trim();
+  if (raw) return parseChangelog(raw);
   const res = await fetch(`/app-changelog.${locale}.txt`);
   if (!res.ok && locale !== "en") {
     const fallback = await fetch("/app-changelog.en.txt");

@@ -155,8 +155,11 @@ pub fn profitability(
     db: &Database,
     query: Option<String>,
     include_wanted: bool,
+    wanted_only: bool,
 ) -> Result<Vec<ProfitabilityRow>, AccountingServiceError> {
-    Ok(db.with_conn(|conn| accounting::profitability(conn, query.as_deref(), include_wanted))?)
+    Ok(db.with_conn(|conn| {
+        accounting::profitability(conn, query.as_deref(), include_wanted, wanted_only)
+    })?)
 }
 
 pub fn simulate_price(

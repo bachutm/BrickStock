@@ -1,3 +1,33 @@
+v0.1.6 — 2026-12-26
+
+Neu seit 0.1.5:
+
+Lager und Fotos
+- SKU-Bilder laden von der Platte, ohne die Liste zu blockieren
+- Die Wunschliste zeigt wieder Fotos
+- Fotovorschau im Bestand und auf der Stückkarte
+- Die Fotozahl zählt auch das Katalogbild
+- Wareneingang und Import: „gratis“, wenn Kaufpreis 0 gewollt ist
+- Übersicht: Gewinn für ein Lager. Fehlender Preis ist nicht 0
+
+Sicherungen und Start
+- ZIP speichert Profil, Aussehen und Buchbelege
+- Erster Start: leer beginnen oder ZIP zurückspielen
+
+Downloads
+- Tageslimit API 50–100%
+- Die Downloadleiste lässt sich einklappen. Restzeit ist sichtbar
+- Download-Symbol neben dem Profil
+- GitHub: jetzt prüfen und erneut laden
+
+Historie und Buch
+- CSV-Import in der Historie hat eine Belegvorschau
+- Rentabilität: nur Lager, Lager plus Wunschliste, oder nur Wunschliste
+- Ein großer CSV-Einkauf dehnt die Buchtabelle nicht mehr
+
+Einstellungen
+- Pfad von Datenbank, Schlüssel, Sicherungen und Bildern öffnet den Ordner
+
 v0.1.5 — 2026-12-26
 
 Neu seit 0.1.4:

@@ -1,3 +1,33 @@
+v0.1.6 — 2026-12-26
+
+New since 0.1.5:
+
+Stock and photos
+- SKU pictures load from disk without freezing the list
+- The wish list shows photos again
+- Photo preview in stock and on the piece card
+- The photo count also includes the catalog picture
+- Receipt and import: “free” when a 0 purchase price is intentional
+- Dashboard: profit for one warehouse. A missing price is not 0
+
+Backups and first run
+- ZIP saves the profile, look and ledger documents
+- First run: start empty or restore a ZIP
+
+Downloads
+- Daily API cap 50–100%
+- The download bar can shrink. Time left is shown
+- Download icon by the profile
+- GitHub: check now and download again
+
+History and ledger
+- A CSV import in History has a document preview
+- Profitability: stock only, stock plus wish list, or wish list only
+- A large CSV purchase no longer stretches the ledger table
+
+Settings
+- The database, key, backup and picture paths open the folder
+
 v0.1.5 — 2026-12-26
 
 New since 0.1.4:

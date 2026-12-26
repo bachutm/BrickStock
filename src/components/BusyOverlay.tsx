@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "../i18n";
 
 export function BusyOverlay({
   title,
@@ -21,27 +23,39 @@ export function BusyOverlay({
   onCancel?: () => void;
   cancelLabel?: string;
 }) {
+  const { t } = useI18n();
+  const [minimized, setMinimized] = useState(false);
+  const dock = !blocking || minimized;
   const pct =
     total != null && total > 0
       ? Math.min(100, Math.round((Math.max(0, current ?? 0) / total) * 100))
       : null;
   return createPortal(
     <div
-      className={blocking ? "api-busy-overlay" : "api-busy-dock"}
+      className={dock ? "api-busy-dock" : "api-busy-overlay"}
       role="status"
       aria-live="polite"
     >
-      <div className="app-card w-full max-w-md p-5">
-        <p className="font-medium">{title}</p>
-        {detail ? <p className="app-muted mt-2 text-sm">{detail}</p> : null}
-        {queueLabel ? <p className="app-muted mt-1 text-sm">{queueLabel}</p> : null}
+      <div className={minimized ? "app-card api-busy-min" : "app-card w-full max-w-md p-5"}>
+        <div className="api-busy-head">
+          <p className="font-medium">{title}</p>
+          <button
+            type="button"
+            className="app-btn app-btn-secondary api-busy-toggle"
+            onClick={() => setMinimized((value) => !value)}
+          >
+            {minimized ? t("api.expand") : t("api.minimize")}
+          </button>
+        </div>
+        {minimized ? null : detail ? <p className="app-muted mt-2 text-sm">{detail}</p> : null}
+        {minimized ? null : queueLabel ? <p className="app-muted mt-1 text-sm">{queueLabel}</p> : null}
         {etaLabel ? <p className="app-muted mt-1 text-sm">{etaLabel}</p> : null}
         {pct != null ? (
-          <div className="api-progress mt-4" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+          <div className={minimized ? "api-progress" : "api-progress mt-4"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
             <div className="api-progress-bar" style={{ width: `${pct}%` }} />
           </div>
         ) : (
-          <div className="api-progress mt-4">
+          <div className={minimized ? "api-progress" : "api-progress mt-4"}>
             <div className="api-progress-bar is-wait" />
           </div>
         )}
@@ -51,7 +65,7 @@ export function BusyOverlay({
             className="app-btn app-btn-secondary mt-4"
             onClick={onCancel}
           >
-            {cancelLabel ?? "Cancel"}
+            {cancelLabel ?? t("api.cancel")}
           </button>
         ) : null}
       </div>

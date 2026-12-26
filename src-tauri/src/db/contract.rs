@@ -389,7 +389,7 @@ fn contract_vectors_match_desktop() {
             [sale_id],
             |row| row.get(0),
         )?;
-        let dash = dashboard_stats(conn)?;
+        let dash = dashboard_stats(conn, None)?;
         let undo_moves: i64 = conn.query_row(
             "SELECT COUNT(*) FROM stock_movements
              WHERE movement_type = ?1 AND reference_type = ?2 AND reference_id = ?3",

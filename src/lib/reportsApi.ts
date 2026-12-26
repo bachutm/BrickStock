@@ -6,8 +6,12 @@ import type {
   WarehouseReportRow,
 } from "../types/reports";
 
-export async function fetchDashboardStats(): Promise<DashboardStats> {
-  return invoke<DashboardStats>("dashboard_stats");
+export async function fetchDashboardStats(
+  locationId?: number | null,
+): Promise<DashboardStats> {
+  return invoke<DashboardStats>("dashboard_stats", {
+    locationId: locationId ?? null,
+  });
 }
 
 export type ReportPriceSource = "stored" | "bricklink" | "brickowl";

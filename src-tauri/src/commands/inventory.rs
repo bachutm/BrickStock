@@ -80,6 +80,15 @@ pub fn update_inventory_item(
 }
 
 #[tauri::command]
+pub fn mark_purchase_received_free(
+    db: State<'_, Database>,
+    purchase_id: i64,
+) -> Result<(), CommandError> {
+    db.with_conn(|conn| crate::db::inventory::mark_purchase_received_free(conn, purchase_id))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn delete_inventory_item(db: State<'_, Database>, id: i64) -> Result<(), CommandError> {
     Ok(inventory::delete_inventory_item(&db, id)?)
 }

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { entriesSince, extractReleaseNotes, parseChangelog, pickChangelog } from "./changelog";
 
@@ -41,6 +42,39 @@ v0.1.4 — 2026-12-17
     expect(extractReleaseNotes("brak sekcji", "pl")).toBeNull();
   });
 
+  it("reads GitHub headings without details tags", () => {
+    const body = ` 
+ Polski 
+
+v0.1.5 — 2026-12-26
+
+Co doszło od 0.1.4:
+
+- Profile
+
+ English 
+
+v0.1.5 — 2026-12-26
+
+New since 0.1.4:
+
+- Profiles
+
+ Deutsch 
+
+v0.1.5 — 2026-12-26
+
+Neu seit 0.1.4:
+
+- Profile
+`;
+    expect(extractReleaseNotes(body, "pl")).toContain("Co doszło");
+    expect(extractReleaseNotes(body, "pl")).not.toContain("New since");
+    expect(extractReleaseNotes(body, "en")).toContain("New since");
+    expect(extractReleaseNotes(body, "en")).not.toContain("Neu seit");
+    expect(extractReleaseNotes(body, "de")).toContain("Neu seit");
+  });
+
   it("filters newer than last seen", () => {
     const entries = parseChangelog(SAMPLE);
     expect(entriesSince(entries, "0.1.0").map((row) => row.version)).toEqual(["0.1.1"]);
@@ -52,5 +86,13 @@ v0.1.4 — 2026-12-17
     expect(pickChangelog(bundled, remote)[0]?.version).toBe("0.1.5");
     expect(pickChangelog(remote, remote)[0]?.version).toBe("0.1.1");
     expect(pickChangelog(bundled, null)[0]?.version).toBe("0.1.5");
+  });
+
+  it("keeps src changelog copies equal to public", () => {
+    for (const locale of ["pl", "en", "de"] as const) {
+      const src = readFileSync(new URL(`./app-changelog.${locale}.txt`, import.meta.url), "utf8");
+      const pub = readFileSync(new URL(`../../public/app-changelog.${locale}.txt`, import.meta.url), "utf8");
+      expect(src).toBe(pub);
+    }
   });
 });

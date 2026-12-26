@@ -146,6 +146,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "026_accounting_snapshot_qty",
         sql: include_str!("../../migrations/026_accounting_snapshot_qty.sql"),
     },
+    Migration {
+        version: 27,
+        name: "027_received_free",
+        sql: include_str!("../../migrations/027_received_free.sql"),
+    },
 ];
 
 pub fn migrate(conn: &Connection) -> Result<i64, MigrationError> {
@@ -203,14 +208,14 @@ mod tests {
     fn second_migrate_is_noop() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(migrate(&conn).unwrap(), 26);
-        assert_eq!(migrate(&conn).unwrap(), 26);
+        assert_eq!(migrate(&conn).unwrap(), 27);
+        assert_eq!(migrate(&conn).unwrap(), 27);
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(rows, 26);
+        assert_eq!(rows, 27);
     }
 
     #[test]
@@ -261,7 +266,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(migrate(&conn).unwrap(), 26);
+        assert_eq!(migrate(&conn).unwrap(), 27);
         let number: Option<String> = conn
             .query_row("SELECT instance_number FROM inventory_items WHERE id = 1", [], |row| {
                 row.get(0)
@@ -318,7 +323,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(migrate(&conn).unwrap(), 26);
+        assert_eq!(migrate(&conn).unwrap(), 27);
 
         let (price, extra): (i64, i64) = conn
             .query_row(
@@ -401,7 +406,7 @@ mod tests {
         );
         assert!(part_before.is_err());
 
-        assert_eq!(migrate(&conn).unwrap(), 26);
+        assert_eq!(migrate(&conn).unwrap(), 27);
 
         conn.execute(
             "INSERT INTO products (sku, name, product_type) VALUES ('3001', 'Brick', 'PART')",

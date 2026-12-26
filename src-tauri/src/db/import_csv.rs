@@ -1107,6 +1107,10 @@ pub fn insert_minifigs_for_set(
                 Some(location_id),
             )?;
             items_created += 1;
+            conn.execute(
+                "UPDATE inventory_items SET received_free = 1 WHERE id = ?1",
+                [item_id],
+            )?;
             if let Some(purchase_id) = purchase_id {
                 conn.execute(
                     "INSERT INTO purchase_items (

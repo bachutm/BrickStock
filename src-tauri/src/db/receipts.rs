@@ -62,6 +62,8 @@ pub struct ReceiptInput {
     /// Więcej niż jeden SKU. Puste = pola SKU powyżej.
     #[serde(default)]
     pub lines: Vec<ReceiptLine>,
+    #[serde(default)]
+    pub received_free: bool,
 }
 
 pub fn create_receipt(conn: &Connection, input: &ReceiptInput) -> Result<PurchaseDetail, DbError> {
@@ -99,6 +101,9 @@ pub fn create_receipt(conn: &Connection, input: &ReceiptInput) -> Result<Purchas
     .map_err(|err| DbError::Business(err.to_string()))?;
 
     let purchase_id = purchases::insert_purchase(&tx, &purchase)?;
+    if input.received_free {
+        crate::db::inventory::mark_purchase_received_free(&tx, purchase_id)?;
+    }
     tx.commit()?;
     purchases::get_purchase(conn, purchase_id)?
         .ok_or_else(|| DbError::Business("Nie udało się odczytać przyjęcia".into()))
@@ -135,6 +140,7 @@ mod tests {
                     description: None,
                     image_path: None,
                     lines: vec![],
+                    received_free: false,
                 },
             )
             .unwrap_err();
@@ -179,6 +185,7 @@ mod tests {
                     description: None,
                     image_path: None,
                     lines: vec![],
+                    received_free: false,
                 },
             )?;
             let mut costs: Vec<i64> = detail.items.iter().map(|item| item.unit_cost_grosze).collect();
@@ -249,6 +256,7 @@ mod tests {
                             image_path: None,
                         },
                     ],
+                    received_free: false,
                 },
             )?;
             assert_eq!(detail.items.len(), 3);

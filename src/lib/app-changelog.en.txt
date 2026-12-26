@@ -1,0 +1,138 @@
+v0.1.6 — 2026-12-26
+
+New since 0.1.5:
+
+Stock and photos
+- SKU pictures load from disk without freezing the list
+- The wish list shows photos again
+- Photo preview in stock and on the piece card
+- The photo count also includes the catalog picture
+- Receipt and import: “free” when a 0 purchase price is intentional
+- Dashboard: profit for one warehouse. A missing price is not 0
+
+Backups and first run
+- ZIP saves the profile, look and ledger documents
+- First run: start empty or restore a ZIP
+
+Downloads
+- Daily API cap 50–100%
+- The download bar can shrink. Time left is shown
+- Download icon by the profile
+- GitHub: check now and download again
+
+History and ledger
+- A CSV import in History has a document preview
+- Profitability: stock only, stock plus wish list, or wish list only
+- A large CSV purchase no longer stretches the ledger table
+
+Settings
+- The database, key, backup and picture paths open the folder
+
+v0.1.5 — 2026-12-26
+
+New since 0.1.4:
+
+Profiles
+- Several profiles. Each one has its own collection
+- The profile password is optional. The helper question sets a new password
+- Avatar: 4 presets or your own file. Change it with the small button by the name
+- PNG, JPG, WEBP or GIF. At most 2 MB
+
+BrickAir
+- A phone on the same Wi-Fi. The QR code opens the scanner
+- A scan adds the piece to the sale. The photo is saved on the piece
+
+Stocktake
+- Count a warehouse by piece: found, missing, surplus
+- Approval writes an INW document. Stocktake does not quietly delete pieces
+
+Sales and documents
+- One sale can hold several pieces and different SKUs
+- Receipt print and document preview
+
+Finance
+- The ledger dashboard shows warehouse profit, tax revenue and tax income
+- A ledger sale counts pieces. A purchase adds extra costs
+- A document with different SKUs lists each SKU, like stocktake
+- PIT CSV and XLSX export lists every SKU. XLSX also lists purchases
+- PIT stays a helper sheet, not a tax return
+
+Dashboard and windows
+- Charts for result, customers and the limit
+- Notices disappear after a moment
+- A SKU opens one catalog or asks. “Both” and “all” are gone
+
+v0.1.4 — 2026-12-17
+
+New since 0.1.3:
+
+Windows
+- An installer for the current user
+- The Windows app updates itself, the same way as on Linux
+
+v0.1.3 — 2026-12-17
+
+New since 0.1.2:
+
+Name
+- The app is called BrickStock
+- Footer: not affiliated with the LEGO Group, BrickLink, Rebrickable, BrickOwl, or KlockoRadar
+
+Warehouses
+- Each warehouse has a number. Lists, filters and history show “1 · Shelf”
+- Setup asks for the number first, then the name. Same for the second warehouse and the promo warehouse
+- A warehouse from the previous version gets its old id as the number. You can change it
+
+Profile and reset
+- The profile password is optional
+- A helper question. A right answer sets a new password. The old one is not shown
+- Changing the question needs the current password. An icon shows whether it is right
+- Reset clears the database, the account and customer key, and returns to the default paths and the auto theme
+- Reset does not quit the app
+- Five automatic backups are kept by default
+
+First run
+- Theme and fullscreen sit in the corner, the same as the sidebar
+- Scrolling is in its own panel
+- File paths are one column
+- Picking a folder does not crash the app
+
+Valuation and requests
+- An empty valuation stays inside the “Priced” and “No price” windows
+- A counter for BrickLink, BrickOwl and Rebrickable requests. It stops at the limit and resets at midnight UTC
+
+v0.1.1 — 2026-12-16
+
+New since 0.1.0:
+
+Documents
+- Yearly numbering, separate code printing, a free gift at zero
+- Editing a receipt in one window
+- Undoing a sale keeps the issue slip and adds a return
+- Corrections in history, including an automatic price correction
+
+Prices and accounts
+- Average and cheapest offer, including the wishlist
+- A missing price is “no info”, not zero
+- Automatic price fetch and account checks are set separately
+- One status for the update and the accounts
+
+Stock
+- Catalog import, more product types, custom names in the promo warehouse
+- An unused type deletes at once; a used one is blocked
+- Lists fit the window, photos, column sorting
+- The add form collapses when you leave the tab. What you typed stays
+
+Finance
+- Profitability with search and the wishlist
+- Delete purchases: one, a selection, or everything in the filter. The app asks. Warehouse stock stays
+
+Customers and backups
+- A simpler customer form
+- Manual backups stay; automatic ones trim to the limit
+- Quit with a choice: with a backup or without
+
+Dashboard
+- Themes by time of day, holidays, and a hidden Star Wars theme
+- Shortcuts to hide the dashboard cards and to close tabs
+- Activity-limit ledger. A sale with a free gift no longer stops the save

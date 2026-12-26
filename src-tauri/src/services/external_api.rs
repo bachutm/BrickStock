@@ -1511,7 +1511,7 @@ where
 fn brickowl_client() -> Result<reqwest::blocking::Client, ExternalApiError> {
     Ok(reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("BrickStock/0.1.5")
+        .user_agent("BrickStock/0.1.6")
         .build()?)
 }
 

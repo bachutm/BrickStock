@@ -1,4 +1,4 @@
-use crate::commands::CommandError;
+use crate::commands::{spawn_cmd, CommandError};
 use crate::db::{
     backup::{AppFile, ApplyPathsResult, BackupInfo, DataPaths},
     Database,
@@ -12,25 +12,61 @@ pub fn data_paths(db: State<'_, Database>) -> Result<DataPaths, CommandError> {
 }
 
 #[tauri::command]
-pub fn export_database(
+pub async fn export_database(
     app: AppHandle,
-    db: State<'_, Database>,
-    runtime: State<'_, crate::commands::profiles::ProfileRuntime>,
     path: String,
     password: String,
+    ui_settings: Option<String>,
 ) -> Result<BackupInfo, CommandError> {
-    require_profile_password(&app, &runtime, &password)?;
-    Ok(backup::export_database(&db, path, password)?)
+    let extras = {
+        let runtime = app.state::<crate::commands::profiles::ProfileRuntime>();
+        require_profile_password(&app, &runtime, &password)?;
+        let (config_dir, _) = app_dirs(&app)?;
+        let id = runtime
+            .active_id
+            .lock()
+            .map_err(|_| CommandError {
+                message: "mutex profilu".into(),
+            })?
+            .clone()
+            .ok_or_else(|| CommandError {
+                message: "Najpierw wybierz profil".into(),
+            })?;
+        let profile = crate::db::profiles::get(&config_dir, &id).map_err(CommandError::from)?;
+        let avatar_file = profile.avatar.as_ref().and_then(|avatar| {
+            let path = std::path::PathBuf::from(avatar);
+            path.is_file().then_some(path)
+        });
+        crate::db::backup::ProfileZipExtras {
+            name: profile.name,
+            avatar: profile.avatar.filter(|avatar| avatar.len() <= 2),
+            avatar_file,
+            ui_settings,
+        }
+    };
+    spawn_cmd(move || {
+        let db = app.state::<Database>();
+        backup::export_database(&db, path, password, Some(&extras))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn create_local_backup(db: State<'_, Database>) -> Result<BackupInfo, CommandError> {
-    Ok(backup::create_local_backup(&db)?)
+pub async fn create_local_backup(app: AppHandle) -> Result<BackupInfo, CommandError> {
+    spawn_cmd(move || {
+        let db = app.state::<Database>();
+        backup::create_local_backup(&db)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn create_auto_backup(db: State<'_, Database>) -> Result<BackupInfo, CommandError> {
-    Ok(backup::create_auto_backup(&db)?)
+pub async fn create_auto_backup(app: AppHandle) -> Result<BackupInfo, CommandError> {
+    spawn_cmd(move || {
+        let db = app.state::<Database>();
+        backup::create_auto_backup(&db)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -44,12 +80,26 @@ pub fn delete_local_backup(db: State<'_, Database>, path: String) -> Result<(), 
 }
 
 #[tauri::command]
-pub fn restore_database(
-    db: State<'_, Database>,
+pub async fn restore_database(
+    app: AppHandle,
     path: String,
     password: String,
-) -> Result<(), CommandError> {
-    Ok(backup::restore_database(&db, path, password)?)
+) -> Result<Option<String>, CommandError> {
+    let (config_dir, _) = app_dirs(&app)?;
+    let id = app
+        .state::<crate::commands::profiles::ProfileRuntime>()
+        .active_id
+        .lock()
+        .map_err(|_| CommandError {
+            message: "mutex profilu".into(),
+        })?
+        .clone();
+    spawn_cmd(move || {
+        let db = app.state::<Database>();
+        let profile = id.as_deref().map(|id| (config_dir.as_path(), id));
+        backup::restore_database(&db, path, password, profile)
+    })
+    .await
 }
 
 fn require_profile_password(
@@ -175,9 +225,8 @@ pub fn set_backup_keep(db: State<'_, Database>, keep: i64) -> Result<i64, Comman
 }
 
 #[tauri::command]
-pub fn apply_data_paths(
+pub async fn apply_data_paths(
     app: AppHandle,
-    db: State<'_, Database>,
     db_path: String,
     secrets_dir: String,
     backups_dir: String,
@@ -188,11 +237,15 @@ pub fn apply_data_paths(
         .map_err(|err| CommandError {
             message: err.to_string(),
         })?;
-    Ok(backup::apply_data_paths(
-        &db,
-        &config_dir,
-        db_path,
-        secrets_dir,
-        backups_dir,
-    )?)
+    spawn_cmd(move || {
+        let db = app.state::<Database>();
+        backup::apply_data_paths(
+            &db,
+            &config_dir,
+            db_path,
+            secrets_dir,
+            backups_dir,
+        )
+    })
+    .await
 }

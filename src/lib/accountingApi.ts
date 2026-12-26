@@ -285,10 +285,12 @@ export async function deleteAccountingCost(id: number): Promise<void> {
 export async function fetchProfitability(
   query?: string,
   includeWanted = false,
+  wantedOnly = false,
 ): Promise<ProfitabilityRow[]> {
   return invoke("accounting_profitability", {
     query: query || null,
     includeWanted,
+    wantedOnly,
   });
 }
 

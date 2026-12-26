@@ -1,3 +1,33 @@
+v0.1.6 — 2026-12-26
+
+Co doszło od 0.1.5:
+
+Magazyn i zdjęcia
+- Grafiki SKU ładują się z dysku, bez zacięcia listy
+- Lista życzeń znowu pokazuje zdjęcia
+- Podgląd zdjęcia w stanie i w karcie sztuki
+- Licznik zdjęć liczy też grafikę katalogu
+- Przyjęcie i import: „za darmo”, gdy zakup 0 zł jest celowy
+- Pulpit: zysk z wybranego magazynu. Brak ceny nie jest 0 zł
+
+Kopie i start
+- ZIP zapisuje profil, wygląd i dokumenty księgi
+- Pierwsze uruchomienie: od zera albo z kopii ZIP
+
+Pobieranie
+- Limit dzienny API 50–100%
+- Pasek pobierania można zwinąć. Widać czas do końca
+- Ikona pobrań przy profilu
+- GitHub: sprawdź teraz i pobierz ponownie
+
+Historia i księga
+- Import CSV w Historii ma podgląd jak dokument
+- Rentowność: tylko magazyn, magazyn z listą życzeń, albo sama lista
+- Zakup z dużego CSV nie rozpycha tabeli księgi
+
+Ustawienia
+- Ścieżka bazy, klucza, kopii i grafik otwiera folder
+
 v0.1.5 — 2026-12-26
 
 Co doszło od 0.1.4:

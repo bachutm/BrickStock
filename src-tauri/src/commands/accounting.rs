@@ -132,11 +132,13 @@ pub fn accounting_profitability(
     db: State<'_, Database>,
     query: Option<String>,
     include_wanted: Option<bool>,
+    wanted_only: Option<bool>,
 ) -> Result<Vec<ProfitabilityRow>, CommandError> {
     Ok(accounting::profitability(
         &db,
         query,
         include_wanted.unwrap_or(false),
+        wanted_only.unwrap_or(false),
     )?)
 }
 

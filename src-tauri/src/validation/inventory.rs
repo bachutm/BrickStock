@@ -26,6 +26,8 @@ pub struct InventoryUpdateInput {
     pub location_id: Option<i64>,
     pub status: String,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub received_free: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,7 @@ pub struct ValidatedInventoryUpdate {
     pub location_id: Option<i64>,
     pub status: String,
     pub notes: Option<String>,
+    pub received_free: bool,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -120,6 +123,7 @@ pub fn validate_inventory_update(
         location_id: input.location_id.filter(|id| *id > 0),
         status,
         notes: empty_to_none(input.notes.as_deref()),
+        received_free: input.received_free,
     })
 }
 
@@ -226,6 +230,7 @@ mod tests {
             location_id: None,
             status: "SOLD".into(),
             notes: None,
+            received_free: false,
         };
         assert_eq!(
             validate_inventory_update(&input),

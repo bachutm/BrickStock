@@ -33,6 +33,7 @@ pub struct InventoryItem {
     pub bo_value_grosze: Option<i64>,
     pub bl_min_value_grosze: Option<i64>,
     pub bo_min_value_grosze: Option<i64>,
+    pub received_free: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -317,7 +318,6 @@ pub fn update_item(
 
     let changed = tx.execute(
         "UPDATE inventory_items SET
-            purchase_price_grosze = ?1,
             purchase_date = ?2,
             purchase_source = ?3,
             condition_label = ?4,
@@ -325,8 +325,10 @@ pub fn update_item(
             location_id = ?6,
             status = ?7,
             notes = ?8,
+            received_free = ?9,
+            purchase_price_grosze = CASE WHEN ?9 = 1 THEN 0 ELSE ?1 END,
             updated_at = datetime('now')
-         WHERE id = ?9",
+         WHERE id = ?10",
         params![
             input.purchase_price_grosze,
             input.purchase_date,
@@ -336,6 +338,7 @@ pub fn update_item(
             input.location_id,
             input.status,
             input.notes,
+            i64::from(input.received_free),
             id,
         ],
     )?;
@@ -831,6 +834,30 @@ pub fn read_catalog_image(
     }))
 }
 
+pub fn read_catalog_image_bytes(
+    conn: &Connection,
+    images_dir: &std::path::Path,
+    sku: &str,
+) -> Result<Option<(Vec<u8>, &'static str)>, DbError> {
+    let sku = sku.trim();
+    if sku.is_empty() {
+        return Ok(None);
+    }
+    let Some(path) = find_catalog_image_path(conn, images_dir, sku)? else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(&path)?;
+    if bytes.len() < 80 {
+        return Ok(None);
+    }
+    let file_name = std::path::Path::new(&path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("sku.jpg");
+    let mime = mime_from_name_and_bytes(file_name, &bytes).unwrap_or("image/jpeg");
+    Ok(Some((bytes, mime)))
+}
+
 fn existing_file_in_dir(dir: &std::path::Path, sku: &str) -> Option<String> {
     for cand in catalog_sku_candidates(sku) {
         let safe: String = cand
@@ -1055,7 +1082,8 @@ fn select_sql(where_clause: &str) -> String {
                 p.bl_price_grosze,
                 p.bo_price_grosze,
                 p.bl_min_price_grosze,
-                p.bo_min_price_grosze
+                p.bo_min_price_grosze,
+                i.received_free
          FROM inventory_items i
          JOIN products p ON p.id = i.product_id
          LEFT JOIN locations l ON l.id = i.location_id
@@ -1096,7 +1124,22 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InventoryItem> {
         bo_value_grosze: row.get(23)?,
         bl_min_value_grosze: row.get(24)?,
         bo_min_value_grosze: row.get(25)?,
+        received_free: row.get::<_, i64>(26)? != 0,
     })
+}
+
+pub fn mark_purchase_received_free(conn: &Connection, purchase_id: i64) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE inventory_items
+         SET received_free = 1, purchase_price_grosze = 0, updated_at = datetime('now')
+         WHERE id IN (SELECT inventory_item_id FROM purchase_items WHERE purchase_id = ?1)",
+        [purchase_id],
+    )?;
+    conn.execute(
+        "UPDATE purchase_items SET unit_cost_grosze = 0 WHERE purchase_id = ?1",
+        [purchase_id],
+    )?;
+    crate::db::accounting::resync_purchase_snapshot(conn, purchase_id)
 }
 
 fn like_pattern(raw: &str) -> String {
@@ -1287,6 +1330,7 @@ mod tests {
                 location_id: Some(location_b),
                 status: "RESERVED".into(),
                 notes: Some("rysa".into()),
+                received_free: false,
             })
             .unwrap();
             assert!(update_item(conn, id, &updated)?);

@@ -13,8 +13,11 @@ pub enum ReportServiceError {
     Db(#[from] DbError),
 }
 
-pub fn dashboard_stats(db: &Database) -> Result<DashboardStats, ReportServiceError> {
-    Ok(db.with_conn(reports::dashboard_stats)?)
+pub fn dashboard_stats(
+    db: &Database,
+    location_id: Option<i64>,
+) -> Result<DashboardStats, ReportServiceError> {
+    Ok(db.with_conn(|conn| reports::dashboard_stats(conn, location_id))?)
 }
 
 pub fn financial_report(

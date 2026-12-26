@@ -31,6 +31,9 @@ import {
 } from "../../lib/skuLinks";
 import { listModeKey, needsWarehouse, type ListMode } from "../../lib/listMode";
 import { clearApiCancel, requestApiCancel } from "../../lib/fetchQueue";
+import { getApiQuotaCap, setApiQuotaCap } from "../../lib/apiQuota";
+import { guardBulkFetch } from "../../lib/apiQuotaGuard";
+import { formatBusyEta } from "../../lib/apiProgress";
 import { relaunch } from "@tauri-apps/plugin-process";
 import {
   applyDataPaths,
@@ -39,6 +42,7 @@ import {
   deleteLocalBackup,
   exportDatabase,
   fetchDataPaths,
+  openDataLocation,
   getBackupKeep,
   listAppFiles,
   listLocalBackups,
@@ -51,6 +55,7 @@ import {
   type BackupKeep,
 } from "../../lib/backupApi";
 import { formatDate } from "../../lib/date";
+import { applyUiSettings, collectUiSettings } from "../../lib/uiBackup";
 import {
   exportBricklinkXml,
   exportKlockoradarCsv,
@@ -63,6 +68,7 @@ import {
   previewRebrickableCsv,
   undoCsvImport,
 } from "../../lib/importApi";
+import { markPurchaseReceivedFree } from "../../lib/inventoryApi";
 import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
@@ -185,6 +191,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
   const [rbAddMinifigs, setRbAddMinifigs] = useState(false);
   const [blMode, setBlMode] = useState<ListMode>("stock");
   const [rbMode, setRbMode] = useState<ListMode>("stock");
+  const [importFree, setImportFree] = useState(false);
   const [skuLink, setSkuLink] = useState<SkuLinkTarget>(() => loadSkuLinkTarget());
   const [navAutoClose, setNavAutoClose] = useState(() => loadNavAutoClose());
   const [autoDashboard, setAutoDashboard] = useState(() => loadAutoDashboard());
@@ -195,6 +202,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
     () => loadAccountProbeInterval(),
   );
   const [launchFetch, setLaunchFetch] = useState(() => loadLaunchFetch());
+  const [apiCap, setApiCap] = useState(100);
   const [accCfg, setAccCfg] = useState<AccountingConfig | null>(null);
   const [accounts, setAccounts] = useState<ConnectedAccountsStatus | null>(null);
   const [backupPage, setBackupPage] = useState(0);
@@ -211,6 +219,11 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
     total: number;
     sku: string;
   } | null>(null);
+  const minifigsStarted = useRef<number | null>(null);
+  const [minifigsNow, setMinifigsNow] = useState(() => Date.now());
+  const busyStarted = useRef<number | null>(null);
+  const [busyNow, setBusyNow] = useState(() => Date.now());
+  const [busyDock, setBusyDock] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -240,6 +253,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       setSeller({ ...EMPTY_SELLER, ...sellerRow });
       setBackupKeepState(keep);
       setSavedHint(hint);
+      setApiCap(await getApiQuotaCap());
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -261,6 +275,31 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
   }, [backups.length, backupPageSize]);
 
   useEffect(() => subscribeUiScale(setUiScale), []);
+
+  useEffect(() => {
+    if (!minifigsJob) {
+      minifigsStarted.current = null;
+      return;
+    }
+    if (minifigsStarted.current == null) minifigsStarted.current = Date.now();
+    const tick = window.setInterval(() => setMinifigsNow(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [minifigsJob]);
+
+  useEffect(() => {
+    if (!busy || minifigsJob) {
+      busyStarted.current = null;
+      setBusyDock(false);
+      return;
+    }
+    if (busyStarted.current == null) busyStarted.current = Date.now();
+    const show = window.setTimeout(() => setBusyDock(true), 400);
+    const tick = window.setInterval(() => setBusyNow(Date.now()), 1000);
+    return () => {
+      window.clearTimeout(show);
+      window.clearInterval(tick);
+    };
+  }, [busy, minifigsJob]);
 
   useEffect(() => {
     const value = remindAnswer;
@@ -373,7 +412,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
         setBusy(false);
         return;
       }
-      const info = await exportDatabase(path, backupPassword);
+      const info = await exportDatabase(path, backupPassword, collectUiSettings());
       setMessage(t("msg.backupExported", { path: info.path }));
       setError(null);
     } catch (err) {
@@ -408,10 +447,12 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
     }
     setBusy(true);
     try {
-      await restoreDatabase(path, zip ? backupPassword : "");
+      const ui = await restoreDatabase(path, zip ? backupPassword : "");
+      applyUiSettings(ui);
       setMessage(t("msg.backupRestored", { path }));
       setError(null);
       await load();
+      if (ui) window.location.reload();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -671,10 +712,10 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       ];
       const result =
         previewSource === "bl"
-          ? await importBricklinkXml(preview.path, location?.id ?? null, mode)
+          ? await importBricklinkXml(preview.path, location?.id ?? null, mode, importFree)
           : previewSource === "rb"
-            ? await importRebrickableCsv(preview.path, location?.id ?? null, mode)
-            : await importKlockoradarCsv(preview.path, location?.id ?? null, mode);
+            ? await importRebrickableCsv(preview.path, location?.id ?? null, mode, importFree)
+            : await importKlockoradarCsv(preview.path, location?.id ?? null, mode, importFree);
       setLastImport(result);
       setPreview(null);
       const addMinifigs =
@@ -697,8 +738,13 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       let skuError: string | null = null;
       if (!stopped && result.purchaseId != null) {
         try {
-          const n = await fetchImportMinifigSkus(result.purchaseId);
-          if (n > 0) skuExtra = ` ${t("stock.fetchMinifigSkuOk", { count: n })}`;
+          const cap = await guardBulkFetch(["sku"]);
+          if (cap === "continue") {
+            const n = await fetchImportMinifigSkus(result.purchaseId);
+            if (n > 0) skuExtra = ` ${t("stock.fetchMinifigSkuOk", { count: n })}`;
+          } else if (cap === "queue") {
+            skuExtra = ` ${t("api.capQueued")}`;
+          }
         } catch (err) {
           skuError = errorMessage(err);
         }
@@ -714,10 +760,16 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       setError([minifigsError, skuError].filter(Boolean).join(" ") || null);
       if (photoSkus.length > 0) {
         try {
-          await fetchCatalogPhotosForSkus(photoSkus);
+          const cap = await guardBulkFetch(["photos"]);
+          if (cap === "continue") {
+            await fetchCatalogPhotosForSkus(photoSkus);
+          }
         } catch {
           /* brak konta API / sieć — import i tak zostaje */
         }
+      }
+      if (importFree && result.purchaseId != null) {
+        await markPurchaseReceivedFree(result.purchaseId);
       }
       await load();
       notifyDataChanged();
@@ -1062,6 +1114,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       {dialog}
       {minifigsJob ? (
         <BusyOverlay
+          blocking={false}
           title={t("stock.fetchMinifigSku")}
           detail={t("settings.krMinifigsProgress", {
             sku: minifigsJob.sku,
@@ -1070,14 +1123,32 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
           })}
           current={minifigsJob.current}
           total={minifigsJob.total}
-          etaLabel={t("api.eta", {
-            n: Math.max(1, (minifigsJob.total - minifigsJob.current + 1) * 4),
-          })}
+          etaLabel={formatBusyEta(
+            minifigsStarted.current,
+            minifigsJob.current,
+            minifigsJob.total,
+            minifigsNow,
+            (n) => t("api.eta", { n }),
+            t("api.etaWait"),
+          )}
           cancelLabel={t("api.cancel")}
           onCancel={() => {
             stopMinifigs.current = true;
             void requestApiCancel();
           }}
+        />
+      ) : busyDock ? (
+        <BusyOverlay
+          blocking={false}
+          title={t("api.busyWork")}
+          etaLabel={formatBusyEta(
+            busyStarted.current,
+            undefined,
+            undefined,
+            busyNow,
+            (n) => t("api.eta", { n }),
+            t("api.etaWait"),
+          )}
         />
       ) : null}
       {warehouseAskOpen ? (
@@ -1462,6 +1533,30 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
         </label>
       </SettingsFold>
 
+      <SettingsFold title={t("settings.apiCap")}>
+        <p className="app-muted text-sm">{t("settings.apiCapHint")}</p>
+        <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
+          <span className="app-muted">{t("settings.apiCap")}</span>
+          <select
+            className="app-input"
+            value={apiCap}
+            onChange={(e) => {
+              const pct = Number(e.target.value);
+              setApiCap(pct);
+              void setApiQuotaCap(pct).then(setApiCap).catch((err: unknown) => {
+                setError(errorMessage(err));
+              });
+            }}
+          >
+            {[50, 60, 70, 80, 90, 100].map((pct) => (
+              <option key={pct} value={pct}>
+                {pct}%
+              </option>
+            ))}
+          </select>
+        </label>
+      </SettingsFold>
+
       <SettingsFold title={t("settings.priceRefresh")}>
         <p className="app-muted text-sm">{t("settings.priceRefreshHint")}</p>
         <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
@@ -1607,6 +1702,14 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
               ) : null}
             </div>
             <div className="flex flex-col items-stretch gap-2 sm:items-end">
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={importFree}
+                  onChange={(e) => setImportFree(e.target.checked)}
+                />
+                {t("field.receivedFree")}
+              </label>
               <MinifigsImportToggle
                 checked={
                   previewSource === "bl"
@@ -2140,15 +2243,40 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
           ).map(([id, title, value, onPick, pickLabel]) => (
             <div key={id} className="app-card p-3">
               <p className="text-sm font-medium">{title}</p>
-              <p className="mt-1 break-all text-xs app-muted">{value ?? "—"}</p>
-              <button
-                type="button"
-                className="app-btn app-btn-secondary mt-2"
-                disabled={busy}
-                onClick={onPick}
-              >
-                {pickLabel}
-              </button>
+              {value ? (
+                <button
+                  type="button"
+                  className="mt-1 break-all text-left text-xs underline"
+                  disabled={busy}
+                  onClick={() => {
+                    void openDataLocation(id).catch((err) => setError(errorMessage(err)));
+                  }}
+                >
+                  {value}
+                </button>
+              ) : (
+                <p className="mt-1 break-all text-xs app-muted">—</p>
+              )}
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary"
+                  disabled={busy || !value}
+                  onClick={() => {
+                    void openDataLocation(id).catch((err) => setError(errorMessage(err)));
+                  }}
+                >
+                  {t("settings.openFolder")}
+                </button>
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary"
+                  disabled={busy}
+                  onClick={onPick}
+                >
+                  {pickLabel}
+                </button>
+              </div>
             </div>
           ))}
         </div>

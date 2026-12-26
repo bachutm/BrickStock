@@ -20,6 +20,7 @@ import {
   type CatalogImage,
 } from "../../lib/inventoryApi";
 import { fetchCatalogPhotosForSkus } from "../../lib/settingsApi";
+import { fileSrc } from "../../lib/fileSrc";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
 import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
@@ -73,6 +74,7 @@ export function ItemDetailModal({
   const [locationId, setLocationId] = useState("");
   const [status, setStatus] = useState<InventoryStatus>("IN_STOCK");
   const [notes, setNotes] = useState("");
+  const [receivedFree, setReceivedFree] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -124,6 +126,7 @@ export function ItemDetailModal({
     setLocationId(current.locationId ? String(current.locationId) : "");
     setStatus(current.status === "RESERVED" ? "RESERVED" : "IN_STOCK");
     setNotes(current.notes ?? "");
+    setReceivedFree(Boolean(current.receivedFree));
     setEditing(true);
     setNotice(null);
     void listLocations()
@@ -154,6 +157,7 @@ export function ItemDetailModal({
         locationId: locationId ? Number(locationId) : null,
         status,
         notes: notes.trim() || null,
+        receivedFree,
       });
       setCurrent(saved);
       setEditing(false);
@@ -259,11 +263,15 @@ export function ItemDetailModal({
               {t("common.close")}
             </button>
           </div>
-          {skuImage ? (
+          {skuImage || fileSrc(current.productImagePath) ? (
             <img
               className="receipt-preview-photo"
               alt=""
-              src={`data:${skuImage.mimeType};base64,${skuImage.dataBase64}`}
+              src={
+                skuImage
+                  ? `data:${skuImage.mimeType};base64,${skuImage.dataBase64}`
+                  : (fileSrc(current.productImagePath) ?? undefined)
+              }
             />
           ) : (
             <div className="receipt-preview-photo" />
@@ -294,6 +302,14 @@ export function ItemDetailModal({
                   value={purchasePrice}
                   onChange={(e) => setPurchasePrice(limitMoneyDraft(e.target.value))}
                 />
+              </label>
+              <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                <input
+                  type="checkbox"
+                  checked={receivedFree}
+                  onChange={(e) => setReceivedFree(e.target.checked)}
+                />
+                {t("field.receivedFree")}
               </label>
               <label className="flex flex-col gap-1 text-sm">
                 <span className="app-muted">{t("field.purchaseDate")}</span>
@@ -378,6 +394,9 @@ export function ItemDetailModal({
                   <Info label={t("field.delivery")} value={format(current.allocatedExtraGrosze)} />
                 ) : null}
                 <Info label={t("field.acquisition")} value={format(current.purchasePriceGrosze)} />
+                {current.receivedFree ? (
+                  <Info label={t("field.receivedFree")} value={t("common.yes")} />
+                ) : null}
                 <Info
                   label={t("field.purchaseDate")}
                   value={current.purchaseDate ? formatDate(current.purchaseDate) : "—"}
@@ -475,9 +494,9 @@ export function ItemDetailModal({
               })()}
               {loading ? (
                 <p className="app-muted text-sm">{t("common.loading")}</p>
-              ) : photos.length === 0 ? (
+              ) : photos.length === 0 && !skuImage && !current.productImagePath ? (
                 <p className="app-muted text-sm">{t("common.noPhotos")}</p>
-              ) : (
+              ) : photos.length === 0 ? null : (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                   {photos.map((photo) => {
                     const preview = previews[photo.id];

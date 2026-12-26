@@ -78,7 +78,7 @@ export function wzDocumentHtml(input: WzPrintInput): string {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(input.title)} ${escapeHtml(input.issueNumber)}</title>
 <style>
   @page { size: A4; margin: 16mm; }
-  html, body { margin: 0; background: #fff; }
+  html, body { margin: 0; background: #fff; color-scheme: light; }
   body { font-family: -apple-system, system-ui, sans-serif; color: #111; width: 178mm; min-height: 265mm; padding: 16mm; box-sizing: border-box; }
   h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: -.02em; }
   .meta { color: #6e6e73; font-size: 13px; margin: 0 0 16px; }

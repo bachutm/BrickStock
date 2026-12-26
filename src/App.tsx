@@ -21,7 +21,9 @@ import { ValuationPage } from "./features/valuation/ValuationPage";
 import { WishlistPage } from "./features/wishlist/WishlistPage";
 import { errorMessage } from "./lib/api";
 import { formatClock, formatDate } from "./lib/date";
+import { locationLabel } from "./lib/locationLabel";
 import { listLocations } from "./lib/locationsApi";
+import type { Location } from "./types/location";
 import { useMoney } from "./lib/CurrencyProvider";
 import { DATA_CHANGED, notifyDataChanged } from "./lib/dataEvents";
 import { pushPhoneSaleCode } from "./lib/phoneSaleCode";
@@ -56,6 +58,7 @@ import { FinanceStats } from "./components/FinanceStats";
 import {
   connectedAccountsStatus,
   fetchCatalogPhotosForSkus,
+  fetchImportMinifigSkus,
   refreshInventoryPrices,
   refreshInventoryPricesBrickowl,
   refreshWantedPrices,
@@ -74,7 +77,7 @@ import { hideAppSplash, SplashScreen } from "./components/SplashScreen";
 import { InfoHover } from "./components/InfoHover";
 import { ApiQuotaBar } from "./components/ApiQuotaBar";
 import { SidebarFooter } from "./components/SidebarFooter";
-import { etaSeconds, subscribeApiProgress, type ApiProgress } from "./lib/apiProgress";
+import { formatBusyEta, subscribeApiProgress, type ApiProgress } from "./lib/apiProgress";
 import {
   enqueueFetchBatch,
   requestApiCancel,
@@ -84,10 +87,13 @@ import {
 import {
   formatResetsIn,
   getApiQuotaStatus,
+  getApiQuotaQueue,
+  clearApiQuotaQueue,
   isQuotaBlocked,
   worstQuota,
   type QuotaStatus,
 } from "./lib/apiQuota";
+import { setQuotaCapAsker } from "./lib/apiQuotaGuard";
 import { useI18n, type MessageKey } from "./i18n";
 import {
   applyTheme,
@@ -640,6 +646,28 @@ function WarehouseApp({
   }, [needsWarehouse, probeInterval]);
 
   useEffect(() => {
+    setQuotaCapAsker(async (hit) => {
+      const choice = await confirm({
+        title: t("api.capTitle"),
+        message: t("api.capAsk", {
+          provider: hit.provider,
+          count: hit.count,
+          cap: hit.cap,
+          pct: hit.capPct,
+        }),
+        confirmLabel: t("api.capContinue"),
+        altLabel: t("api.capQueue"),
+        cancelLabel: t("common.cancel"),
+        danger: false,
+      });
+      if (choice === true) return "continue";
+      if (choice === "skip") return "queue";
+      return "cancel";
+    });
+    return () => setQuotaCapAsker(null);
+  }, [confirm, t]);
+
+  useEffect(() => {
     if (needsWarehouse !== false) return;
     let alive = true;
     const launch = loadLaunchFetch();
@@ -750,6 +778,29 @@ function WarehouseApp({
     }
     async function boot() {
       await loadAlerts();
+      try {
+        const queued = await getApiQuotaQueue();
+        if (queued.ready) {
+          await clearApiQuotaQueue();
+          if (queued.kinds.includes("prices")) await fetchPrices(true);
+          if (queued.kinds.includes("photos")) await fetchLaunchPhotos();
+          if (queued.kinds.includes("sku")) {
+            await enqueueFetchBatch([
+              {
+                kind: "sku",
+                label: "SKU",
+                run: async () => {
+                  await fetchImportMinifigSkus(null);
+                  if (alive) notifyDataChanged();
+                },
+              },
+            ]);
+          }
+          return;
+        }
+      } catch {
+        /* queue optional */
+      }
       const interval = loadPriceRefreshInterval();
       const wantPrices =
         interval > 0 ? pricesAreStale(interval) : launch.prices;
@@ -1207,17 +1258,14 @@ function WarehouseApp({
               ? t("api.queue", { n: fetchQueue.pending.length })
               : undefined
           }
-          etaLabel={(() => {
-            const started = apiBusyStarted.current;
-            if (started == null) return undefined;
-            if (!priceProgress) return t("api.eta", { n: 2 });
-            const eta =
-              etaSeconds(started, priceProgress.current, priceProgress.total, apiNow) ??
-              (priceProgress.total > 1 && priceProgress.current <= 1
-                ? priceProgress.total * 2
-                : null);
-            return eta != null ? t("api.eta", { n: eta }) : undefined;
-          })()}
+          etaLabel={formatBusyEta(
+            apiBusyStarted.current,
+            priceProgress?.current,
+            priceProgress?.total,
+            apiNow,
+            (n) => t("api.eta", { n }),
+            t("api.etaWait"),
+          )}
           current={priceProgress?.current}
           total={priceProgress?.total}
           cancelLabel={t("api.cancel")}
@@ -1279,12 +1327,27 @@ function Dashboard({
   const { format } = useMoney();
   const [displayName, setDisplayName] = useState(() => loadDisplayName());
   const [customers, setCustomers] = useState<CustomerChart[]>([]);
+  const [locations, setLocations] = useState<Location[]>([]);
+  const [profitLocationId, setProfitLocationId] = useState("");
+  const [profitSpread, setProfitSpread] = useState<number | null>(null);
+  const [profitPick, setProfitPick] = useState(false);
   useEffect(() => subscribeDisplayName(() => setDisplayName(loadDisplayName())), []);
   useEffect(() => {
     void fetchCustomerChart()
       .then(setCustomers)
       .catch(() => setCustomers([]));
   }, [stats]);
+  useEffect(() => {
+    void listLocations()
+      .then(setLocations)
+      .catch(() => setLocations([]));
+  }, [stats]);
+  useEffect(() => {
+    const locationId = profitLocationId ? Number(profitLocationId) : null;
+    void fetchDashboardStats(locationId)
+      .then((data) => setProfitSpread(data.unrealizedSpreadGrosze))
+      .catch(() => setProfitSpread(null));
+  }, [stats, profitLocationId]);
   const cards: Array<{
     key: string;
     label: string;
@@ -1325,7 +1388,12 @@ function Dashboard({
     {
       key: "unrealized",
       label: t("dash.unrealized"),
-      value: stats ? format(stats.unrealizedSpreadGrosze) : "—",
+      value:
+        profitLocationId && profitSpread != null
+          ? format(profitSpread)
+          : stats
+            ? format(stats.unrealizedSpreadGrosze)
+            : "—",
       icon: <IconArrowUpRight />,
       info: t("dash.unrealizedInfo"),
     },
@@ -1364,7 +1432,33 @@ function Dashboard({
               <span className="text-[var(--accent)]">{card.icon}</span>
               <p className="app-muted text-sm">{card.label}</p>
               {card.info ? <InfoHover text={card.info} /> : null}
+              {card.key === "unrealized" ? (
+                <button
+                  type="button"
+                  className="app-icon-btn ml-auto"
+                  aria-label={t("dash.profitWarehouse")}
+                  title={t("dash.profitWarehouse")}
+                  onClick={() => setProfitPick((open) => !open)}
+                >
+                  <IconWarehouseMini />
+                </button>
+              ) : null}
             </div>
+            {card.key === "unrealized" && profitPick ? (
+              <select
+                className="app-input mt-2"
+                aria-label={t("dash.profitWarehouse")}
+                value={profitLocationId}
+                onChange={(e) => setProfitLocationId(e.target.value)}
+              >
+                <option value="">{t("locations.allWarehouses")}</option>
+                {locations.map((location) => (
+                  <option key={location.id} value={location.id}>
+                    {locationLabel(location)}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <p className="mt-2 text-2xl font-semibold tracking-tight">{card.value}</p>
           </article>
         ))}

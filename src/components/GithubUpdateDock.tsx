@@ -6,6 +6,7 @@ import { useI18n } from "../i18n";
 import { subscribeAccountProbe, type AccountProbeRow } from "../lib/accountProbe";
 import { GITHUB_URL } from "../lib/appMeta";
 import { hasUnseenChangelog, readSeenVersion } from "../lib/changelog";
+import { latestGithubDownloadUrl } from "../lib/githubUpdate";
 import { openExternalUrl } from "../lib/skuLinks";
 
 type Status = "current" | "available" | "unknown" | "downloading" | "restart";
@@ -28,44 +29,41 @@ export function GithubUpdateDock({ onOpenSettings }: { onOpenSettings: () => voi
     setWhatsNew(false);
   }, []);
 
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      try {
-        const update = await check();
-        if (!alive) return;
-        if (!update) {
-          setStatus("current");
-          return;
-        }
-        setLatest(update.version);
-        setStatus("available");
-        if (window.location.port === "1420") return;
-        setStatus("downloading");
-        let downloaded = 0;
-        let total = 0;
-        await update.downloadAndInstall((event) => {
-          if (event.event === "Started") {
-            downloaded = 0;
-            total = event.data.contentLength ?? 0;
-            setPercent(total ? 0 : null);
-          } else if (event.event === "Progress") {
-            downloaded += event.data.chunkLength;
-            if (total > 0) setPercent(Math.min(99, Math.round((downloaded / total) * 100)));
-          } else if (event.event === "Finished") {
-            setPercent(100);
-          }
-        });
-        if (!alive) return;
-        setStatus("restart");
-        await relaunch();
-      } catch {
-        if (alive) setStatus("unknown");
+  async function runCheck(install: boolean) {
+    try {
+      const update = await check();
+      if (!update) {
+        setStatus("current");
+        setLatest(undefined);
+        return;
       }
-    })();
-    return () => {
-      alive = false;
-    };
+      setLatest(update.version);
+      setStatus("available");
+      if (!install || window.location.port === "1420") return;
+      setStatus("downloading");
+      let downloaded = 0;
+      let total = 0;
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          downloaded = 0;
+          total = event.data.contentLength ?? 0;
+          setPercent(total ? 0 : null);
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (total > 0) setPercent(Math.min(99, Math.round((downloaded / total) * 100)));
+        } else if (event.event === "Finished") {
+          setPercent(100);
+        }
+      });
+      setStatus("restart");
+      await relaunch();
+    } catch {
+      setStatus("unknown");
+    }
+  }
+
+  useEffect(() => {
+    void runCheck(true);
   }, []);
 
   const label =
@@ -104,6 +102,31 @@ export function GithubUpdateDock({ onOpenSettings }: { onOpenSettings: () => voi
           >
             {label}
           </button>
+          <button
+            type="button"
+            className="app-btn app-btn-secondary"
+            onClick={() => void runCheck(true)}
+          >
+            {t("dash.updateForce")}
+          </button>
+          {status === "current" ? (
+            <button
+              type="button"
+              className="app-btn app-btn-secondary"
+              onClick={() => void latestGithubDownloadUrl().then((url) => openExternalUrl(url))}
+            >
+              {t("dash.updateRedownload")}
+            </button>
+          ) : null}
+          {status === "available" ? (
+            <button
+              type="button"
+              className="app-btn app-btn-secondary"
+              onClick={() => void runCheck(true)}
+            >
+              {t("dash.updateCheck")}
+            </button>
+          ) : null}
           {probe.length === 0 ? null : (
             probe.map((row) => (
               <button

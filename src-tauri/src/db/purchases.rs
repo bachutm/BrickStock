@@ -33,6 +33,8 @@ pub struct PurchaseItemRow {
     pub unit_cost_grosze: i64,
     pub allocated_extra_grosze: i64,
     pub condition_label: Option<String>,
+    pub product_type: String,
+    pub image_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,7 +89,8 @@ pub fn get_purchase(conn: &Connection, id: i64) -> Result<Option<PurchaseDetail>
                 COALESCE(NULLIF(pi.product_sku, ''), p.sku),
                 COALESCE(NULLIF(pi.product_name, ''), p.name),
                 pi.inventory_item_id, i.instance_number, pi.unit_cost_grosze,
-                pi.allocated_extra_grosze, i.condition_label
+                pi.allocated_extra_grosze, i.condition_label,
+                p.product_type, p.image_path
          FROM purchase_items pi
          JOIN products p ON p.id = pi.product_id
          JOIN inventory_items i ON i.id = pi.inventory_item_id
@@ -106,6 +109,8 @@ pub fn get_purchase(conn: &Connection, id: i64) -> Result<Option<PurchaseDetail>
             unit_cost_grosze: row.get(7)?,
             allocated_extra_grosze: row.get(8)?,
             condition_label: row.get(9)?,
+            product_type: row.get(10)?,
+            image_path: row.get(11)?,
         })
     })?;
     let mut items = Vec::new();
@@ -396,6 +401,7 @@ mod tests {
                 .items
                 .iter()
                 .any(|item| item.instance_number == "SW0001.1"));
+            assert!(detail.items.iter().all(|item| !item.product_type.is_empty()));
 
             let movements: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM stock_movements WHERE reference_type = 'purchase' AND reference_id = ?1",

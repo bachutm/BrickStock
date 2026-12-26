@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { SortTh, useClientSort } from "../../components/SortTh";
 import { createPortal } from "react-dom";
-import { InstanceAppLink } from "../../components/InstanceAppLink";
-import { NameWarehouseLink } from "../../components/NameWarehouseLink";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { PageBar } from "../../components/PageBar";
 import { StatusOk } from "../../components/StatusOk";
@@ -10,6 +8,8 @@ import { useI18n } from "../../i18n";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { errorMessage } from "../../lib/api";
 import { useDataReload } from "../../lib/dataEvents";
+import { csvImportDocumentBody } from "../../lib/csvImportDoc";
+import { readCatalogImage } from "../../lib/inventoryApi";
 import { listCsvImports, undoCsvImport } from "../../lib/importApi";
 import {
   EMPTY_SELLER,
@@ -64,13 +64,11 @@ export function HistoryPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [csvPreview, setCsvPreview] = useState<{
-    purchaseId: number;
-    order: string;
-    count: number;
-    rows: StockMovementRow[];
+  const [csvDoc, setCsvDoc] = useState<{
+    title: string;
+    html: string;
+    body: string;
   } | null>(null);
-  const [csvItem, setCsvItem] = useState<StockMovementRow | null>(null);
   const [docPreview, setDocPreview] = useState<{
     label: string;
     rows: StockMovementRow[];
@@ -142,6 +140,33 @@ export function HistoryPage() {
     if (!status) return "—";
     const key = statusLabelKeyFromRaw(status);
     return key ? t(key) : status;
+  }
+
+  async function openCsvPreview(purchaseId: number, title: string) {
+    try {
+      const purchase = await getPurchase(purchaseId);
+      const images: Record<string, string> = {};
+      const skus = [...new Set(purchase.items.map((item) => item.productSku))];
+      await Promise.all(
+        skus.map(async (sku) => {
+          try {
+            const catalog = await readCatalogImage(sku);
+            if (catalog) images[sku] = `data:${catalog.mimeType};base64,${catalog.dataBase64}`;
+          } catch {
+            /* brak grafiki zostaje pustą komórką */
+          }
+        }),
+      );
+      const body = csvImportDocumentBody(purchase, title, t, format, images);
+      setCsvDoc({
+        title,
+        html: htmlDocument(title, body),
+        body,
+      });
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
   }
 
   async function onDeleteCsvImport(purchaseId: number) {
@@ -562,43 +587,31 @@ export function HistoryPage() {
                   ];
                 }
                 if (line.kind === "csv") {
-                  const open = csvPreview?.purchaseId === line.purchaseId;
+                  const title = t("history.csvEntry", { count: line.count, order: line.order });
                   return [
-                    <tr key={`csv-${line.purchaseId}`}>
+                    <tr
+                      key={`csv-${line.purchaseId}`}
+                      className="cursor-pointer hover:bg-[var(--surface-2)]"
+                      onClick={() => void openCsvPreview(line.purchaseId, title)}
+                    >
                       <td className="px-3 py-2 whitespace-nowrap">{formatTimestamp(line.at)}</td>
                       <td className="px-3 py-2">CSV</td>
+                      <td className="px-3 py-2">{t("history.docLines", { count: line.count })}</td>
                       <td className="px-3 py-2">—</td>
-                      <td className="px-3 py-2">—</td>
-                      <td className="px-3 py-2">
-                        {t("history.csvEntry", { count: line.count, order: line.order })}
-                      </td>
+                      <td className="px-3 py-2">{title}</td>
                       <td className="px-3 py-2">
                         <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            className="text-[var(--accent)] hover:underline"
-                            onClick={() => {
-                              if (open) {
-                                setCsvPreview(null);
-                                setCsvItem(null);
-                                return;
-                              }
-                              setCsvItem(null);
-                              setCsvPreview({
-                                purchaseId: line.purchaseId,
-                                order: line.order,
-                                count: line.count,
-                                rows: line.rows,
-                              });
-                            }}
-                          >
-                            {open ? t("common.close") : t("receipts.preview")}
+                          <button type="button" className="text-[var(--accent)] hover:underline">
+                            {t("receipts.preview")}
                           </button>
                           <button
                             type="button"
                             disabled={busy}
                             className="text-[var(--danger)] hover:underline disabled:opacity-40"
-                            onClick={() => void onDeleteCsvImport(line.purchaseId)}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void onDeleteCsvImport(line.purchaseId);
+                            }}
                           >
                             {t("history.deleteImport")}
                           </button>
@@ -644,155 +657,15 @@ export function HistoryPage() {
         </table>
       </div>
       <PageBar page={paged.page} pages={paged.pages} total={visible.length} onPage={setPage} />
-      {csvPreview
-        ? createPortal(
-            <div className="confirm-root" role="presentation">
-              <button
-                type="button"
-                className="confirm-backdrop"
-                aria-label={t("common.close")}
-                onClick={() => {
-                  setCsvPreview(null);
-                  setCsvItem(null);
-                }}
-              />
-              <div className="confirm-dialog receipt-preview" role="dialog" aria-modal="true">
-                <div className="receipt-preview-product">
-                  {csvItem ? (
-                    <>
-                      <button
-                        type="button"
-                        className="app-muted self-start hover:underline"
-                        onClick={() => setCsvItem(null)}
-                      >
-                        ← {t("receipts.backToList")}
-                      </button>
-                      <p className="text-lg font-semibold">
-                        <NameWarehouseLink inventoryItemId={csvItem.inventoryItemId} sku={csvItem.productSku}>
-                          {csvItem.productName}
-                        </NameWarehouseLink>
-                      </p>
-                      <p className="text-sm">
-                        <InstanceAppLink inventoryItemId={csvItem.inventoryItemId}>
-                          {csvItem.instanceNumber}
-                        </InstanceAppLink>
-                        {" · "}
-                        {csvItem.productSku}
-                      </p>
-                      <p className="app-muted text-sm">
-                        {statusLabel(csvItem.fromStatus)} → {statusLabel(csvItem.toStatus)}
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex items-start justify-between gap-3">
-                        <h3 className="font-semibold tracking-tight">
-                          {t("history.csvEntry", {
-                            count: csvPreview.count,
-                            order: csvPreview.order,
-                          })}
-                        </h3>
-                        <div className="flex items-center gap-3">
-                          <button
-                            type="button"
-                            className="app-btn app-btn-secondary"
-                            onClick={() =>
-                              void printHistoryDoc(
-                                {
-                                  label: t("history.csvEntry", {
-                                    count: csvPreview.count,
-                                    order: csvPreview.order,
-                                  }),
-                                  rows: csvPreview.rows,
-                                  stocktake: null,
-                                  purchase: null,
-                                  sale: null,
-                                },
-                                t,
-                                format,
-                              )
-                            }
-                          >
-                            {t("docs.print")}
-                          </button>
-                          <button
-                            type="button"
-                            className="app-muted hover:underline"
-                            onClick={() => {
-                              setCsvPreview(null);
-                              setCsvItem(null);
-                            }}
-                          >
-                            {t("common.close")}
-                          </button>
-                        </div>
-                      </div>
-                      <div className="app-table-wrap">
-                        <table className="app-table">
-                          <thead>
-                            <tr>
-                              <th>{t("field.instance")}</th>
-                              <th>{t("field.sku")}</th>
-                              <th>{t("field.name")}</th>
-                              <th>{t("field.status")}</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {csvPreview.rows.length === 0 ? (
-                              <tr>
-                                <td colSpan={4} className="app-muted">
-                                  {t("common.empty")}
-                                </td>
-                              </tr>
-                            ) : (
-                              csvPreview.rows.map((row) => (
-                                <tr
-                                  key={row.id}
-                                  className="cursor-pointer hover:bg-[var(--surface-2)]"
-                                  onClick={() => setCsvItem(row)}
-                                >
-                                  <td>{row.instanceNumber}</td>
-                                  <td>{row.productSku}</td>
-                                  <td>{row.productName}</td>
-                                  <td>
-                                    {statusLabel(row.fromStatus)} → {statusLabel(row.toStatus)}
-                                  </td>
-                                </tr>
-                              ))
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    </>
-                  )}
-                </div>
-                <div className="receipt-preview-ask">
-                  {csvItem ? (
-                    <div className="flex flex-col gap-2 text-sm">
-                      <p className="font-medium">{t("field.instance")}</p>
-                      <p>
-                        <InstanceAppLink inventoryItemId={csvItem.inventoryItemId}>
-                          {csvItem.instanceNumber || "—"}
-                        </InstanceAppLink>
-                      </p>
-                      <p>
-                        {t("field.sku")}: {csvItem.productSku}
-                      </p>
-                      <p>
-                        <NameWarehouseLink inventoryItemId={csvItem.inventoryItemId} sku={csvItem.productSku}>
-                          {csvItem.productName}
-                        </NameWarehouseLink>
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="app-muted text-sm">{t("receipts.clickItem")}</p>
-                  )}
-                </div>
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+      {csvDoc ? (
+        <PaperPreview
+          title={csvDoc.title}
+          html={csvDoc.html}
+          printLabel={t("docs.print")}
+          onPrint={() => printHtmlDocument(csvDoc.title, csvDoc.body)}
+          onClose={() => setCsvDoc(null)}
+        />
+      ) : null}
       {docPreview && docHtml ? (
         <PaperPreview
           title={docPreview.label}

@@ -51,6 +51,38 @@ pub fn get_api_quota_status(
 }
 
 #[tauri::command]
+pub fn get_api_quota_cap(db: State<'_, Database>) -> Result<i64, CommandError> {
+    Ok(db.with_conn(crate::db::api_quota::get_cap_pct)?)
+}
+
+#[tauri::command]
+pub fn set_api_quota_cap(db: State<'_, Database>, pct: i64) -> Result<i64, CommandError> {
+    Ok(db.with_conn(|conn| crate::db::api_quota::set_cap_pct(conn, pct))?)
+}
+
+#[tauri::command]
+pub fn get_api_quota_queue(
+    db: State<'_, Database>,
+) -> Result<crate::db::api_quota::QuotaQueueStatus, CommandError> {
+    Ok(db.with_conn(crate::db::api_quota::get_queue)?)
+}
+
+#[tauri::command]
+pub fn set_api_quota_queue(
+    db: State<'_, Database>,
+    kinds: Vec<String>,
+) -> Result<crate::db::api_quota::QuotaQueueStatus, CommandError> {
+    Ok(db.with_conn(|conn| crate::db::api_quota::set_queue(conn, &kinds))?)
+}
+
+#[tauri::command]
+pub fn clear_api_quota_queue(
+    db: State<'_, Database>,
+) -> Result<crate::db::api_quota::QuotaQueueStatus, CommandError> {
+    Ok(db.with_conn(crate::db::api_quota::clear_queue)?)
+}
+
+#[tauri::command]
 pub fn has_reset_password(db: State<'_, Database>) -> Result<bool, CommandError> {
     Ok(settings::has_reset_password(&db)?)
 }
@@ -300,24 +332,36 @@ pub fn clear_klockoradar_account(db: State<'_, Database>) -> Result<(), CommandE
 }
 
 #[tauri::command]
-pub fn test_bricklink_connection(
-    db: State<'_, Database>,
+pub async fn test_bricklink_connection(
+    app: AppHandle,
 ) -> Result<ConnectionTestResult, CommandError> {
-    Ok(external_api::test_bricklink(&db)?)
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        external_api::test_bricklink(&db)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn test_brickowl_connection(
-    db: State<'_, Database>,
+pub async fn test_brickowl_connection(
+    app: AppHandle,
 ) -> Result<ConnectionTestResult, CommandError> {
-    Ok(external_api::test_brickowl(&db)?)
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        external_api::test_brickowl(&db)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn test_rebrickable_connection(
-    db: State<'_, Database>,
+pub async fn test_rebrickable_connection(
+    app: AppHandle,
 ) -> Result<ConnectionTestResult, CommandError> {
-    Ok(external_api::test_rebrickable(&db)?)
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        external_api::test_rebrickable(&db)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -381,39 +425,42 @@ pub async fn fetch_catalog_photos_for_skus(
 }
 
 #[tauri::command]
-pub fn lookup_catalog_sku(
-    db: State<'_, Database>,
+pub async fn lookup_catalog_sku(
+    app: AppHandle,
     sku: String,
     product_type: Option<String>,
 ) -> Result<CatalogLookupResult, CommandError> {
-    Ok(external_api::lookup_catalog_sku(
-        &db,
-        &sku,
-        product_type.as_deref(),
-    )?)
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        external_api::lookup_catalog_sku(&db, &sku, product_type.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn lookup_set_minifigs(
-    db: State<'_, Database>,
+pub async fn lookup_set_minifigs(
+    app: AppHandle,
     sku: String,
 ) -> Result<Vec<SetMinifig>, CommandError> {
-    Ok(external_api::lookup_set_minifigs(&db, &sku)?)
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        external_api::lookup_set_minifigs(&db, &sku)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn add_minifigs_from_sets(
-    db: State<'_, Database>,
+pub async fn add_minifigs_from_sets(
+    app: AppHandle,
     jobs: Vec<SetMinifigJob>,
     location_id: Option<i64>,
     purchase_id: Option<i64>,
 ) -> Result<MinifigAddResult, CommandError> {
-    Ok(external_api::add_minifigs_from_sets(
-        &db,
-        &jobs,
-        location_id,
-        purchase_id,
-    )?)
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        external_api::add_minifigs_from_sets(&db, &jobs, location_id, purchase_id)
+    })
+    .await
 }
 
 #[tauri::command]

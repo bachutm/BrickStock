@@ -164,6 +164,21 @@ impl From<String> for CommandError {
     }
 }
 
+pub(crate) async fn spawn_cmd<T, E, F>(work: F) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    E: Into<CommandError> + Send + 'static,
+    F: FnOnce() -> Result<T, E> + Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(work).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(err)) => Err(err.into()),
+        Err(err) => Err(CommandError {
+            message: err.to_string(),
+        }),
+    }
+}
+
 #[tauri::command]
 pub fn db_status(db: State<'_, Database>) -> Result<DbStatus, CommandError> {
     let schema_version = db.schema_version()?;
@@ -172,6 +187,37 @@ pub fn db_status(db: State<'_, Database>) -> Result<DbStatus, CommandError> {
         schema_version,
         ok: schema_version >= 3,
     })
+}
+
+#[tauri::command]
+pub fn open_data_location(
+    db: State<'_, Database>,
+    kind: String,
+) -> Result<(), CommandError> {
+    let paths = db.data_paths();
+    let target = match kind.trim() {
+        "db" => std::path::PathBuf::from(&paths.db_path)
+            .parent()
+            .map(|parent| parent.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from(&paths.db_path)),
+        "secrets" => std::path::PathBuf::from(&paths.secrets_dir),
+        "backups" => std::path::PathBuf::from(&paths.backups_dir),
+        "images" => std::path::PathBuf::from(&paths.catalog_images_dir),
+        _ => {
+            return Err(CommandError {
+                message: "Nieznana lokalizacja danych".into(),
+            });
+        }
+    };
+    if !target.exists() {
+        return Err(CommandError {
+            message: format!("Brak ścieżki: {}", target.display()),
+        });
+    }
+    open::that(&target).map_err(|err| CommandError {
+        message: format!("Nie udało się otworzyć folderu: {err}"),
+    })?;
+    Ok(())
 }
 
 #[tauri::command]

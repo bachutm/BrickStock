@@ -21,6 +21,8 @@ export type PurchaseItemRow = {
   unitCostGrosze: number;
   allocatedExtraGrosze: number;
   conditionLabel?: string | null;
+  productType?: string;
+  imagePath?: string | null;
 };
 
 export type PurchaseDetail = {

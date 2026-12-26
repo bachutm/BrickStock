@@ -9,10 +9,50 @@ export type QuotaStatus = {
   blocked: boolean;
   resetsAtUnix: number;
   resetsInSecs: number;
+  capPct: number;
+  cap: number;
+  overCap: boolean;
+};
+
+export type QuotaQueueStatus = {
+  kinds: string[];
+  ready: boolean;
 };
 
 export async function getApiQuotaStatus(): Promise<QuotaStatus[]> {
   return invoke<QuotaStatus[]>("get_api_quota_status");
+}
+
+export async function getApiQuotaCap(): Promise<number> {
+  return invoke<number>("get_api_quota_cap");
+}
+
+export async function setApiQuotaCap(pct: number): Promise<number> {
+  return invoke<number>("set_api_quota_cap", { pct });
+}
+
+export async function getApiQuotaQueue(): Promise<QuotaQueueStatus> {
+  return invoke<QuotaQueueStatus>("get_api_quota_queue");
+}
+
+export async function setApiQuotaQueue(kinds: string[]): Promise<QuotaQueueStatus> {
+  return invoke<QuotaQueueStatus>("set_api_quota_queue", { kinds });
+}
+
+export async function clearApiQuotaQueue(): Promise<QuotaQueueStatus> {
+  return invoke<QuotaQueueStatus>("clear_api_quota_queue");
+}
+
+export function bulkWouldExceedCap(
+  rows: QuotaStatus[],
+  need: Partial<Record<"bricklink" | "brickowl" | "rebrickable", number>>,
+): QuotaStatus | null {
+  const hits = rows.filter((row) => {
+    const add = need[row.provider as "bricklink" | "brickowl" | "rebrickable"] ?? 0;
+    if (add <= 0) return false;
+    return row.count >= row.cap || row.count + add > row.cap;
+  });
+  return hits.sort((a, b) => a.cap - a.count - (b.cap - b.count))[0] ?? null;
 }
 
 export function formatResetsIn(secs: number, tMin: (n: number) => string, tHr: (n: number) => string): string {

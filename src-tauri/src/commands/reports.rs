@@ -19,8 +19,11 @@ pub struct UpdateMarketValueInput {
 }
 
 #[tauri::command]
-pub fn dashboard_stats(db: State<'_, Database>) -> Result<DashboardStats, CommandError> {
-    Ok(reports::dashboard_stats(&db)?)
+pub fn dashboard_stats(
+    db: State<'_, Database>,
+    location_id: Option<i64>,
+) -> Result<DashboardStats, CommandError> {
+    Ok(reports::dashboard_stats(&db, location_id)?)
 }
 
 #[tauri::command]

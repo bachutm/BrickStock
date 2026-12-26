@@ -866,6 +866,7 @@ mod tests {
                 description: None,
                 image_path: None,
                 lines: vec![],
+                received_free: false,
             },
         )
         .unwrap();

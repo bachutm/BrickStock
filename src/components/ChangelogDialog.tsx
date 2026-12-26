@@ -18,14 +18,24 @@ export function ChangelogDialog({
 }) {
   const { t, locale } = useI18n();
   const [entries, setEntries] = useState<ChangelogEntry[]>([]);
+  const [loading, setLoading] = useState(true);
   const [full, setFull] = useState(since == null);
 
   useEffect(() => {
     let alive = true;
-    void loadChangelog(locale).then((all) => {
-      if (!alive) return;
-      setEntries(since != null && !full ? entriesSince(all, since) : all);
-    });
+    setLoading(true);
+    void loadChangelog(locale)
+      .then((all) => {
+        if (!alive) return;
+        setEntries(since != null && !full ? entriesSince(all, since) : all);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setEntries([]);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
     return () => {
       alive = false;
     };
@@ -63,7 +73,9 @@ export function ChangelogDialog({
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-auto px-5 py-4 text-sm">
-          {visible.length === 0 ? (
+          {loading ? (
+            <p className="app-muted">{t("common.loading")}</p>
+          ) : visible.length === 0 ? (
             <p className="app-muted">{t("common.empty")}</p>
           ) : (
             visible.map((entry) => (

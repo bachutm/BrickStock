@@ -18,6 +18,33 @@ export function etaSeconds(
   return Math.max(1, Math.round(((elapsed / current) * (total - current)) / 1000));
 }
 
+export function busyEtaLabel(
+  startedAtMs: number | null,
+  current: number | undefined,
+  total: number | undefined,
+  now = Date.now(),
+): { kind: "eta"; seconds: number } | { kind: "wait" } | null {
+  if (startedAtMs == null) return null;
+  if (current != null && total != null) {
+    const eta = etaSeconds(startedAtMs, current, total, now);
+    if (eta != null) return { kind: "eta", seconds: eta };
+  }
+  return { kind: "wait" };
+}
+
+export function formatBusyEta(
+  startedAtMs: number | null,
+  current: number | undefined,
+  total: number | undefined,
+  now: number,
+  etaText: (seconds: number) => string,
+  waitText: string,
+): string | undefined {
+  const label = busyEtaLabel(startedAtMs, current, total, now);
+  if (!label) return undefined;
+  return label.kind === "eta" ? etaText(label.seconds) : waitText;
+}
+
 export function overlayFromProgress(payload: ApiProgress | null): ApiProgress | null {
   if (!payload) return null;
   if (payload.total <= 0 && payload.current <= 0) return null;

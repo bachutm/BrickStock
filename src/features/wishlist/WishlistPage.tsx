@@ -23,7 +23,6 @@ import { fillFromCatalog } from "../../lib/catalogLookup";
 import { loadPriceStamp, stampFromRows } from "../../lib/priceFetchStamp";
 import { CatalogThumb } from "../../components/CatalogThumb";
 import { listInventory } from "../../lib/inventoryApi";
-import { fileSrc } from "../../lib/fileSrc";
 import { enqueueFetchBatch } from "../../lib/fetchQueue";
 import {
   connectedAccountsStatus,
@@ -116,6 +115,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
   const [receiveCost, setReceiveCost] = useState("");
   const [receiveLocationId, setReceiveLocationId] = useState("");
   const [receiveCondition, setReceiveCondition] = useState("New");
+  const [receiveFree, setReceiveFree] = useState(false);
   const [catalogImagePath, setCatalogImagePath] = useState<string | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
   const [blUsed, setBlUsed] = useState(() => loadWantedBlUsed());
@@ -237,7 +237,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
     setFetchingPhotos(true);
     try {
       let n = 0;
-      await enqueueFetchBatch([
+      const batch = await enqueueFetchBatch([
         {
           kind: "photos",
           label: t("stock.fetchPhotos"),
@@ -246,6 +246,10 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
           },
         },
       ]);
+      if (batch !== "ran") {
+        setMessage(batch === "queued" ? t("api.capQueued") : null);
+        return;
+      }
       setMessage(t("stock.fetchPhotosOk", { count: n }));
       setError(null);
       notifyDataChanged();
@@ -291,7 +295,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
             );
           },
         },
-      ]);
+      ], { skipCap: true });
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -322,7 +326,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
     setBusy(true);
     try {
       let result = { updated: 0, failed: 0 };
-      await enqueueFetchBatch([
+      const batch = await enqueueFetchBatch([
         {
           kind: "prices",
           label: "BrickLink",
@@ -331,6 +335,10 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
           },
         },
       ]);
+      if (batch !== "ran") {
+        setMessage(batch === "queued" ? t("api.capQueued") : null);
+        return;
+      }
       setMessage(
         t("wishlist.refreshBlOk", { updated: result.updated, failed: result.failed }),
       );
@@ -351,7 +359,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
     setBusy(true);
     try {
       let result = { updated: 0, failed: 0 };
-      await enqueueFetchBatch([
+      const batch = await enqueueFetchBatch([
         {
           kind: "prices",
           label: "BrickOwl",
@@ -360,6 +368,10 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
           },
         },
       ]);
+      if (batch !== "ran") {
+        setMessage(batch === "queued" ? t("api.capQueued") : null);
+        return;
+      }
       setMessage(
         t("wishlist.refreshBoOk", { updated: result.updated, failed: result.failed }),
       );
@@ -559,11 +571,13 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
         vendor: null,
         notes: "Z Wishlist",
         conditionLabel: receiveCondition,
+        receivedFree: receiveFree,
       });
       if (removeWanted) {
         await markWanted(product.id, false);
       }
       setReceiveCondition("New");
+      setReceiveFree(false);
       setMessage(
         t("msg.wishlistReceived", {
           count: created.items.length,
@@ -888,7 +902,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
               paged.rows.map((row) => (
                 <tr key={row.id}>
                   <td>
-                    <CatalogThumb src={fileSrc(row.imagePath)} onZoom={setZoomSrc} />
+                    <CatalogThumb sku={row.sku} onZoom={setZoomSrc} />
                   </td>
                   <td className="whitespace-nowrap">
                     <SkuLink
@@ -1022,6 +1036,14 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
                         <label className="flex flex-col gap-1 text-xs">
                           <span className="app-muted">{t("field.condition")}</span>
                           <ConditionSelect value={receiveCondition} onChange={setReceiveCondition} />
+                        </label>
+                        <label className="flex items-center gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={receiveFree}
+                            onChange={(e) => setReceiveFree(e.target.checked)}
+                          />
+                          {t("field.receivedFree")}
                         </label>
                         <label className="flex flex-col gap-1 text-xs">
                           <span className="app-muted">{t("field.warehouse")}</span>

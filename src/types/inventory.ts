@@ -27,6 +27,7 @@ export type InventoryItem = {
   boValueGrosze?: number | null;
   blMinValueGrosze?: number | null;
   boMinValueGrosze?: number | null;
+  receivedFree?: boolean;
 };
 
 /** Większy zysk tylko gdy są obie wyceny BL i BO. */
@@ -81,6 +82,7 @@ export type InventoryUpdateInput = {
   locationId: number | null;
   status: InventoryStatus;
   notes: string | null;
+  receivedFree?: boolean;
 };
 
 export type PriceHistoryRow = {

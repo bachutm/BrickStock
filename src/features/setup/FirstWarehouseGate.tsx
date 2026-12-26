@@ -41,6 +41,8 @@ import { CURRENCIES, currencySuffix, type Currency } from "../../lib/money";
 import { locationLabel } from "../../lib/locationLabel";
 import { isStarWarsUnlocked, type ThemePreference } from "../../lib/theme";
 import { SetupCornerTools } from "../../components/SidebarFooter";
+import { BusyOverlay } from "../../components/BusyOverlay";
+import { applyUiSettings } from "../../lib/uiBackup";
 import {
   activeProfile,
   notifyProfileChanged,
@@ -102,6 +104,7 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
     fxIntervalMin,
     setFxIntervalMin,
   } = useMoney();
+  const [startMode, setStartMode] = useState<"ask" | "scratch" | "restore">("ask");
   const [step, setStep] = useState(0);
   const [nick, setNick] = useState(() => (hasDisplayName() ? loadDisplayName() : ""));
   const [seller, setSeller] = useState<SellerProfile>(EMPTY_SELLER);
@@ -390,6 +393,105 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
     }
   }
 
+  async function restoreFromZip() {
+    const path = await open({
+      title: t("settings.restoreTitle"),
+      multiple: false,
+      filters: [{ name: "ZIP", extensions: ["zip"] }],
+    });
+    if (!path || Array.isArray(path)) return;
+    if (restorePassword.trim().length < 8) {
+      setError(t("settings.profilePasswordNeeded"));
+      return;
+    }
+    setSaving(true);
+    try {
+      const ui = await restoreDatabase(path, restorePassword);
+      applyUiSettings(ui);
+      const locations = await listLocations();
+      if (locations.length > 0) {
+        window.location.reload();
+        return;
+      }
+      setError(t("setup.restoreHint"));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (startMode !== "scratch") {
+    return (
+      <div className="app-shell app-setup-gate">
+        {saving ? <BusyOverlay blocking={false} title={t("setup.restoreGo")} /> : null}
+        <div className="app-card app-setup-card p-6">
+          <img
+            src="/app-icon.png"
+            alt=""
+            className="app-brand-icon mb-3"
+            width={56}
+            height={56}
+            decoding="async"
+          />
+          <p className="text-xs font-semibold tracking-wide text-[var(--accent)] uppercase">
+            {t("setup.firstRun")}
+          </p>
+          <h1 className="mt-2 text-xl font-semibold tracking-tight">{t("app.name")}</h1>
+          <p className="app-muted mt-2 text-sm">{t("setup.startAsk")}</p>
+          {error ? <p className="app-error mt-3">{error}</p> : null}
+          {startMode === "ask" ? (
+            <div className="mt-5 flex flex-col gap-2">
+              <button
+                type="button"
+                className="app-btn app-btn-primary"
+                onClick={() => setStartMode("scratch")}
+              >
+                {t("setup.startFresh")}
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-secondary"
+                onClick={() => setStartMode("restore")}
+              >
+                {t("setup.startRestore")}
+              </button>
+            </div>
+          ) : (
+            <div className="mt-5 flex flex-col gap-3">
+              <p className="app-muted text-sm">{t("setup.restoreHint")}</p>
+              <label className="flex max-w-md flex-col gap-1">
+                <span className="app-muted">{t("profiles.passwordTitle")}</span>
+                <input
+                  className="app-input"
+                  type="password"
+                  value={restorePassword}
+                  onChange={(event) => setRestorePassword(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className="app-btn app-btn-primary w-fit"
+                disabled={saving}
+                onClick={() => void restoreFromZip()}
+              >
+                {t("setup.restoreGo")}
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-secondary w-fit"
+                onClick={() => setStartMode("ask")}
+              >
+                {t("common.back")}
+              </button>
+            </div>
+          )}
+        </div>
+        <SetupCornerTools themePref={themePref} onThemeChange={onThemeChange} />
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell app-setup-gate">
       <form
@@ -535,10 +637,11 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                   }
                   setSaving(true);
                   try {
-                    await restoreDatabase(path, restorePassword);
+                    const ui = await restoreDatabase(path, restorePassword);
+                    applyUiSettings(ui);
                     const locations = await listLocations();
                     if (locations.length > 0) {
-                      onCreated();
+                      window.location.reload();
                       return;
                     }
                     setError(null);

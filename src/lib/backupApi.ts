@@ -5,8 +5,20 @@ export async function fetchDataPaths(): Promise<DataPaths> {
   return invoke<DataPaths>("data_paths");
 }
 
-export async function exportDatabase(path: string, password: string): Promise<BackupInfo> {
-  return invoke<BackupInfo>("export_database", { path, password });
+export async function openDataLocation(kind: "db" | "secrets" | "backups" | "images"): Promise<void> {
+  return invoke<void>("open_data_location", { kind });
+}
+
+export async function exportDatabase(
+  path: string,
+  password: string,
+  uiSettings?: string,
+): Promise<BackupInfo> {
+  return invoke<BackupInfo>("export_database", {
+    path,
+    password,
+    uiSettings: uiSettings ?? null,
+  });
 }
 
 export async function createLocalBackup(): Promise<BackupInfo> {
@@ -25,8 +37,8 @@ export async function deleteLocalBackup(path: string): Promise<void> {
   return invoke<void>("delete_local_backup", { path });
 }
 
-export async function restoreDatabase(path: string, password: string): Promise<void> {
-  return invoke<void>("restore_database", { path, password });
+export async function restoreDatabase(path: string, password: string): Promise<string | null> {
+  return invoke<string | null>("restore_database", { path, password });
 }
 
 export type AppFile = {

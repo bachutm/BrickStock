@@ -85,7 +85,12 @@ export function AccountsConnectSection({ compact, onChanged }: Props) {
 
   const body = (
     <>
-      {error ? <p className="app-error mb-2 text-sm">{error}</p> : null}
+      <StatusOk
+        className="mb-2 text-sm"
+        tone="error"
+        text={error}
+        onClose={() => setError(null)}
+      />
       {probe
         .filter((row) => !row.ok)
         .map((row) => (
@@ -547,20 +552,29 @@ function AccountRow({
           </button>
         </div>
       </div>
-      {testResult ? (
-        <p
-          className={`mt-2 text-sm ${"fail" in testResult || !testResult.ok ? "app-error" : "app-ok"}`}
-        >
-          {"fail" in testResult
-            ? testResult.fail
-            : testResult.ok
-              ? `${t("settings.apiOk")} · ${testResult.detail}`
-              : `${t("settings.apiFail")} · ${testResult.detail}`}
-        </p>
-      ) : null}
+      <StatusOk
+        className="mt-2 text-sm"
+        tone={testFailed(testResult) ? "error" : "ok"}
+        text={testResultText(testResult, t)}
+        onClose={() => setTestResult(null)}
+      />
       {open ? (
         <div className="account-form mt-3 border-t border-[var(--border)] pt-3">{children}</div>
       ) : null}
     </div>
   );
+}
+
+function testFailed(result: ConnectionTestResult | { fail: string } | null): boolean {
+  if (!result) return false;
+  return "fail" in result || !result.ok;
+}
+
+function testResultText(
+  result: ConnectionTestResult | { fail: string } | null,
+  t: (key: "settings.apiOk" | "settings.apiFail") => string,
+): string | null {
+  if (!result) return null;
+  if ("fail" in result) return result.fail;
+  return `${t(result.ok ? "settings.apiOk" : "settings.apiFail")} · ${result.detail}`;
 }

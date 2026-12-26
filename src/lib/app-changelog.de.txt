@@ -1,0 +1,138 @@
+v0.1.6 — 2026-12-26
+
+Neu seit 0.1.5:
+
+Lager und Fotos
+- SKU-Bilder laden von der Platte, ohne die Liste zu blockieren
+- Die Wunschliste zeigt wieder Fotos
+- Fotovorschau im Bestand und auf der Stückkarte
+- Die Fotozahl zählt auch das Katalogbild
+- Wareneingang und Import: „gratis“, wenn Kaufpreis 0 gewollt ist
+- Übersicht: Gewinn für ein Lager. Fehlender Preis ist nicht 0
+
+Sicherungen und Start
+- ZIP speichert Profil, Aussehen und Buchbelege
+- Erster Start: leer beginnen oder ZIP zurückspielen
+
+Downloads
+- Tageslimit API 50–100%
+- Die Downloadleiste lässt sich einklappen. Restzeit ist sichtbar
+- Download-Symbol neben dem Profil
+- GitHub: jetzt prüfen und erneut laden
+
+Historie und Buch
+- CSV-Import in der Historie hat eine Belegvorschau
+- Rentabilität: nur Lager, Lager plus Wunschliste, oder nur Wunschliste
+- Ein großer CSV-Einkauf dehnt die Buchtabelle nicht mehr
+
+Einstellungen
+- Pfad von Datenbank, Schlüssel, Sicherungen und Bildern öffnet den Ordner
+
+v0.1.5 — 2026-12-26
+
+Neu seit 0.1.4:
+
+Profile
+- Mehrere Profile. Jedes hat die eigene Sammlung
+- Das Profilpasswort ist optional. Die Hilfsfrage setzt ein neues Passwort
+- Avatar: 4 Vorlagen oder eigene Datei. Ändern mit dem kleinen Knopf neben dem Namen
+- PNG, JPG, WEBP oder GIF. Höchstens 2 MB
+
+BrickAir
+- Ein Telefon im selben WLAN. Der QR-Code öffnet den Scanner
+- Ein Scan legt das Stück in den Verkauf. Das Foto wird am Exemplar gespeichert
+
+Inventur
+- Lager zählen nach Exemplar: gefunden, fehlt, Überschuss
+- Die Freigabe schreibt den Beleg INW. Die Inventur löscht Stücke nicht still
+
+Verkauf und Belege
+- Ein Verkauf kann mehrere Stücke und verschiedene SKUs haben
+- Bondruck und Belegvorschau
+
+Finanzen
+- Die Buchübersicht zeigt Lagergewinn, steuerlichen Umsatz und steuerlichen Gewinn
+- Ein Buchverkauf zählt Stücke. Ein Einkauf rechnet Zusatzkosten dazu
+- Ein Beleg mit verschiedenen SKUs zeigt jede SKU, wie die Inventur
+- PIT-Export CSV und XLSX hat alle SKUs. XLSX hat auch Einkäufe
+- PIT bleibt eine Hilfsaufstellung, keine Steuererklärung
+
+Übersicht und Fenster
+- Diagramme für Ergebnis, Kunden und Limit
+- Hinweise verschwinden nach kurzer Zeit
+- Eine SKU öffnet einen Katalog oder fragt. „Beide“ und „alle“ sind weg
+
+v0.1.4 — 2026-12-17
+
+Neu seit 0.1.3:
+
+Windows
+- Installer für den aktuellen Benutzer
+- Die Windows-App aktualisiert sich selbst, wie unter Linux
+
+v0.1.3 — 2026-12-17
+
+Neu seit 0.1.2:
+
+Name
+- Die App heißt BrickStock
+- Fußzeile: unabhängig von der LEGO Group, BrickLink, Rebrickable, BrickOwl und KlockoRadar
+
+Lager
+- Jedes Lager hat eine Nummer. Listen, Filter und Verlauf zeigen „1 · Regal“
+- Die Einrichtung fragt zuerst nach der Nummer, dann nach dem Namen. Ebenso beim zweiten Lager und beim Werbelager
+- Ein Lager aus der vorigen Version bekommt die alte Id als Nummer. Du kannst sie ändern
+
+Profil und Reset
+- Das Profilpasswort ist optional
+- Eine Hilfsfrage. Die richtige Antwort setzt ein neues Passwort. Das alte wird nicht gezeigt
+- Zum Ändern der Frage brauchst du das aktuelle Passwort. Ein Symbol zeigt, ob es stimmt
+- Reset löscht die Datenbank und den Konto- und Kundenschlüssel und geht auf die Standardpfade und das Motiv Auto zurück
+- Reset beendet die App nicht
+- Standard sind 5 automatische Sicherungen
+
+Erster Start
+- Motiv und Vollbild stehen in der Ecke, wie in der Seitenleiste
+- Das Scrollen sitzt in einem eigenen Feld
+- Dateipfade stehen in einer Spalte
+- Ordner wählen stürzt die App nicht ab
+
+Bewertung und Anfragen
+- Eine leere Bewertung bleibt in den Fenstern „Mit Preis“ und „Ohne Preis“
+- Zähler für BrickLink-, BrickOwl- und Rebrickable-Anfragen. Am Limit Stopp, Reset um Mitternacht UTC
+
+v0.1.1 — 2026-12-16
+
+Neu seit 0.1.0:
+
+Belege
+- Jahresnummern, getrennter Codedruck, Zugabe zum Preis null
+- Wareneingang in einem Fenster bearbeiten
+- Storno behält den Ausgangsbeleg und schreibt eine Rückgabe dazu
+- Korrekturen im Verlauf, auch eine automatische Preiskorrektur
+
+Preise und Konten
+- Durchschnitt und günstigstes Angebot, auch auf der Wunschliste
+- Fehlender Preis ist „keine Angabe“, nicht null
+- Automatischer Preisabruf und Kontenprüfung getrennt einstellbar
+- Ein Status für Update und Konten
+
+Lager
+- Katalog-Import, mehr Produkttypen, eigene Namen im Werbelager
+- Ungenutzter Typ weg sofort, benutzter Typ gesperrt
+- Listen passen ins Fenster, Fotos, Spaltensortierung
+- Das Formular klappt zu, wenn du den Tab verlässt. Der Text bleibt
+
+Finanzen
+- Rentabilität mit Suche und Wunschliste
+- Einkäufe löschen: einen, die Auswahl oder alle im Filter. Die App fragt. Lagerbestand bleibt
+
+Kunden und Sicherungen
+- Einfacheres Kundenformular
+- Manuelle Sicherungen bleiben, automatische nur bis zum Limit
+- Beenden mit Wahl: mit Sicherung oder ohne
+
+Übersicht
+- Motive nach Tageszeit, Feiertage und ein verstecktes Star-Wars-Motiv
+- Tasten: Übersichtskarten ausblenden und Tabs schließen
+- Tätigkeitslimit. Verkauf mit Gratisartikel bricht das Speichern nicht ab

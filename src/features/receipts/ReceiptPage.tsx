@@ -20,6 +20,7 @@ import { listProducts, markWanted } from "../../lib/productsApi";
 import { loadUnwantOnStock } from "../../lib/wantedPrefs";
 import { getPurchase, listPurchases, updatePurchaseMeta } from "../../lib/purchasesApi";
 import { fillFromCatalog, skusMatch } from "../../lib/catalogLookup";
+import { formatBusyEta } from "../../lib/apiProgress";
 import { createReceipt, type ReceiptLine } from "../../lib/receiptsApi";
 import { clearReceiptDraft, loadReceiptDraft, saveReceiptDraft } from "../../lib/receiptDraft";
 import { printReceiptDocument, receiptDocumentHtml, type ReceiptPrintInput } from "./printReceipt";
@@ -72,6 +73,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
   const [photoPaths, setPhotoPaths] = useState<string[]>([]);
   const [catalogImagePath, setCatalogImagePath] = useState<string | null>(null);
   const [addMinifigs, setAddMinifigs] = useState(false);
+  const [receivedFree, setReceivedFree] = useState(false);
   const [extraLines, setExtraLines] = useState<ExtraLine[]>([]);
   const [matchedSku, setMatchedSku] = useState<Product | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +87,19 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
   const [apiBusy, setApiBusy] = useState<string | null>(null);
+  const apiBusyStarted = useRef<number | null>(null);
+  const [apiBusyNow, setApiBusyNow] = useState(() => Date.now());
   const draftReady = useRef(false);
+
+  useEffect(() => {
+    if (!apiBusy) {
+      apiBusyStarted.current = null;
+      return;
+    }
+    if (apiBusyStarted.current == null) apiBusyStarted.current = Date.now();
+    const tick = window.setInterval(() => setApiBusyNow(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [apiBusy]);
 
   useEffect(() => {
     void loadReceiptDraft()
@@ -219,6 +233,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
     setPhotoPaths([]);
     setCatalogImagePath(null);
     setAddMinifigs(false);
+    setReceivedFree(false);
     setExtraLines([]);
     setMatchedSku(null);
     setPurchaseDate(todayIso());
@@ -370,6 +385,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
           vendor: vendor.trim() || null,
           notes: notes.trim() || null,
           lines: lines.map(toReceiptLine),
+          receivedFree,
         });
         let offset = 0;
         for (const line of lines) {
@@ -475,6 +491,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
         notes: notes.trim() || null,
         conditionLabel,
         imagePath: catalogImagePath,
+        receivedFree,
       });
       const photos = [
         ...photoPaths,
@@ -504,6 +521,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
           notes: `Z zestawu ${sku.trim()}`,
           conditionLabel,
           description: fig.rebrickableSku ?? null,
+          receivedFree: true,
         });
         figCount += figReceipt.items.length;
       }
@@ -594,7 +612,20 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
 
   return (
     <div className="flex flex-col gap-5">
-      {apiBusy ? <BusyOverlay title={apiBusy} /> : null}
+      {apiBusy ? (
+        <BusyOverlay
+          blocking={false}
+          title={apiBusy}
+          etaLabel={formatBusyEta(
+            apiBusyStarted.current,
+            undefined,
+            undefined,
+            apiBusyNow,
+            (n) => t("api.eta", { n }),
+            t("api.etaWait"),
+          )}
+        />
+      ) : null}
       {error ? <p className="app-error">{error}</p> : null}
       <StatusOk text={message} onClose={() => setMessage(null)} />
 
@@ -792,6 +823,14 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
             />
           </Field>
         )}
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={receivedFree}
+            onChange={(e) => setReceivedFree(e.target.checked)}
+          />
+          {t("field.receivedFree")}
+        </label>
         <Field label={t("field.delivery")}>
           <input
             className="app-input"

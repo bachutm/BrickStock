@@ -1,3 +1,4 @@
+mod catalog_protocol;
 mod commands;
 mod db;
 mod phone;
@@ -16,6 +17,7 @@ pub fn run() {
         std::env::set_var("GTK_USE_PORTAL", "1");
     }
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("catalog", catalog_protocol::handle)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -58,6 +60,7 @@ pub fn run() {
             commands::profiles::clear_profile_password,
             commands::db_status,
             commands::open_external_url,
+            commands::open_data_location,
             commands::products::count_products,
             commands::products::list_products,
             commands::products::list_wishlist,
@@ -75,6 +78,7 @@ pub fn run() {
             commands::inventory::preview_instance_number,
             commands::inventory::create_inventory_item,
             commands::inventory::update_inventory_item,
+            commands::inventory::mark_purchase_received_free,
             commands::inventory::delete_inventory_item,
             commands::inventory::list_inventory_photos,
             commands::inventory::get_inventory_photo,
@@ -229,6 +233,11 @@ pub fn run() {
             commands::settings::request_api_cancel,
             commands::settings::clear_api_cancel,
             commands::settings::get_api_quota_status,
+            commands::settings::get_api_quota_cap,
+            commands::settings::set_api_quota_cap,
+            commands::settings::get_api_quota_queue,
+            commands::settings::set_api_quota_queue,
+            commands::settings::clear_api_quota_queue,
         ])
         .run(tauri::generate_context!())
         .expect("błąd startu aplikacji");

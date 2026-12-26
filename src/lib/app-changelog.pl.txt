@@ -1,0 +1,138 @@
+v0.1.6 — 2026-12-26
+
+Co doszło od 0.1.5:
+
+Magazyn i zdjęcia
+- Grafiki SKU ładują się z dysku, bez zacięcia listy
+- Lista życzeń znowu pokazuje zdjęcia
+- Podgląd zdjęcia w stanie i w karcie sztuki
+- Licznik zdjęć liczy też grafikę katalogu
+- Przyjęcie i import: „za darmo”, gdy zakup 0 zł jest celowy
+- Pulpit: zysk z wybranego magazynu. Brak ceny nie jest 0 zł
+
+Kopie i start
+- ZIP zapisuje profil, wygląd i dokumenty księgi
+- Pierwsze uruchomienie: od zera albo z kopii ZIP
+
+Pobieranie
+- Limit dzienny API 50–100%
+- Pasek pobierania można zwinąć. Widać czas do końca
+- Ikona pobrań przy profilu
+- GitHub: sprawdź teraz i pobierz ponownie
+
+Historia i księga
+- Import CSV w Historii ma podgląd jak dokument
+- Rentowność: tylko magazyn, magazyn z listą życzeń, albo sama lista
+- Zakup z dużego CSV nie rozpycha tabeli księgi
+
+Ustawienia
+- Ścieżka bazy, klucza, kopii i grafik otwiera folder
+
+v0.1.5 — 2026-12-26
+
+Co doszło od 0.1.4:
+
+Profile
+- Kilka profili. Każdy ma własną kolekcję
+- Hasło profilu jest opcjonalne. Pytanie pomocnicze ustawia nowe hasło
+- Avatar: 4 gotowe albo własny plik. Zmiana małym przyciskiem przy nazwie
+- PNG, JPG, WEBP albo GIF. Najwyżej 2 MB
+
+BrickAir
+- Telefon w tej samej sieci Wi-Fi. Kod QR otwiera skaner
+- Skan dopisuje sztukę do sprzedaży. Zdjęcie zapisuje się przy egzemplarzu
+
+Inwentaryzacja
+- Spis magazynu po egzemplarzach: znalezione, brak, nadmiar
+- Zatwierdzenie zapisuje dokument INW. Magazyn nie kasuje sztuk po cichu
+
+Sprzedaż i dokumenty
+- Jedna sprzedaż może mieć kilka sztuk i różne SKU
+- Druk paragonu i podgląd dokumentu
+
+Finanse
+- Pulpit księgi pokazuje zysk magazynu, przychód podatkowy i dochód podatkowy
+- Sprzedaż w księdze liczy sztuki. Zakup dolicza koszty dodatkowe
+- Dokument z różnymi SKU pokazuje każdy SKU, jak inwentaryzacja
+- Eksport PIT CSV i XLSX ma wszystkie SKU. XLSX ma też zakupy
+- PIT zostaje zestawieniem pomocniczym, nie deklaracją
+
+Pulpit i okna
+- Wykresy wyniku, klientów i limitu
+- Powiadomienia znikają po chwili
+- SKU otwiera jeden katalog albo pyta. Nie ma już „oba” i „wszystkie”
+
+v0.1.4 — 2026-12-17
+
+Co doszło od 0.1.3:
+
+Windows
+- Instalator dla bieżącego użytkownika
+- Aplikacja na Windows aktualizuje się sama, tak jak na Linuksie
+
+v0.1.3 — 2026-12-17
+
+Co doszło od 0.1.2:
+
+Nazwa
+- Aplikacja nazywa się BrickStock
+- Stopka: niezależne od LEGO Group, BrickLink, Rebrickable, BrickOwl i KlockoRadar
+
+Magazyny
+- Każdy magazyn ma numer. Listy, filtry i historia pokazują „1 · Dom”
+- Konfiguracja pyta najpierw o numer, potem o nazwę. To samo przy drugim magazynie i przy reklamowym
+- Magazyn sprzed tej wersji dostaje numer ze starego id. Możesz go zmienić
+
+Profil i reset
+- Hasło profilu jest opcjonalne
+- Pytanie pomocnicze. Dobra odpowiedź ustawia nowe hasło. Starego nie pokażemy
+- Zmiana pytania wymaga obecnego hasła. Obok pola widać, czy jest dobre
+- Reset czyści bazę, klucz kont i klientów, wraca do domyślnych ścieżek i motywu auto
+- Reset nie zamyka programu
+- Domyślnie zostaje 5 automatycznych kopii
+
+Pierwsze uruchomienie
+- Motyw i pełny ekran w rogu, tak jak w panelu bocznym
+- Przewijanie jest w osobnym panelu
+- Ścieżki plików są w jednej kolumnie
+- Wybór folderu nie wywala aplikacji
+
+Wycena i zapytania
+- Pusta wycena zostaje w oknach „Z ceną” i „Bez ceny”
+- Licznik zapytań BrickLink, BrickOwl i Rebrickable. Po limicie stop, reset o północy UTC
+
+v0.1.1 — 2026-12-16
+
+Co doszło od 0.1.0:
+
+Dokumenty
+- Numeracja z rokiem, osobny druk kodów, gratis za zero
+- Edycja przyjęcia w jednym oknie
+- Cofnięcie sprzedaży zostawia wydanie i dopisuje zwrot
+- Korekty w historii, także automatyczna korekta cen
+
+Ceny i konta
+- Średnia i najtańsza oferta, także na liście życzeń
+- Brak ceny to brak informacji, nie zero
+- Auto-pobranie cen i sprawdzanie kont da się ustawić osobno
+- Jeden status aktualizacji i kont
+
+Magazyn
+- Import z katalogów, więcej typów, własne nazwy w magazynie reklamowym
+- Nieużywany typ schodzi od razu, użyty jest zablokowany
+- Listy dopasowane do okna, zdjęcia, sortowanie kolumn
+- Formularz dodawania zwija się po wyjściu z karty, treść zostaje
+
+Finanse
+- Opłacalność z wyszukiwaniem i listą życzeń
+- Usuwanie zakupów: jeden, zaznaczone albo wszystkie z filtra. Program pyta. Magazyn zostaje
+
+Klienci i kopie
+- Prostszy formularz klienta
+- Ręczne kopie zostają, automatyczne schodzą do limitu
+- Wyjście z wyborem: z kopią albo bez
+
+Pulpit
+- Motywy według pory dnia, święta i ukryty Star Wars
+- Skróty: schowanie okien pulpitu i zamykanie kart
+- Ewidencja limitu działalności. Sprzedaż z gratisem nie przerywa zapisu

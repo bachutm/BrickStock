@@ -19,8 +19,9 @@ pub fn export_database(
     db: &Database,
     path: String,
     password: String,
+    extras: Option<&crate::db::backup::ProfileZipExtras>,
 ) -> Result<BackupInfo, BackupServiceError> {
-    Ok(db.export_zip(path, &password)?)
+    Ok(db.export_zip(path, &password, extras)?)
 }
 
 pub fn create_local_backup(db: &Database) -> Result<BackupInfo, BackupServiceError> {
@@ -43,8 +44,9 @@ pub fn restore_database(
     db: &Database,
     path: String,
     password: String,
-) -> Result<(), BackupServiceError> {
-    Ok(db.restore_archive(path, &password)?)
+    profile: Option<(&Path, &str)>,
+) -> Result<Option<String>, BackupServiceError> {
+    Ok(db.restore_archive(path, &password, profile)?)
 }
 
 pub fn set_backups_dir(db: &Database, path: Option<String>) -> Result<String, BackupServiceError> {

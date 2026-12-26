@@ -21,7 +21,7 @@ impl PriceSource {
         }
     }
 }
-use lego_domain::{unrealized_spread, ItemStatus};
+use lego_domain::ItemStatus;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -107,11 +107,18 @@ pub struct StockMovementRow {
     pub doc_number: Option<String>,
 }
 
-pub fn dashboard_stats(conn: &Connection) -> Result<DashboardStats, DbError> {
+pub fn dashboard_stats(
+    conn: &Connection,
+    location_id: Option<i64>,
+) -> Result<DashboardStats, DbError> {
     let product_count: i64 =
         conn.query_row("SELECT COUNT(*) FROM products", [], |row| row.get(0))?;
-    let counts = stock_counts(conn, LocationScope::All)?;
-    let values = stock_values(conn, LocationScope::All, PriceSource::Stored)?;
+    let scope = match location_id {
+        Some(id) => LocationScope::Location(id),
+        None => LocationScope::All,
+    };
+    let counts = stock_counts(conn, scope)?;
+    let values = stock_values(conn, scope, PriceSource::Stored)?;
     let realized_profit_grosze: i64 = conn.query_row(
         "SELECT COALESCE(SUM(si.result_grosze), 0)
          FROM sale_items si
@@ -120,11 +127,7 @@ pub fn dashboard_stats(conn: &Connection) -> Result<DashboardStats, DbError> {
         [],
         |row| row.get(0),
     )?;
-    let unrealized_spread_grosze = unrealized_spread(
-        values.market_grosze,
-        values.purchase_grosze,
-    )
-    .map_err(|_| DbError::Business("Przepełnienie obliczeń potencjalnego zysku".into()))?;
+    let unrealized_spread_grosze = values.spread_grosze;
 
     Ok(DashboardStats {
         product_count,
@@ -174,11 +177,7 @@ pub fn financial_report(
     };
     let counts = stock_counts(conn, scope)?;
     let values = stock_values(conn, scope, price_source)?;
-    let unrealized_spread_grosze = unrealized_spread(
-        values.market_grosze,
-        values.purchase_grosze,
-    )
-    .map_err(|_| DbError::Business("Przepełnienie obliczeń potencjalnego zysku".into()))?;
+    let unrealized_spread_grosze = values.spread_grosze;
 
     let sales = sales_stats(conn, scope)?;
     let by_channel = channel_stats(conn, scope)?;
@@ -305,8 +304,7 @@ fn warehouse_row(
     let counts = stock_counts(conn, scope)?;
     let values = stock_values(conn, scope, price_source)?;
     let sales = sales_stats(conn, scope)?;
-    let unrealized_spread_grosze = unrealized_spread(values.market_grosze, values.purchase_grosze)
-        .map_err(|_| DbError::Business("Przepełnienie obliczeń potencjalnego zysku".into()))?;
+    let unrealized_spread_grosze = values.spread_grosze;
     Ok(WarehouseReportRow {
         location_id,
         location_name,
@@ -482,6 +480,7 @@ struct StockCounts {
 struct StockValues {
     purchase_grosze: i64,
     market_grosze: i64,
+    spread_grosze: i64,
 }
 
 struct SalesStats {
@@ -539,19 +538,26 @@ fn stock_values(
         PriceSource::Stored => "inventory_items.market_value_grosze",
     };
     let sql = format!(
-        "SELECT COALESCE(SUM(inventory_items.purchase_price_grosze), 0),
-                COALESCE(SUM({market}), 0)
+        "SELECT COALESCE(SUM(CASE
+                    WHEN inventory_items.purchase_price_grosze > 0 OR inventory_items.received_free = 1
+                    THEN inventory_items.purchase_price_grosze ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN ({market}) > 0 THEN ({market}) ELSE 0 END), 0),
+                COALESCE(SUM(CASE
+                    WHEN ({market}) > 0
+                     AND (inventory_items.purchase_price_grosze > 0 OR inventory_items.received_free = 1)
+                    THEN ({market}) - inventory_items.purchase_price_grosze ELSE 0 END), 0)
          FROM inventory_items
          JOIN products ON products.id = inventory_items.product_id
          WHERE inventory_items.status IN ('IN_STOCK', 'RESERVED'){clause}"
     );
-    let (purchase_grosze, market_grosze): (i64, i64) = match param {
-        Some(id) => conn.query_row(&sql, [id], |row| Ok((row.get(0)?, row.get(1)?)))?,
-        None => conn.query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?,
+    let (purchase_grosze, market_grosze, spread_grosze): (i64, i64, i64) = match param {
+        Some(id) => conn.query_row(&sql, [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?,
+        None => conn.query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?,
     };
     Ok(StockValues {
         purchase_grosze,
         market_grosze,
+        spread_grosze,
     })
 }
 
@@ -910,7 +916,7 @@ mod tests {
             assert_eq!(chart[0].name, "Klient test");
             assert_eq!(chart[0].order_count, 1);
             assert_eq!(chart[0].revenue_grosze, 20_000);
-            let stats = dashboard_stats(conn)?;
+            let stats = dashboard_stats(conn, None)?;
             assert_eq!(stats.in_warehouse_count, 1);
             assert_eq!(stats.sold_count, 1);
             assert_eq!(stats.stock_purchase_value_grosze, 5_000);
@@ -937,9 +943,20 @@ mod tests {
                 |row| row.get(0),
             )?;
             update_market_value(conn, stock_id, 9_000, Some("test"))?;
-            let stats2 = dashboard_stats(conn)?;
+            let stats2 = dashboard_stats(conn, None)?;
             assert_eq!(stats2.stock_market_value_grosze, 9_000);
             assert_eq!(stats2.unrealized_spread_grosze, 4_000);
+
+            let zero_id = make_item(conn, 0, 7_000)?;
+            let stats_zero = dashboard_stats(conn, None)?;
+            assert_eq!(stats_zero.unrealized_spread_grosze, 4_000);
+            assert_eq!(stats_zero.stock_purchase_value_grosze, 5_000);
+            conn.execute(
+                "UPDATE inventory_items SET received_free = 1 WHERE id = ?1",
+                [zero_id],
+            )?;
+            let stats_free = dashboard_stats(conn, None)?;
+            assert_eq!(stats_free.unrealized_spread_grosze, 11_000);
 
             crate::db::products::mark_wanted(conn, product_id, true, Some(4_200))?;
             let warehouses = warehouse_reports(conn, PriceSource::Stored)?;

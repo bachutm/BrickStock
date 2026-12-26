@@ -174,7 +174,7 @@ export function ValuationPage() {
     setFetchingBl(true);
     try {
       let result = { updated: 0, failed: 0 };
-      await enqueueFetchBatch([
+      const batch = await enqueueFetchBatch([
         {
           kind: "prices",
           label: "BrickLink",
@@ -183,6 +183,10 @@ export function ValuationPage() {
           },
         },
       ]);
+      if (batch !== "ran") {
+        setMessage(batch === "queued" ? t("api.capQueued") : null);
+        return;
+      }
       setMessage(
         t("wishlist.refreshBlOk", { updated: result.updated, failed: result.failed }),
       );
@@ -203,7 +207,7 @@ export function ValuationPage() {
     setFetchingBo(true);
     try {
       let result = { updated: 0, failed: 0 };
-      await enqueueFetchBatch([
+      const batch = await enqueueFetchBatch([
         {
           kind: "prices",
           label: "BrickOwl",
@@ -212,6 +216,10 @@ export function ValuationPage() {
           },
         },
       ]);
+      if (batch !== "ran") {
+        setMessage(batch === "queued" ? t("api.capQueued") : null);
+        return;
+      }
       setMessage(
         t("valuation.fetchBoOk", { updated: result.updated, failed: result.failed }),
       );

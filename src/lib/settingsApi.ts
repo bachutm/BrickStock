@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { notifyDataChanged } from "./dataEvents";
+import { markDownloadAt } from "./downloadStamp";
 import { markPricesFetched, type PriceSource } from "./priceFetchStamp";
 
 function markWantedStamp(source: PriceSource) {
@@ -99,13 +100,17 @@ export async function setSellerProfile(profile: SellerProfile): Promise<SellerPr
 }
 
 export async function fetchCatalogPhotosForSkus(skus: string[]): Promise<number> {
-  return invoke<number>("fetch_catalog_photos_for_skus", { skus });
+  const n = await invoke<number>("fetch_catalog_photos_for_skus", { skus });
+  markDownloadAt("photos");
+  return n;
 }
 
 export async function fetchImportMinifigSkus(purchaseId?: number | null): Promise<number> {
-  return invoke<number>("fetch_import_minifig_skus", {
+  const n = await invoke<number>("fetch_import_minifig_skus", {
     purchaseId: purchaseId ?? null,
   });
+  markDownloadAt("minifigs");
+  return n;
 }
 
 export async function lookupCatalogSku(

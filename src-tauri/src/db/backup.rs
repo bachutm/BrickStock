@@ -31,6 +31,21 @@ pub struct ApplyPathsResult {
     pub backups_dir: String,
 }
 
+pub struct ProfileZipExtras {
+    pub name: String,
+    pub avatar: Option<String>,
+    pub avatar_file: Option<PathBuf>,
+    pub ui_settings: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileZipMeta {
+    name: String,
+    avatar: Option<String>,
+    avatar_ext: Option<String>,
+}
+
 fn same_path(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
@@ -240,7 +255,12 @@ impl Database {
         self.export_to(dest)
     }
 
-    pub fn export_zip(&self, dest: impl AsRef<Path>, password: &str) -> Result<BackupInfo, DbError> {
+    pub fn export_zip(
+        &self,
+        dest: impl AsRef<Path>,
+        password: &str,
+        extras: Option<&ProfileZipExtras>,
+    ) -> Result<BackupInfo, DbError> {
         let dest = dest.as_ref();
         if dest.extension().and_then(|ext| ext.to_str()) != Some("zip") {
             return Err(DbError::Business("Kopia ręczna musi być plikiem .zip".into()));
@@ -257,26 +277,38 @@ impl Database {
         std::fs::create_dir_all(&staging_dir)?;
         let staging = staging_dir.join("warehouse.sqlite");
         let exported = self.export_to(&staging);
-        let result = exported.and_then(|_| write_profile_zip(self, dest, &staging, password.trim()));
+        let result =
+            exported.and_then(|_| write_profile_zip(self, dest, &staging, password.trim(), extras));
         let _ = std::fs::remove_dir_all(&staging_dir);
         result?;
         backup_info(dest)
     }
 
-    pub fn restore_archive(&self, source: impl AsRef<Path>, password: &str) -> Result<(), DbError> {
+    pub fn restore_archive(
+        &self,
+        source: impl AsRef<Path>,
+        password: &str,
+        profile: Option<(&Path, &str)>,
+    ) -> Result<Option<String>, DbError> {
         let source = source.as_ref();
         if source.extension().and_then(|ext| ext.to_str()) != Some("zip") {
-            return self.restore_from(source);
+            self.restore_from(source)?;
+            return Ok(None);
         }
         let temp = std::env::temp_dir().join(format!("brickstock-restore-{}", timestamp_slug()));
         std::fs::create_dir_all(&temp)?;
         let extracted = extract_profile_zip(source, &temp, password);
-        let result = extracted.and_then(|()| self.apply_extracted_profile(&temp));
+        let result = extracted.and_then(|()| self.apply_extracted_profile(&temp, password, profile));
         let _ = std::fs::remove_dir_all(&temp);
         result
     }
 
-    fn apply_extracted_profile(&self, temp: &Path) -> Result<(), DbError> {
+    fn apply_extracted_profile(
+        &self,
+        temp: &Path,
+        password: &str,
+        profile: Option<(&Path, &str)>,
+    ) -> Result<Option<String>, DbError> {
         let sqlite = temp.join("warehouse.sqlite");
         let key = temp.join("secrets").join("account.key");
         if !key.is_file() {
@@ -286,6 +318,10 @@ impl Database {
         std::fs::create_dir_all(self.secrets_dir())?;
         std::fs::copy(&key, &dest_key)?;
         crate::db::secret::init_from_dir(&self.secrets_dir(), None)?;
+        let docs = temp.join("accounting-docs");
+        if docs.is_dir() {
+            copy_dir(&docs, &docs_sidecar(&sqlite))?;
+        }
         self.restore_from(&sqlite)?;
         let images = temp.join("catalog-images");
         if images.is_dir() {
@@ -299,7 +335,14 @@ impl Database {
         if backups.is_dir() {
             copy_dir(&backups, &self.resolved_backups_dir()?)?;
         }
-        Ok(())
+        if let Some((config_dir, id)) = profile {
+            apply_profile_zip(config_dir, id, temp, password)?;
+        }
+        let ui = temp.join("ui-settings.json");
+        if ui.is_file() {
+            return Ok(Some(std::fs::read_to_string(ui)?));
+        }
+        Ok(None)
     }
 
     pub fn create_auto_backup(&self) -> Result<BackupInfo, DbError> {
@@ -707,6 +750,7 @@ fn write_profile_zip(
     dest: &Path,
     sqlite: &Path,
     password: &str,
+    extras: Option<&ProfileZipExtras>,
 ) -> Result<(), DbError> {
     let file = std::fs::File::create(dest)?;
     let mut zip = zip::ZipWriter::new(file);
@@ -720,6 +764,7 @@ fn write_profile_zip(
     }
     add_zip_file(&mut zip, "secrets/account.key", &key, options)?;
     add_zip_tree(&mut zip, "catalog-images", &db.resolved_catalog_images_dir(), options)?;
+    add_zip_tree(&mut zip, "accounting-docs", &db.accounting_docs_dir(), options)?;
     let backups = db.resolved_backups_dir()?;
     if backups.is_dir() {
         for entry in std::fs::read_dir(&backups)? {
@@ -733,8 +778,71 @@ fn write_profile_zip(
             }
         }
     }
+    if let Some(extras) = extras {
+        let avatar_ext = extras.avatar_file.as_ref().and_then(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.to_ascii_lowercase())
+        });
+        let meta = ProfileZipMeta {
+            name: extras.name.clone(),
+            avatar: extras.avatar.clone(),
+            avatar_ext: avatar_ext.clone(),
+        };
+        let json = serde_json::to_vec(&meta)
+            .map_err(|_| DbError::Business("Nie udało się zapisać profilu w kopii".into()))?;
+        add_zip_bytes(&mut zip, "profile.json", &json, options)?;
+        if let (Some(path), Some(ext)) = (extras.avatar_file.as_ref(), avatar_ext) {
+            if path.is_file() {
+                add_zip_file(&mut zip, &format!("profile-avatar.{ext}"), path, options)?;
+            }
+        }
+        if let Some(ui) = extras.ui_settings.as_deref() {
+            add_zip_bytes(&mut zip, "ui-settings.json", ui.as_bytes(), options)?;
+        }
+    }
     zip.finish()
         .map_err(|err| DbError::Business(format!("zip: {err}")))?;
+    Ok(())
+}
+
+fn add_zip_bytes(
+    zip: &mut zip::ZipWriter<std::fs::File>,
+    name: &str,
+    bytes: &[u8],
+    options: zip::write::FileOptions<'_, '_, ()>,
+) -> Result<(), DbError> {
+    zip.start_file(name, options)
+        .map_err(|err| DbError::Business(format!("zip: {err}")))?;
+    use std::io::Write;
+    zip.write_all(bytes)?;
+    Ok(())
+}
+
+fn apply_profile_zip(
+    config_dir: &Path,
+    id: &str,
+    temp: &Path,
+    password: &str,
+) -> Result<(), DbError> {
+    let meta_path = temp.join("profile.json");
+    if meta_path.is_file() {
+        let meta: ProfileZipMeta = serde_json::from_slice(&std::fs::read(&meta_path)?)
+            .map_err(|_| DbError::Business("Kopia ma uszkodzony profil".into()))?;
+        crate::db::profiles::rename(config_dir, id, &meta.name)?;
+        if let Some(ext) = meta.avatar_ext.as_deref() {
+            let file = temp.join(format!("profile-avatar.{ext}"));
+            if file.is_file() {
+                crate::db::profiles::set_avatar_file(config_dir, id, &file)?;
+            }
+        } else if let Some(avatar) = meta.avatar.as_deref() {
+            let _ = crate::db::profiles::set_avatar(config_dir, id, Some(avatar));
+        }
+    }
+    let current = crate::db::profiles::get(config_dir, id)?;
+    if !current.has_password {
+        crate::db::profiles::replace_password(config_dir, id, password)?;
+    }
     Ok(())
 }
 
@@ -1035,16 +1143,77 @@ mod tests {
         std::fs::create_dir_all(b_path.parent().unwrap()).unwrap();
         let db_a = Database::open(&a_path).unwrap();
         let zip_path = dir.path().join("kopia.zip");
-        db_a.export_zip(&zip_path, "profil12").unwrap();
+        db_a.export_zip(&zip_path, "profil12", None).unwrap();
         db_a.close();
         let db_b = Database::open(&b_path).unwrap();
-        let err = db_b.restore_archive(&zip_path, "zle-haslo").unwrap_err();
+        let err = db_b.restore_archive(&zip_path, "zle-haslo", None).unwrap_err();
         assert!(err.to_string().contains("Hasło"));
-        db_b.restore_archive(&zip_path, "profil12").unwrap();
+        db_b.restore_archive(&zip_path, "profil12", None).unwrap();
         assert_eq!(
             std::fs::read(dir.path().join("a").join("secrets").join("account.key")).unwrap(),
             std::fs::read(dir.path().join("b").join("secrets").join("account.key")).unwrap()
         );
+    }
+
+    #[test]
+    fn zip_backup_keeps_profile_docs_and_ui_settings() {
+        let dir = tempdir().unwrap();
+        let a_path = dir.path().join("a").join("warehouse.sqlite");
+        let b_path = dir.path().join("b").join("warehouse.sqlite");
+        std::fs::create_dir_all(a_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b_path.parent().unwrap()).unwrap();
+        let db_a = Database::open(&a_path).unwrap();
+        let docs = db_a.accounting_docs_dir();
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("rachunek.txt"), b"fv").unwrap();
+        let zip_path = dir.path().join("pelna.zip");
+        let extras = ProfileZipExtras {
+            name: "Jan".into(),
+            avatar: Some("2".into()),
+            avatar_file: None,
+            ui_settings: Some("{\"lego-warehouse-locale\":\"en\"}".into()),
+        };
+        db_a.export_zip(&zip_path, "profil12", Some(&extras)).unwrap();
+        db_a.close();
+        let db_b = Database::open(&b_path).unwrap();
+        let ui = db_b
+            .restore_archive(&zip_path, "profil12", None)
+            .unwrap()
+            .unwrap();
+        assert!(ui.contains("lego-warehouse-locale"));
+        assert_eq!(
+            std::fs::read(db_b.accounting_docs_dir().join("rachunek.txt")).unwrap(),
+            b"fv"
+        );
+    }
+
+    #[test]
+    fn zip_restore_renames_profile_and_sets_password() {
+        let dir = tempdir().unwrap();
+        let config = dir.path().join("config");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        crate::db::profiles::prepare(&config, &data).unwrap();
+        let created = crate::db::profiles::create(&config, &data, "Domyślny").unwrap();
+        let db_path = dir.path().join("src").join("warehouse.sqlite");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let db = Database::open(&db_path).unwrap();
+        let zip_path = dir.path().join("profil.zip");
+        let extras = ProfileZipExtras {
+            name: "Jan".into(),
+            avatar: Some("3".into()),
+            avatar_file: None,
+            ui_settings: None,
+        };
+        db.export_zip(&zip_path, "profil12", Some(&extras)).unwrap();
+        db.restore_archive(&zip_path, "profil12", Some((config.as_path(), created.id.as_str())))
+            .unwrap();
+        let restored = crate::db::profiles::get(&config, &created.id).unwrap();
+        assert_eq!(restored.name, "Jan");
+        assert_eq!(restored.avatar.as_deref(), Some("3"));
+        assert!(restored.has_password);
+        assert!(crate::db::profiles::password_matches(&config, &created.id, "profil12").unwrap());
     }
 
     #[test]

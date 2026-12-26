@@ -67,6 +67,7 @@ fn ten_steps_on_separate_file_db() {
                 description: None,
                 image_path: None,
                 lines: vec![],
+                received_free: false,
             },
         )
         .expect("1–2: przyjęcie 3 sztuk");
@@ -149,7 +150,7 @@ fn ten_steps_on_separate_file_db() {
         assert_eq!(history[0].customer_name.as_deref(), Some("E2E Kupujący"));
         assert_eq!(history[0].result_grosze, expected_profit);
 
-        let stats = reports::dashboard_stats(&db).expect("dashboard");
+        let stats = reports::dashboard_stats(&db, None).expect("dashboard");
         assert_eq!(stats.in_warehouse_count, 2);
         assert_eq!(stats.sold_count, 1);
         assert_eq!(stats.realized_profit_grosze, expected_profit);
@@ -174,7 +175,7 @@ fn ten_steps_on_separate_file_db() {
     )
     .expect("reopen stock");
     assert_eq!(in_stock.len(), 2, "10: po restarcie nadal 2 w magazynie");
-    let stats = reports::dashboard_stats(&db).expect("reopen stats");
+    let stats = reports::dashboard_stats(&db, None).expect("reopen stats");
     assert_eq!(stats.sold_count, 1);
     assert_eq!(stats.realized_profit_grosze, expected_profit);
     let history = sales::list_sales(&db, Some(10)).expect("reopen sales");

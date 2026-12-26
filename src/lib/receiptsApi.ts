@@ -34,6 +34,7 @@ export type ReceiptInput = {
   description?: string | null;
   imagePath?: string | null;
   lines?: ReceiptLine[];
+  receivedFree?: boolean;
 };
 
 export async function createReceipt(input: ReceiptInput): Promise<PurchaseDetail> {

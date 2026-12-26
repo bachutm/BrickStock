@@ -1,45 +1,68 @@
-use crate::commands::CommandError;
+use crate::commands::{spawn_cmd, CommandError};
 use crate::db::{
     import_csv::{CsvImportSummary, ExportResult, ImportPreview, ImportResult, UndoImportResult},
     Database,
 };
 use crate::services::import_csv;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
-pub fn preview_klockoradar_csv(
-    db: State<'_, Database>,
+pub async fn preview_klockoradar_csv(
+    app: AppHandle,
     path: String,
     mode: String,
 ) -> Result<ImportPreview, CommandError> {
-    Ok(import_csv::preview_klockoradar_csv(&db, path, mode)?)
+    spawn_cmd(move || {
+        let db = app.state::<Database>();
+        import_csv::preview_klockoradar_csv(&db, path, mode)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn import_klockoradar_csv(
-    db: State<'_, Database>,
+pub async fn import_klockoradar_csv(
+    app: AppHandle,
     path: String,
     location_id: Option<i64>,
     mode: String,
+    received_free: Option<bool>,
 ) -> Result<ImportResult, CommandError> {
-    Ok(import_csv::import_klockoradar_csv(&db, path, location_id, mode)?)
+    spawn_cmd(move || {
+        let db = app.state::<Database>();
+        let result = import_csv::import_klockoradar_csv(&db, path, location_id, mode)?;
+        if received_free.unwrap_or(false) {
+            if let Some(purchase_id) = result.purchase_id {
+                db.with_conn(|conn| crate::db::inventory::mark_purchase_received_free(conn, purchase_id))?;
+            }
+        }
+        Ok::<_, CommandError>(result)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn undo_csv_import(
-    db: State<'_, Database>,
+pub async fn undo_csv_import(
+    app: AppHandle,
     purchase_id: i64,
 ) -> Result<UndoImportResult, CommandError> {
-    Ok(import_csv::undo_csv_import(&db, purchase_id)?)
+    spawn_cmd(move || {
+        let db = app.state::<Database>();
+        import_csv::undo_csv_import(&db, purchase_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn export_klockoradar_csv(
-    db: State<'_, Database>,
+pub async fn export_klockoradar_csv(
+    app: AppHandle,
     path: String,
     mode: String,
 ) -> Result<ExportResult, CommandError> {
-    Ok(import_csv::export_klockoradar_csv(&db, path, mode)?)
+    spawn_cmd(move || {
+        let db = app.state::<Database>();
+        import_csv::export_klockoradar_csv(&db, path, mode)
+    })
+    .await
 }
 
 #[tauri::command]

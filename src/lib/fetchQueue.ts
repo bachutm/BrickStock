@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { guardBulkFetch } from "./apiQuotaGuard";
 
 export type FetchJobKind = "prices" | "photos" | "sku";
 
@@ -79,13 +80,23 @@ export function enqueueFetchJob(
   });
 }
 
+export type FetchBatchResult = "ran" | "queued" | "cancelled";
+
 /** Nowa sesja: czyści cancel i kolejkuje joby po kolei. */
 export async function enqueueFetchBatch(
   jobs: Array<{ kind: FetchJobKind; label: string; run: () => Promise<void> }>,
-): Promise<void> {
+  opts?: { skipCap?: boolean },
+): Promise<FetchBatchResult> {
+  if (!opts?.skipCap) {
+    const decision = await guardBulkFetch(jobs.map((job) => job.kind));
+    if (decision !== "continue") {
+      return decision === "queue" ? "queued" : "cancelled";
+    }
+  }
   await clearApiCancel();
   cancelling = false;
   await Promise.all(jobs.map((job) => enqueueFetchJob(job.kind, job.label, job.run)));
+  return "ran";
 }
 
 async function pump(): Promise<void> {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { ColumnPicker } from "../../components/ColumnPicker";
 import { FilterToolbar } from "../../components/FilterToolbar";
 import { InfoHover } from "../../components/InfoHover";
@@ -51,6 +52,7 @@ export function StockPage() {
   const [sortBy, setSortBy] = useState("instance_number");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [selected, setSelected] = useState<InventoryItem | null>(null);
+  const [zoomSrc, setZoomSrc] = useState<string | null>(null);
   const [columns, setColumns] = useState<StockColumnPrefs>(() => loadStockColumns());
   const promoView = locations.some(
     (row) => row.kind === "PROMO" && String(row.id) === locationFilter,
@@ -277,7 +279,7 @@ export function StockPage() {
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     try {
       let n = 0;
-      await enqueueFetchBatch([
+      const batch = await enqueueFetchBatch([
         {
           kind: "photos",
           label: t("stock.fetchPhotos"),
@@ -286,6 +288,10 @@ export function StockPage() {
           },
         },
       ]);
+      if (batch !== "ran") {
+        setMessage(batch === "queued" ? t("api.capQueued") : null);
+        return;
+      }
       setMessage(t("stock.fetchPhotosOk", { count: n }));
       setError(null);
       notifyDataChanged();
@@ -302,7 +308,7 @@ export function StockPage() {
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     try {
       let n = 0;
-      await enqueueFetchBatch([
+      const batch = await enqueueFetchBatch([
         {
           kind: "sku",
           label: t("stock.fetchMinifigSku"),
@@ -311,6 +317,10 @@ export function StockPage() {
           },
         },
       ]);
+      if (batch !== "ran") {
+        setMessage(batch === "queued" ? t("api.capQueued") : null);
+        return;
+      }
       setMessage(t("stock.fetchMinifigSkuOk", { count: n }));
       setError(null);
       notifyDataChanged();
@@ -403,7 +413,7 @@ export function StockPage() {
                 >
                   {colOrder.map((id) => (
                     <td key={id} className={id === "number" ? "font-medium" : undefined}>
-                      {stockCell(id, item, t, format)}
+                      {stockCell(id, item, t, format, setZoomSrc)}
                     </td>
                   ))}
                 </tr>
@@ -425,6 +435,20 @@ export function StockPage() {
           }}
         />
       ) : null}
+      {zoomSrc
+        ? createPortal(
+            <div className="confirm-root" role="presentation">
+              <button
+                type="button"
+                className="confirm-backdrop"
+                aria-label={t("common.close")}
+                onClick={() => setZoomSrc(null)}
+              />
+              <img src={zoomSrc} alt="" className="stock-thumb-zoom" />
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
@@ -492,6 +516,7 @@ function stockCell(
   item: InventoryItem,
   t: (key: MessageKey) => string,
   format: (grosze: number) => string,
+  onZoom: (src: string) => void,
 ) {
   switch (id) {
     case "number":
@@ -549,10 +574,12 @@ function stockCell(
         >
           <StockPhotoThumb
             inventoryItemId={item.id}
+            productSku={item.productSku}
             productImagePath={item.productImagePath}
             photoCount={item.photoCount}
+            onZoom={onZoom}
           />
-          {item.photoCount}
+          {item.photoCount + (item.productImagePath ? 1 : 0)}
         </span>
       );
     default:
