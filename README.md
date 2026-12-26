@@ -19,6 +19,35 @@ BrickLink, Rebrickable, BrickOwl, KlockoRadar, and LEGO are separate names and t
 
 ---
 
+## Screenshots
+
+Demo warehouse. Amounts in PLN. Click a thumbnail, or use next / back.
+
+<p align="center">
+  <a href="docs/screenshots/01-dashboard.md">
+    <img src="docs/screenshots/01-dashboard.png" alt="Dashboard" width="920">
+  </a>
+</p>
+
+<p align="center">
+  <a href="docs/screenshots/01-dashboard.md"><img src="docs/screenshots/01-dashboard.png" alt="Dashboard" width="140"></a>
+  <a href="docs/screenshots/02-stock.md"><img src="docs/screenshots/02-stock.png" alt="Stock" width="140"></a>
+  <a href="docs/screenshots/03-sales.md"><img src="docs/screenshots/03-sales.png" alt="Sales" width="140"></a>
+  <a href="docs/screenshots/04-wishlist.md"><img src="docs/screenshots/04-wishlist.png" alt="Wish list" width="140"></a>
+  <a href="docs/screenshots/05-accounting.md"><img src="docs/screenshots/05-accounting.png" alt="Accounting" width="140"></a>
+  <a href="docs/screenshots/06-valuation.md"><img src="docs/screenshots/06-valuation.png" alt="Valuation" width="140"></a>
+</p>
+
+<p align="center">
+  <a href="docs/screenshots/06-valuation.md">← Back</a>
+  ·
+  <a href="docs/screenshots/01-dashboard.md">Open gallery</a>
+  ·
+  <a href="docs/screenshots/02-stock.md">Next →</a>
+</p>
+
+---
+
 ## Made for people who buy and sell
 
 You collect, flip, or run a small shop. You want one place that answers:
