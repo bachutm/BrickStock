@@ -1,0 +1,18 @@
+{
+  "sku": "75301",
+  "name": "X-Wing",
+  "purchase_price_grosze": 10000,
+  "sale_price_grosze": 25000,
+  "sale_date": "2026-02-01",
+  "first_status": "IN_STOCK",
+  "second_status": "RESERVED",
+  "second_sale_price_grosze": 5000,
+  "expect": {
+    "first_status_after_undo": "IN_STOCK",
+    "second_status_after_undo": "RESERVED",
+    "reversed": true,
+    "realized_profit_grosze": 0,
+    "undo_movement_type": "ADJUSTMENT",
+    "undo_reference_type": "sale_undo"
+  }
+}

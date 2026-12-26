@@ -1,0 +1,30 @@
+{
+  "realized_result": [
+    {
+      "sale_price": 25000,
+      "purchase_cost": 10000,
+      "commission": 2500,
+      "shipping": 1000,
+      "packaging": 200,
+      "other_costs": 300,
+      "result": 11000
+    },
+    {
+      "sale_price": 1000,
+      "purchase_cost": 2000,
+      "commission": 0,
+      "shipping": 0,
+      "packaging": 0,
+      "other_costs": 0,
+      "result": -1000
+    }
+  ],
+  "overflow": {
+    "sale_price": -9223372036854775808,
+    "purchase_cost": 1,
+    "commission": 0,
+    "shipping": 0,
+    "packaging": 0,
+    "other_costs": 0
+  }
+}

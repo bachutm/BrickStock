@@ -1,0 +1,16 @@
+{
+  "sku": "75301",
+  "name": "X-Wing",
+  "paid_purchase_price_grosze": 20000,
+  "gift_purchase_price_grosze": 0,
+  "sale_price_grosze": 30000,
+  "sale_date": "2026-02-01",
+  "expect": {
+    "paid_status": "SOLD",
+    "gift_status": "SOLD",
+    "gift_sale_price_grosze": 0,
+    "gift_result_grosze": 0,
+    "paid_result_grosze": 10000,
+    "item_count": 2
+  }
+}

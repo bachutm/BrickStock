@@ -1,0 +1,19 @@
+{
+  "sku": "75301",
+  "name": "X-Wing",
+  "purchase_price_grosze": 10000,
+  "sale_price_grosze": 25000,
+  "commission_grosze": 2500,
+  "shipping_cost_grosze": 1000,
+  "packaging_cost_grosze": 200,
+  "other_costs_grosze": 300,
+  "sale_date": "2026-02-01",
+  "expect": {
+    "instance_number": "75301.1",
+    "status": "SOLD",
+    "result_grosze": 11000,
+    "movement_type": "SALE",
+    "from_status": "IN_STOCK",
+    "to_status": "SOLD"
+  }
+}

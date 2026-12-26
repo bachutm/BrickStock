@@ -428,26 +428,6 @@ pub fn undo_sale(conn: &Connection, sale_id: i64) -> Result<(), DbError> {
     }
     drop(stmt);
 
-    let previous_status: String = tx
-        .query_row(
-            "SELECT from_status FROM stock_movements
-             WHERE reference_type = 'sale' AND reference_id = ?1 AND movement_type = 'SALE'
-             ORDER BY id DESC LIMIT 1",
-            [sale_id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()?
-        .flatten()
-        .filter(|status| !status.is_empty())
-        .unwrap_or_else(|| "IN_STOCK".into());
-    let restore_status = if previous_status == "SOLD" {
-        "IN_STOCK".into()
-    } else if previous_status == "RESERVED" || previous_status == "IN_STOCK" {
-        previous_status
-    } else {
-        "IN_STOCK".into()
-    };
-
     crate::db::accounting::on_sale_undone(&tx, sale_id)?;
     let reverse_number = allocate_reverse_number(&tx, &detail.sale.sale_date)?;
     tx.execute(
@@ -456,6 +436,24 @@ pub fn undo_sale(conn: &Connection, sale_id: i64) -> Result<(), DbError> {
     )?;
 
     for item_id in item_ids {
+        let previous_status: String = tx
+            .query_row(
+                "SELECT from_status FROM stock_movements
+                 WHERE reference_type = 'sale' AND reference_id = ?1
+                   AND inventory_item_id = ?2 AND movement_type = 'SALE'
+                 ORDER BY id DESC LIMIT 1",
+                params![sale_id, item_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .filter(|status| !status.is_empty())
+            .unwrap_or_else(|| "IN_STOCK".into());
+        let restore_status = if previous_status == "RESERVED" || previous_status == "IN_STOCK" {
+            previous_status
+        } else {
+            "IN_STOCK".into()
+        };
         let updated = tx.execute(
             "UPDATE inventory_items
              SET status = ?1, updated_at = datetime('now')
@@ -987,6 +985,59 @@ mod tests {
             let sale_id2 = create_sale(conn, &again)?;
             let two = get_sale(conn, sale_id2)?.expect("sale2");
             assert_eq!(two.sale.issue_number.as_deref(), Some("WZ 2/2026"));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn undo_restores_each_item_previous_status() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let first = seed_item(conn);
+            let product_id: i64 = conn.query_row(
+                "SELECT product_id FROM inventory_items WHERE id = ?1",
+                [first],
+                |row| row.get(0),
+            )?;
+            let number = allocate_instance_number(conn, product_id).unwrap();
+            let second = insert_item(
+                conn,
+                &validate_inventory_create(&InventoryCreateInput {
+                    product_id,
+                    purchase_price_grosze: 10_000,
+                    purchase_date: Some("2024-01-01".into()),
+                    purchase_source: None,
+                    condition_label: None,
+                    market_value_grosze: 12_000,
+                    location_id: None,
+                    status: Some("RESERVED".into()),
+                    notes: None,
+                })
+                .unwrap(),
+                &number,
+            )
+            .unwrap();
+            let customer_id = seed_customer(conn);
+            let mut input = sale_input(first, customer_id, "2024-09-01", 20_000);
+            input.extra_items.push(SaleLineInput {
+                inventory_item_id: second,
+                sale_price_grosze: 5_000,
+            });
+            let sale_id = create_sale(conn, &validate_sale_input(&input).unwrap())?;
+            undo_sale(conn, sale_id)?;
+            let first_status: String = conn.query_row(
+                "SELECT status FROM inventory_items WHERE id = ?1",
+                [first],
+                |row| row.get(0),
+            )?;
+            let second_status: String = conn.query_row(
+                "SELECT status FROM inventory_items WHERE id = ?1",
+                [second],
+                |row| row.get(0),
+            )?;
+            assert_eq!(first_status, "IN_STOCK");
+            assert_eq!(second_status, "RESERVED");
             Ok(())
         })
         .unwrap();

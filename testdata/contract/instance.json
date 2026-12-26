@@ -1,0 +1,7 @@
+{
+  "sku": "75301",
+  "existing": [],
+  "next": "75301.1",
+  "padded_existing": ["75301.001"],
+  "padded_next": "75301.2"
+}

@@ -8,7 +8,7 @@ Szkic specyfikacji dla dwóch osobnych projektów:
 Źródło główne: repozytorium Desktop, plik `docs/BRICKSTOCK_DATA_CONTRACT.md`.  
 Repozytorium iOS dostanie kontrolowaną kopię. Ten dokument nie jest migracją i nie zmienia bazy.
 
-Data przeglądu: 2026-12-25.
+Data przeglądu: 2026-12-26.
 
 ---
 
@@ -24,7 +24,7 @@ W każdej dziedzinie są trzy kategorie. Nie wolno ich mieszać.
 
 Dodatkowe znaczniki:
 
-- **ORIGIN/MAIN** — zatwierdzona gałąź `origin/main`, HEAD `0b19d2a`.
+- **ORIGIN/MAIN** — zatwierdzona gałąź `origin/main`, HEAD `d0d8e2e`.
 - **DRZEWO LOKALNE** — niezacommitowane pliki na dysku. To nie jest wydanie.
 - **OGRANICZENIE** — obecne zachowanie Desktop jest niedoskonałe albo przypadkowe. Nie utrwalać go jako reguły docelowej. Nie zmieniać go w tym zadaniu.
 - **DECYZJA** — właściciel projektu musi rozstrzygnąć. Kontrakt nie wybiera za niego.
@@ -35,25 +35,27 @@ iOS nie musi od początku mieć fizycznych tabel księgowych.
 iOS nie musi od razu otwierać pliku bazy Desktop.  
 Obie aplikacje mają własne SQLite i działają offline.
 
-Żywej bazy użytkownika nie otwierano. Schemat złożono z `src-tauri/migrations/001`–`020`. Przed jakąkolwiek migracją trzeba porównać kopię prawdziwego `warehouse.sqlite` z tym opisem.
+Żywej bazy użytkownika nie otwierano. Schemat złożono z `src-tauri/migrations/001`–`026`. Przed jakąkolwiek migracją trzeba porównać kopię prawdziwego `warehouse.sqlite` z tym opisem.
 
 ---
 
 ## 1. Stan repozytorium Desktop
 
-Sprawdzone 2026-12-25. Nic nie resetowano.
+Sprawdzone 2026-12-26. Nic nie resetowano.
 
 | Fakt | Wartość |
 |---|---|
-| Gałąź | `master`, śledzi `origin/main` |
-| HEAD | `0b19d2a` |
-| Migracje na `origin/main` i na dysku | `001`–`020`, ostatnia `020_location_code`. Katalog migracji nie jest zmieniony lokalnie. |
-| Profile kolekcji | **DRZEWO LOKALNE**. Na `origin/main` nie ma `db/profiles.rs` ani `ProfileGate`. Jest tylko `ProfilePage.tsx` z linkami do serwisów. |
-| BrickAir | **DRZEWO LOKALNE**. Na `origin/main` nie ma `phone.rs`. |
-| Sprzedaż wielu sztuk z własną ceną (`extra_items`) | **DRZEWO LOKALNE**. Na `origin/main` sprzedaż ma jedną pozycję główną oraz opcjonalne gratisy `PROMO`. |
-| Zdjęcie księgowe sprzedaży | **RÓŻNE**. Patrz §10. |
+| Gałąź | `main`, śledzi `origin/main` |
+| HEAD | `d0d8e2e` |
+| Migracje na `origin/main` i na dysku | `001`–`026`, ostatnia `026_accounting_snapshot_qty`. Katalog migracji nie jest zmieniony lokalnie. |
+| Profile kolekcji | Na `origin/main`. Są `db/profiles.rs` i `ProfileGate`. |
+| BrickAir | Na `origin/main`. Jest `phone.rs`. |
+| Sprzedaż wielu sztuk z własną ceną (`extra_items`) | Na `origin/main`. Sprzedaż ma pozycję główną, opcjonalne `extra_items` i opcjonalne gratisy `PROMO`. |
+| Inwentaryzacja i status `MISSING` | Na `origin/main`. Migracje `021`–`024`, tabele `stocktakes` / `stocktake_lines` / `stocktake_counts`. |
+| Zdjęcie księgowe sprzedaży | `qty = COUNT(sale_items)` jest na `origin/main`. `shipping_charged_grosze` różni się na lokalnym `main`. Patrz §10. |
+| Cofnięcie sprzedaży wielosztuk | **RÓŻNE**. `origin/main` bierze jeden `from_status`. Lokalny `main` czyta `from_status` per sztuka. Patrz §8.2. |
 
-iOS nie może uznać profili, BrickAir ani `extra_items` za funkcje wydania, dopóki nie trafią na gałąź główną.
+Lokalny `main` ma poprawki Desktop P1: undo per sztuka, `shipping_charged_grosze = 0` przy nowym i synchronizowanym zdjęciu, zielone testy migracji. `origin/main` `d0d8e2e` tych poprawek jeszcze nie ma.
 
 `BRICKSTOCK_IOS_ARCHITECTURE_PLAN.md` opisuje drzewo z dnia pierwszej analizy. Ten kontrakt jest nowszym źródłem zasad danych. Raportu architektury ten przegląd nie poprawia.
 
@@ -124,9 +126,9 @@ Klucze naturalne, też lokalne dla pliku:
 | `issue_number` | `sales`, unikalne gdy nie NULL |
 | `name` | `custom_product_types` |
 
-Na `origin/main` nie ma `profile_id` kolekcji ani `device_id`.
+Na `origin/main` nie ma `profile_id` kolekcji w wierszach SQLite ani `device_id`.
 
-W drzewie lokalnym `profiles.json` nadaje profilowi UUID v4. To nie jest wydanie.
+`profiles.json` nadaje profilowi UUID v4. Indeks profili leży poza bazą kolekcji.
 
 ### 4.2 DOCELOWE ZACHOWANIE
 
@@ -137,7 +139,7 @@ W drzewie lokalnym `profiles.json` nadaje profilowi UUID v4. To nie jest wydanie
 
 ### 4.3 PRZYSZŁE FUNKCJE
 
-Kolumny, których nie ma w migracjach 001–020:
+Kolumny, których nie ma w migracjach 001–026:
 
 | Kolumna | Znaczenie |
 |---|---|
@@ -151,7 +153,7 @@ Do czasu tej migracji wymiana między urządzeniami po samym `id` jest zabronion
 
 ### 4.4 Numer egzemplarza
 
-**OBECNY STAN.** `crates/domain/src/instance.rs`: format `{SKU}.{NNN}`, `NNN` od `001` do `999`. Następny numer = max sekwencji tego SKU + 1. Porównanie SKU bez względu na wielkość liter.
+**OBECNY STAN.** `crates/domain/src/instance.rs`: format `{SKU}.{sequence}`, bez paddingu. Przykład kodu: `75301.1`. Sekwencja od `1` do `9999`. Następny numer = max sekwencji tego SKU + 1. Stary zapis `75301.001` liczy się jako sekwencja `1`, następny numer to `75301.2`. Porównanie SKU bez względu na wielkość liter. Migracja `025` zdejmuje padding z istniejących numerów. Docelowy padding i limit zostają w **DOCELOWE ZACHOWANIE** / **DECYZJA**, nie w tym fakcie kodu.
 
 **DOCELOWE ZACHOWANIE.** Ta sama lista istniejących numerów daje ten sam następny numer w obu aplikacjach.
 
@@ -205,23 +207,20 @@ cena − purchase_price_grosze − prowizja − wysyłka − pakowanie − inne
 
 `sales.rs` nie czyta kolumny `allocated_extra_grosze`. Jeśli koszt sztuki zawiera udział dostawy, wynik już go uwzględnia przez `purchase_price_grosze`.
 
-**ORIGIN/MAIN:**
+**ORIGIN/MAIN i drzewo lokalne:**
 
 - jedna pozycja główna z ceną i kosztami dokumentu;
+- `extra_items` dodają kolejne sztuki z własną ceną;
+- koszty dodatkowe linii dodatkowej są zapisane jako 0;
+- wynik linii dodatkowej = cena − `purchase_price_grosze`;
+- koszty dokumentu zostają na pierwszej pozycji (`MIN(sale_items.id)`);
 - opcjonalne gratisy z lokalizacji `PROMO`;
 - gratis: cena 0, koszty 0, `result_grosze` = 0;
 - koszt zakupu gratisu nie obniża wyniku; sztuka schodzi ze stanu.
 
-**DRZEWO LOKALNE, nie wydanie:**
-
-- `extra_items` dodają kolejne sztuki z własną ceną;
-- koszty dodatkowe linii dodatkowej są zapisane jako 0;
-- wynik linii dodatkowej = cena − `purchase_price_grosze`;
-- koszty dokumentu zostają na pierwszej pozycji (`MIN(sale_items.id)`).
-
 **OGRANICZENIE.** Koszty prowizji, wysyłki, pakowania i inne nie są rozdzielane na wszystkie sprzedane sztuki. Przy wielu pozycjach suma kosztów dokumentu siedzi na jednej linii. Raport sumuje kolumny kosztów ze wszystkich pozycji, więc przy obecnym zapisie nadal widzi koszty z pierwszej linii. To nie jest uzgodniona reguła docelowa.
 
-Podgląd dokumentu w drzewie lokalnym: wynik = suma `result_grosze` pozycji z ceną `> 0` (gratisy pominięte).  
+Podgląd dokumentu: wynik = suma `result_grosze` pozycji z ceną `> 0` (gratisy pominięte).  
 Raport magazynowy: suma `result_grosze` wszystkich pozycji sprzedaży niecofniętej, w tym gratisów z wynikiem 0.
 
 Korekta (`update_sale`) zmienia nagłówek i pierwszą pozycję. Nie podmienia głównego egzemplarza. Dokument `KR n/rok`, ruch `ADJUSTMENT`, `reference_type = sale_edit`.
@@ -265,15 +264,17 @@ Konflikt synchronizacji nie wolno rozstrzygać samym `updated_at`.
 
 ## 7. Struktura danych — obecny schemat Desktop
 
-Poniżej **OBECNY STAN** migracji 001–020. To opis Desktop. iOS może mieć inny układ fizyczny, o ile zachowa znaczenie pól przy wymianie danych.
+Poniżej **OBECNY STAN** migracji 001–026. To opis Desktop. iOS może mieć inny układ fizyczny, o ile zachowa znaczenie pól przy wymianie danych.
 
 Kolumn `sync_id` / `rev` / `parent_rev` / `updated_by` / `deleted_at` nie ma.
 
 ### 7.1 `schema_migrations`
 
-`version`, `name`, `applied_at`. Po pełnej migracji ostatni numer to 20.
+`version`, `name`, `applied_at`. Po pełnej migracji ostatni numer to 26.
 
-Test `migrates_memory_db_to_version_1` w `db/mod.rs` oczekuje 17. To błąd testu, nie schematu.
+**ORIGIN/MAIN.** Testy `migrates_memory_db_to_version_1` i `migrates_file_db_and_is_idempotent` w `db/mod.rs` nadal oczekują 17. To błąd testu, nie schematu.
+
+**LOKALNY MAIN.** Te testy oczekują 26.
 
 ### 7.2 `products`
 
@@ -308,8 +309,8 @@ Jeden wiersz = jedna sztuka.
 
 Pola: `product_id`, `instance_number`, `purchase_price_grosze`, `allocated_extra_grosze`, `purchase_date`, `purchase_source`, `condition_label`, `market_value_grosze`, `location_id`, `status`, `notes`, znaczniki.
 
-CHECK statusu: `IN_STOCK`, `RESERVED`, `SOLD`.  
-`MISSING` obecny CHECK odrzuci.
+CHECK statusu: `IN_STOCK`, `RESERVED`, `SOLD`, `MISSING`.  
+Przy `MISSING` migracja `024` ustawia `instance_number` na NULL.
 
 Stany UI: `New`, `Used`, `Sealed`, `Complete`, `Incomplete`.
 
@@ -329,7 +330,9 @@ Dostawca to tekst `vendor`. Brak tabeli dostawców. **OGRANICZENIE**, niekoniecz
 
 Przyjęcie bez numeru dostaje `PZ n/rok`. Import dostaje własny rodzaj numeru (`CSV`, `XML`).
 
-Ilość N tworzy N egzemplarzy. Max 999. Jeden egzemplarz ma co najwyżej jedną pozycję zakupu.
+Ilość N tworzy N egzemplarzy. Max 9999. Jeden egzemplarz ma co najwyżej jedną pozycję zakupu.
+
+Migracja `025` dopisuje na `purchase_items` snapshot `product_sku` i `product_name`.
 
 Edycja metadanych zakupu poprawia datę i źródło sztuk. Nie przelicza kosztów.
 
@@ -406,6 +409,7 @@ Tabele opisane w §10. Są w schemacie Desktop. Nie muszą istnieć w pierwszej 
 | `IN_STOCK` | tak | tak | tak |
 | `RESERVED` | tak, wstrzymany | tak | tak |
 | `SOLD` | nie | nie | nie |
+| `MISSING` | nie | nie | nie |
 
 Ręczna edycja przyjmuje tylko `IN_STOCK` i `RESERVED`. Ręczne `SOLD` jest zabronione. `SOLD` ustawia sprzedaż.
 
@@ -413,7 +417,7 @@ Ręczna zmiana `IN_STOCK` ↔ `RESERVED` przy edycji egzemplarza zapisuje `ADJUS
 
 **OGRANICZENIE.** CHECK przewiduje `STATUS_CHANGE`, a ręczna zmiana statusu idzie przez `ADJUSTMENT`. Historia nie ma jednego typu dla tej samej czynności.
 
-BrickAir w drzewie lokalnym też ustawia `IN_STOCK` / `RESERVED` ruchem `ADJUSTMENT` z notatką `telefon`. BrickAir nie jest na `origin/main`.
+BrickAir na `origin/main` też ustawia `IN_STOCK` / `RESERVED` ruchem `ADJUSTMENT` z notatką `telefon`.
 
 Sprzedanej sztuki Desktop nie przenosi i nie wycenia.
 
@@ -424,6 +428,8 @@ Sprzedanej sztuki Desktop nie przenosi i nie wycenia.
 | Przyjęcie / import sztuk | `PURCHASE` | nowy `IN_STOCK` |
 | Sprzedaż | `SALE` | `SOLD` |
 | Cofnięcie sprzedaży | `ADJUSTMENT`, `sale_undo` | powrót do statusu z ruchu `SALE` |
+| Inwentaryzacja: brak | `ADJUSTMENT`, `stocktake` | `MISSING`, numer zdjęty |
+| Inwentaryzacja: nadwyżka | nowy egzemplarz | `IN_STOCK`, bez wiersza `purchases` |
 | Zmiana lokalizacji | `LOCATION_CHANGE`, dokument `MM` | nowa lokalizacja |
 | Edycja egzemplarza | `ADJUSTMENT` | zmienione pola |
 | Wycena | `ADJUSTMENT`, `market_value` | nowa wycena + historia cen |
@@ -431,14 +437,19 @@ Sprzedanej sztuki Desktop nie przenosi i nie wycenia.
 
 **OGRANICZENIE.** Cofnięcie sprzedaży nie zapisuje ruchu `SALE` z przeciwnym znakiem, tylko `ADJUSTMENT`.
 
-### 8.3 PRZYSZŁE FUNKCJE — `MISSING`
+**ORIGIN/MAIN. OGRANICZENIE.** `undo_sale` czyta jeden `from_status` z ostatniego ruchu `SALE` dokumentu i przywraca ten sam status wszystkim sztukom. Przy sprzedaży `IN_STOCK` + `RESERVED` jedna sztuka może wrócić z złym statusem. Tego nie wolno kopiować jako reguły iOS.
 
-- wymaga przebudowy CHECK;
+**LOKALNY MAIN.** `undo_sale` czyta `from_status` per `inventory_item_id`. `origin/main` `d0d8e2e` tego jeszcze nie ma.
+
+### 8.3 `MISSING`
+
+**OBECNY STAN.** Migracja `021` dodała `MISSING` do CHECK. Zatwierdzona inwentaryzacja ustawia brak na `MISSING`, zdejmuje `instance_number` i zapisuje `ADJUSTMENT`. `MISSING` nie liczy się do stanu i nie jest sprzedażą. Wiersz, zakup i sprzedaż zostają.
+
+**DOCELOWE ZACHOWANIE.**
+
 - nie liczy się do stanu;
 - nie jest sprzedażą;
 - wiersz, zakup i sprzedaż zostają.
-
-Do czasu migracji żadna aplikacja nie zapisuje `MISSING`.
 
 ### 8.4 DECYZJA
 
@@ -504,7 +515,7 @@ Księgowość może zejść do `sale_items` tylko tam, gdzie Desktop już tak ro
 
 Księgowość Desktop pomaga w działalności nierejestrowanej w PL. Kod PIT ma zastrzeżenie, że to nie jest deklaracja.
 
-Tabele schematu 20:
+Tabele schematu 26:
 
 - `activity_limits` — limit roku; kwartał = `min_wage * multiplier_pct / 100`; seed 2026: 480600 × 225% = 1081350 groszy;
 - `accounting_sales` — zdjęcie sprzedaży, `sale_id` UNIQUE;
@@ -524,24 +535,23 @@ Sumy księgowe okresu czytają `accounting_sales`:
 
 Koszt towaru: metoda `incurred` bierze `accounting_purchases`; inna metoda sumuje `purchase_price_grosze` sztuk ze sprzedaży powiązanej ze zdjęciem.
 
-**ORIGIN/MAIN.** Snapshot zakupu: `qty` = liczba pozycji; `line_total` = suma `unit_cost_grosze` bez `extra_costs_grosze`; średnia zaokrąglona. SKU z pierwszej pozycji.
-
-**DRZEWO LOKALNE.** Snapshot zakupu: `qty` = liczba pozycji; `line_total` = suma `unit_cost_grosze` + `extra_costs_grosze`; `unit_cost` = zaokrąglona średnia tej sumy. Kolumny `sku` i `set_name` nadal z pierwszej pozycji. Lista księgi i eksport PIT czytają wszystkie SKU dokumentu z `purchase_items`. Migracja `026` dopisuje `extra_costs_grosze` do starych zdjęć.
+**ORIGIN/MAIN i drzewo lokalne.** Snapshot zakupu: `qty` = liczba pozycji; `line_total` = suma `unit_cost_grosze` + `extra_costs_grosze`; `unit_cost` = zaokrąglona średnia tej sumy. Kolumny `sku` i `set_name` z pierwszej pozycji. Lista księgi i eksport PIT czytają wszystkie SKU dokumentu z `purchase_items`. Migracja `026` dopisuje `extra_costs_grosze` do starych zdjęć.
 
 ### 10.2 Zdjęcie sprzedaży wielopozycyjnej
 
-**ORIGIN/MAIN.** Snapshot wpisuje `qty = 1`. `unit_price_grosze` i `line_total_grosze` biorą cenę **pierwszej** pozycji. Przy wielu pozycjach księga nie widzi pełnej sprzedaży.
-
-**DRZEWO LOKALNE.** Jedna linia księgi na dokument sprzedaży:
+**ORIGIN/MAIN i drzewo lokalne.** Jedna linia księgi na dokument sprzedaży:
 
 - `qty` = `COUNT(sale_items)`;
 - `line_total_grosze` = suma `sale_price_grosze`;
 - `unit_price_grosze` = zaokrąglona średnia `line_total / qty`;
-- `shipping_charged_grosze` = suma wysyłki pozycji;
 - kolumny `sku` i `set_name` z pierwszej pozycji;
 - lista księgi i eksport PIT pokazują każdy SKU dokumentu z `sale_items`, sztuki zgrupowane po SKU.
 
-Migracja `026` przelicza stare zdjęcia sprzedaży. iOS nie kopiuje `qty = 1` z `origin/main`.
+Migracja `026` przelicza stare zdjęcia sprzedaży.
+
+**ORIGIN/MAIN. OGRANICZENIE.** `insert_sale_snapshot` i `sync_sale_snapshot` wpisują do `shipping_charged_grosze` sumę `sale_items.shipping_cost_grosze`. To koszt wysyłki sprzedawcy. Przychód należny dodaje to pole jak opłatę od kupującego. Limit DN może być zawyżony. Tego nie wolno kopiować jako reguły iOS.
+
+**LOKALNY MAIN.** Nowe i synchronizowane zdjęcie wpisuje `shipping_charged_grosze = 0`. Koszt wysyłki zostaje w `result_grosze`. Stare wiersze `accounting_sales` nie są przeliczane. `origin/main` `d0d8e2e` tego jeszcze nie ma.
 
 ### 10.3 DOCELOWE ZACHOWANIE
 
@@ -558,9 +568,13 @@ Pełna księgowość i PIT na iOS. Eksport zestawień. Ewentualna paczka sync da
 
 ---
 
-## 11. Inwentaryzacja — PRZYSZŁE FUNKCJE
+## 11. Inwentaryzacja
 
-W schemacie 20 nie ma sesji. Poniższe jest celem, nie stanem.
+### 11.0 OBECNY STAN
+
+Na `origin/main` są tabele `stocktakes`, `stocktake_lines`, `stocktake_counts`. Sesja ma status `open`, `approved`, `cancelled`. Linia ma `unchecked`, `found`, `missing`, `surplus`. Otwarta sesja nie zmienia stanu. Zatwierdzenie braku ustawia `MISSING`. Nadwyżka tworzy nowy egzemplarz bez wiersza `purchases`. `unchecked` przy podglądzie nie jest brakiem.
+
+Cel z §11.1 zostaje osobno. Ten fakt kodu nie zamyka decyzji z §11.1.
 
 ### 11.1 DOCELOWE ZACHOWANIE
 
@@ -580,7 +594,7 @@ W schemacie 20 nie ma sesji. Poniższe jest celem, nie stanem.
 
 Nadwyżka: nowy egzemplarz `SKU.NNN`, koszt 0 albo wpisany ręcznie, bez wiersza `purchases`.
 
-Tabele `stocktakes` / `stocktake_lines` są propozycją. Nie tworzyć ich teraz.
+Tabele `stocktakes` / `stocktake_lines` / `stocktake_counts` już są na Desktop. iOS nie tworzy ich w pierwszej bazie bez osobnej decyzji zakresu.
 
 Kolejność migracji `MISSING` i pól sync — **DECYZJA**.  
 Cofnięcie zatwierdzonej sesji — **DECYZJA**.
@@ -642,24 +656,21 @@ Tryb `stock` / `wanted` / `both`. Ponowny import: hash pliku.
 
 ### 13.2 OBECNY STAN
 
-**ORIGIN/MAIN:** jedna baza przy starcie. Brak listy profili kolekcji. Hasło resetu już jest hasłem kasowania.
-
-**DRZEWO LOKALNE, niezatwierdzone:**
+**ORIGIN/MAIN:**
 
 - `profiles.json` poza bazą kolekcji;
 - pierwszy start z istniejącym plikiem tworzy `Domyślny` wskazujący dotychczasową ścieżkę;
 - przed zapisem indeksu powstaje kopia bazy;
 - nowy profil: osobny plik i osobne `secrets`;
 - start pokazuje listę profili;
-- hash hasła profilu Argon2, minimum 8 znaków.
-
-Tej implementacji nie wolno traktować jako wydania. Nie wolno jej też przepisywać w tym zadaniu.
+- hash hasła profilu Argon2, minimum 8 znaków;
+- hasło resetu zostaje hasłem kasowania.
 
 ### 13.3 iOS
 
 iOS realizuje ten sam model docelowy. Nie importuje automatycznie bazy Desktop.
 
-Tryb listy profili oraz tryb hasła / Face ID — **DOCELOWE** dla iOS, nie stan Desktop na `origin/main`.
+Tryb listy profili oraz tryb hasła / Face ID — **DOCELOWE** dla iOS. Lista profili jest już stanem Desktop na `origin/main`. Face ID nie jest stanem Desktop.
 
 Face ID wymaga hasła profilu. Profil bez hasła nie jest chroniony biometrią.
 
@@ -684,7 +695,7 @@ Nie implementować teraz. Zasady już ustalone:
 11. Sync tylko sparowanego profilu, Wi-Fi, parowanie, kanał szyfrowany.
 12. BrickAir nie jest synchronizacją.
 
-BrickAir, jeśli w ogóle opisywany: skaner HTTP Desktop w drzewie lokalnym, porty 8741–8746, token w URL, bez TLS. Na `origin/main` go nie ma.
+BrickAir na `origin/main`: skaner HTTP Desktop, porty 8741–8746, token w URL, bez TLS. To nie jest synchronizacja.
 
 Parser etykiety Desktop, niezależnie od BrickAir:
 
@@ -718,13 +729,15 @@ Zmiana kontraktu: najpierw Desktop, potem świadoma kopia do iOS, potem pin, pot
 
 Zakaz poprawki tylko w jednym repo.
 
-Ostatnia migracja Desktop (`020`) jest faktem schematu, nie numerem wydania aplikacji.
+Ostatnia migracja Desktop (`026`) jest faktem schematu, nie numerem wydania aplikacji.
 
 ---
 
-## 16. Testy zgodności — PRZYSZŁE FUNKCJE
+## 16. Testy zgodności
 
-Niezaimplementowane. Katalog docelowy: `testdata/contract/`.
+**OBECNY STAN.** Desktop ma katalog `testdata/contract/` i jeden test Rust, który czyta te pliki: `money.json`, `allocate_extra.json`, `instance.json`, `sale_one_item.json`, `sale_gift_promo.json`, `sale_undo.json`. iOS jeszcze tych plików nie czyta.
+
+Pozostałe wiersze tabeli są **PRZYSZŁE**.
 
 | Plik | Identyczny wynik |
 |---|---|
@@ -733,7 +746,7 @@ Niezaimplementowane. Katalog docelowy: `testdata/contract/`.
 | `allocate_extra.json` | udziały, suma = extra |
 | `parse_scan.json` | numer i SKU |
 | `receipt_three_items.json` | koszt sztuki, udział, numery, `PURCHASE` |
-| `sale_one_item.json` | sprzedaż jednej sztuki, zgodna z `origin/main` |
+| `sale_one_item.json` | sprzedaż jednej sztuki |
 | `sale_gift_promo.json` | gratis, wynik 0 |
 | `sale_undo.json` | cofnięcie, raport bez tej sprzedaży |
 | `dashboard_after_ops.json` | liczby pulpitu z §9 |
@@ -742,7 +755,7 @@ Niezaimplementowane. Katalog docelowy: `testdata/contract/`.
 
 Wektor sprzedaży wielu sztuk z własną ceną wolno dodać dopiero po decyzji o `extra_items` i o zapisie kosztów.
 
-Identyczne mają być: grosze, statusy, typy ruchów, numery egzemplarzy, sumy raportu, skutek cofnięcia, odrzucenie `MISSING` na obecnym CHECK, odrzucenie sprzedaży `SOLD`, alokacja dostawy.
+Identyczne mają być: grosze, statusy, typy ruchów, numery egzemplarzy, sumy raportu, skutek cofnięcia, zapis `MISSING` po zatwierdzonej inwentaryzacji, odrzucenie sprzedaży `SOLD`, alokacja dostawy.
 
 Lokalne `id` mogą się różnić.
 
@@ -792,20 +805,22 @@ Sprzedaż wielu sztuk z ceną, inwentaryzacja, księgowość iOS i sync — dopi
 - ciche nadpisanie sprzedaży, zakupu, ceny, statusu, ruchu;
 - rozstrzyganie konfliktu samym `updated_at`;
 - mieszanie `sale_items` i `accounting_sales` w jednej sumie przychodu;
-- zapis `MISSING` na obecnym CHECK;
+- zapis `MISSING` poza ścieżką inwentaryzacji bez osobnej decyzji;
 - kasowanie egzemplarza przy inwentaryzacji;
 - BrickAir jako sync;
 - kopiowanie rekordów przy profilu `Domyślny`;
 - hasło resetu jako hasło logowania;
 - przedstawianie drzewa lokalnego jako wydania;
-- utrwalanie `qty = 1` z `origin/main` i kosztów tylko na pierwszej linii jako reguły docelowej.
+- utrwalanie kosztów tylko na pierwszej linii jako reguły docelowej;
+- kopiowanie z `origin/main` undo wielosztuk z jednym `from_status`;
+- kopiowanie z `origin/main` `shipping_charged_grosze` = suma kosztu wysyłki sprzedawcy.
 
 ---
 
 ## 20. Źródła
 
-`origin/main` `0b19d2a` oraz drzewo lokalne z 2026-12-25.
+`origin/main` `d0d8e2e` oraz lokalny `main` z 2026-12-26.
 
-Migracje `001`–`020`, `migrate.rs`, `reports.rs`, `inventory.rs`, `sales.rs`, `purchases.rs`, `receipts.rs`, `products.rs`, `product_types.rs`, `locations.rs`, `customers.rs`, `secret.rs`, `settings.rs`, `accounting.rs`, `import_csv.rs`, `exchange.rs`, `backup.rs`, walidacje, `crates/domain`, `src/lib/money.ts`, `date.ts`, `ItemCodes.tsx`.
+Migracje `001`–`026`, `migrate.rs`, `reports.rs`, `inventory.rs`, `sales.rs`, `purchases.rs`, `receipts.rs`, `products.rs`, `product_types.rs`, `locations.rs`, `customers.rs`, `secret.rs`, `settings.rs`, `accounting.rs`, `import_csv.rs`, `exchange.rs`, `backup.rs`, `profiles.rs`, `phone.rs`, `stocktake.rs`, walidacje, `crates/domain`, `src/lib/money.ts`, `date.ts`, `ItemCodes.tsx`.
 
-Drzewo lokalne dodatkowo: `profiles.rs`, `phone.rs`.
+Lokalny `main` dodatkowo: undo per sztuka, `shipping_charged_grosze = 0`, poprawione testy migracji.

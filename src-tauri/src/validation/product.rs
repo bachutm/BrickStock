@@ -187,6 +187,11 @@ mod tests {
         input.sku = "SW0001".into();
         input.product_type = "MINIFIG".into();
         assert_eq!(
+            validate_product_input(&input).unwrap().product_type,
+            "CUSTOM:MINIFIG"
+        );
+        input.product_type = "FOO:BAR".into();
+        assert_eq!(
             validate_product_input(&input),
             Err(ValidationError::InvalidType)
         );

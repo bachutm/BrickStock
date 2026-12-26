@@ -535,7 +535,7 @@ fn insert_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> 
                 END,
                 (SELECT COALESCE(SUM(sale_price_grosze), 0) FROM sale_items WHERE sale_id = s.id),
                 ?2,
-                (SELECT COALESCE(SUM(shipping_cost_grosze), 0) FROM sale_items WHERE sale_id = s.id)
+                0
          FROM sales s
          WHERE s.id = ?1
            AND EXISTS (SELECT 1 FROM sale_items WHERE sale_id = s.id)",
@@ -557,7 +557,6 @@ fn insert_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> 
 fn sync_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> {
     let price_sql = "(SELECT COALESCE(SUM(sale_price_grosze), 0) FROM sale_items WHERE sale_id = ?1)";
     let qty_sql = "(SELECT COUNT(*) FROM sale_items WHERE sale_id = ?1)";
-    let ship_sql = "(SELECT COALESCE(SUM(shipping_cost_grosze), 0) FROM sale_items WHERE sale_id = ?1)";
     conn.execute(
         &format!(
             "UPDATE accounting_sales
@@ -565,7 +564,7 @@ fn sync_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> {
                  qty = {qty_sql},
                  unit_price_grosze = CASE WHEN {qty_sql} > 0 THEN CAST(ROUND(1.0 * {price_sql} / {qty_sql}) AS INTEGER) ELSE 0 END,
                  line_total_grosze = {price_sql},
-                 shipping_charged_grosze = {ship_sql},
+                 shipping_charged_grosze = 0,
                  sku = (SELECT p.sku
                         FROM sale_items si
                         JOIN inventory_items i ON i.id = si.inventory_item_id
@@ -2327,11 +2326,112 @@ mod tests {
             assert_eq!(sales, 1);
             assert_eq!(purchases, 1);
             let dash = dashboard(conn, "2026-01-01", "2026-03-31")?;
-            assert_eq!(dash.due_revenue_grosze, 30_500);
+            assert_eq!(dash.due_revenue_grosze, 30_000);
             assert_eq!(dash.tax_revenue_grosze, 30_000);
             assert_eq!(dash.cash_received_grosze, 0);
             assert_eq!(dash.limit.quarterly_limit_grosze, 1_081_350);
             assert_eq!(dash.ceidg_required, false);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn snapshot_shipping_charged_ignores_seller_shipping_cost() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let product_id = seed_product(conn);
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("Smyths".into()),
+                    purchase_date: "2026-01-10".into(),
+                    order_number: None,
+                    extra_costs_grosze: 0,
+                    notes: None,
+                    location_id: Some(1),
+                    condition_label: None,
+                    lines: vec![PurchaseLineInput {
+                        product_id,
+                        quantity: 1,
+                        unit_costs_grosze: vec![20_000],
+                    }],
+                })
+                .unwrap(),
+            )?;
+            let item_id: i64 = conn.query_row("SELECT id FROM inventory_items", [], |r| r.get(0))?;
+            let sale_id = crate::db::sales::create_sale(
+                conn,
+                &validate_sale_input(&SaleInput {
+                    inventory_item_id: item_id,
+                    sale_date: "2026-02-01".into(),
+                    channel: Some("BrickLink".into()),
+                    notes: None,
+                    sale_price_grosze: 30_000,
+                    commission_grosze: 0,
+                    shipping_cost_grosze: 1_000,
+                    packaging_cost_grosze: 0,
+                    other_costs_grosze: 0,
+                    customer_id: None,
+                    customer: Some(CustomerDraft {
+                        name: "Klient test".into(),
+                        ..Default::default()
+                    }),
+                    gift_inventory_item_ids: vec![],
+                    extra_items: vec![],
+                    payment_method: None,
+                    shipping_method: None,
+                })
+                .unwrap(),
+            )?;
+            let shipping_charged: i64 = conn.query_row(
+                "SELECT shipping_charged_grosze FROM accounting_sales WHERE sale_id = ?1",
+                [sale_id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(shipping_charged, 0);
+            let result: i64 = conn.query_row(
+                "SELECT result_grosze FROM sale_items WHERE sale_id = ?1",
+                [sale_id],
+                |r| r.get(0),
+            )?;
+            // 30000 - 20000 - 1000 = 9000
+            assert_eq!(result, 9_000);
+            let dash = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert_eq!(dash.due_revenue_grosze, 30_000);
+
+            crate::db::sales::update_sale(
+                conn,
+                sale_id,
+                &validate_sale_input(&SaleInput {
+                    inventory_item_id: item_id,
+                    sale_date: "2026-02-02".into(),
+                    channel: Some("BrickLink".into()),
+                    notes: None,
+                    sale_price_grosze: 30_000,
+                    commission_grosze: 0,
+                    shipping_cost_grosze: 1_000,
+                    packaging_cost_grosze: 0,
+                    other_costs_grosze: 0,
+                    customer_id: None,
+                    customer: Some(CustomerDraft {
+                        name: "Klient test".into(),
+                        ..Default::default()
+                    }),
+                    gift_inventory_item_ids: vec![],
+                    extra_items: vec![],
+                    payment_method: None,
+                    shipping_method: None,
+                })
+                .unwrap(),
+            )?;
+            let shipping_after: i64 = conn.query_row(
+                "SELECT shipping_charged_grosze FROM accounting_sales WHERE sale_id = ?1",
+                [sale_id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(shipping_after, 0);
             Ok(())
         })
         .unwrap();
@@ -2600,7 +2700,7 @@ mod tests {
                 conn.query_row("SELECT COUNT(*) FROM accounting_sales", [], |r| r.get(0))?;
             assert_eq!(sales, 1);
             let dash = dashboard(conn, "2026-01-01", "2026-03-31")?;
-            assert_eq!(dash.due_revenue_grosze, 31_200);
+            assert_eq!(dash.due_revenue_grosze, 30_000);
             assert_eq!(dash.tax_revenue_grosze, 30_000);
             assert_eq!(dash.cash_received_grosze, 0);
             Ok(())

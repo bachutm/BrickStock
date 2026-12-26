@@ -538,7 +538,12 @@ pub fn set_avatar_file(config_dir: &Path, id: &str, source: &Path) -> Result<Pro
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_millis())
         .unwrap_or(0);
-    let dest = dir.join(format!("{id}-{stamp}.{ext}"));
+    let mut dest = dir.join(format!("{id}-{stamp}.{ext}"));
+    let mut n = 0u32;
+    while dest.exists() {
+        n += 1;
+        dest = dir.join(format!("{id}-{stamp}-{n}.{ext}"));
+    }
     layout::write_atomic(&dest, &bytes)?;
     let mut index = load_index(config_dir)?;
     let profile = index
