@@ -12,6 +12,7 @@ fn stock_query() -> InventoryListQuery {
         product_id: None,
         location_id: None,
         product_type: None,
+        series: None,
         condition_label: None,
         has_photos: None,
         sort_by: "instance_number".into(),

@@ -149,6 +149,7 @@ mod tests {
     #[test]
     fn margin_and_floor_price() {
         assert_eq!(margin_bps(20_000, 15_000), Some(2_500));
+        assert_eq!(margin_bps(10_000, 0), Some(10_000));
         assert_eq!(min_viable_price_grosze(&[10_000, 1_000, 500]).unwrap(), 11_500);
     }
 }

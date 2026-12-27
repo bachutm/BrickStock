@@ -24,6 +24,7 @@ const FX_ENABLED_KEY: &str = "fx_enabled";
 const FX_INTERVAL_KEY: &str = "fx_interval_min";
 const SELLER_KEY: &str = "seller_profile";
 const BACKUP_KEEP_KEY: &str = "backup_keep";
+const SALES_CHANNELS_KEY: &str = "sales.channels";
 pub const BACKUP_KEEP_DEFAULT: i64 = 5;
 pub const IMPORT_HASHES_KEY: &str = "import.file_hashes";
 pub const CATALOG_IMAGES_DIR_KEY: &str = "catalog_images_dir";
@@ -443,6 +444,55 @@ fn normalize_currency(raw: Option<&str>) -> String {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SalesChannels {
+    pub decided: bool,
+    pub channels: Vec<String>,
+    pub rejected: Vec<String>,
+}
+
+fn clean_channel_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    if name.is_empty() || name.len() > 40 {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+fn unique_channels(rows: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in rows {
+        if let Some(name) = clean_channel_name(&row) {
+            if !out.iter().any(|item: &String| item.eq_ignore_ascii_case(&name)) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+pub fn get_sales_channels(conn: &Connection) -> Result<SalesChannels, DbError> {
+    let Some(raw) = get_setting(conn, SALES_CHANNELS_KEY)? else {
+        return Ok(SalesChannels::default());
+    };
+    let mut parsed: SalesChannels = serde_json::from_str(&raw).unwrap_or_default();
+    parsed.channels = unique_channels(parsed.channels);
+    parsed.rejected = unique_channels(parsed.rejected);
+    Ok(parsed)
+}
+
+pub fn set_sales_channels(conn: &Connection, input: &SalesChannels) -> Result<SalesChannels, DbError> {
+    let next = SalesChannels {
+        decided: input.decided,
+        channels: unique_channels(input.channels.clone()),
+        rejected: unique_channels(input.rejected.clone()),
+    };
+    let raw = serde_json::to_string(&next).map_err(|err| DbError::Business(err.to_string()))?;
+    set_setting(conn, SALES_CHANNELS_KEY, &raw)?;
+    Ok(next)
+}
+
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, DbError> {
     let value = conn
         .query_row(
@@ -837,6 +887,19 @@ mod tests {
             let kr_old = connected_accounts_status(conn)?.klockoradar;
             assert_eq!(kr_old.username.as_deref(), Some("old@x.pl"));
             assert!(kr_old.public_url.is_none());
+            let empty = get_sales_channels(conn)?;
+            assert!(!empty.decided);
+            assert!(empty.channels.is_empty());
+            let saved = set_sales_channels(
+                conn,
+                &SalesChannels {
+                    decided: true,
+                    channels: vec![" Allegro ".into(), "allegro".into(), "OLX".into()],
+                    rejected: vec!["ebay".into()],
+                },
+            )?;
+            assert_eq!(saved.channels, vec!["Allegro".to_string(), "OLX".to_string()]);
+            assert_eq!(get_sales_channels(conn)?.rejected, vec!["ebay".to_string()]);
             Ok(())
         })
         .unwrap();

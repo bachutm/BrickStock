@@ -6,7 +6,17 @@ export const ITEM_CONDITIONS = [
   "Incomplete",
 ] as const;
 
+export const CONDITION_GRADES = ["New", "Used"] as const;
+export const CONDITION_COMPLETENESS = ["Sealed", "Complete", "Incomplete"] as const;
+
 export type ItemCondition = (typeof ITEM_CONDITIONS)[number];
+export type ConditionGrade = (typeof CONDITION_GRADES)[number];
+export type ConditionCompleteness = (typeof CONDITION_COMPLETENESS)[number];
+
+export type ConditionPair = {
+  grade: ConditionGrade | "";
+  completeness: ConditionCompleteness | "";
+};
 
 export type ConditionStatusKey =
   | "status.new"
@@ -31,9 +41,70 @@ export function canonicalCondition(
   label: string | null | undefined,
 ): ItemCondition | "" {
   if (!label?.trim()) return "";
+  const pair = parseCondition(label);
+  if (pair.completeness) return pair.completeness;
+  if (pair.grade) return pair.grade;
+  return "";
+}
+
+export function parseCondition(label: string | null | undefined): ConditionPair {
+  const raw = label?.trim() ?? "";
+  if (!raw) return { grade: "", completeness: "" };
+  const parts = raw.split(/\s*[·|,/]\s*/).map((part) => part.trim()).filter(Boolean);
+  let grade: ConditionGrade | "" = "";
+  let completeness: ConditionCompleteness | "" = "";
+  for (const part of parts.length > 0 ? parts : [raw]) {
+    const token = canonicalToken(part);
+    if (token === "New" || token === "Used") grade = token;
+    if (token === "Sealed" || token === "Complete" || token === "Incomplete") {
+      completeness = token;
+    }
+  }
+  if (!grade && completeness === "Sealed") grade = "New";
+  if (!grade && (completeness === "Complete" || completeness === "Incomplete")) grade = "Used";
+  return { grade, completeness };
+}
+
+export function formatCondition(
+  grade: ConditionGrade | "",
+  completeness: ConditionCompleteness | "",
+): string {
+  if (grade && completeness) return `${grade} · ${completeness}`;
+  return grade || completeness || "";
+}
+
+export function conditionStatusKey(
+  label: string | null | undefined,
+): ConditionStatusKey | null {
+  const canonical = canonicalCondition(label);
+  if (!canonical) return null;
+  return STATUS_KEYS[canonical];
+}
+
+export function conditionDisplay(
+  label: string | null | undefined,
+  t: (key: ConditionStatusKey) => string,
+): string {
+  if (!label?.trim()) return "—";
+  const pair = parseCondition(label);
+  const bits = [
+    pair.grade ? t(STATUS_KEYS[pair.grade]) : "",
+    pair.completeness ? t(STATUS_KEYS[pair.completeness]) : "",
+  ].filter(Boolean);
+  if (bits.length > 0) return bits.join(", ");
+  return label;
+}
+
+function canonicalToken(label: string): ItemCondition | "" {
   const lower = label.trim().toLowerCase();
   if (lower === "sealed" || lower.includes("zafoli")) return "Sealed";
-  if (lower === "complete" || lower.includes("złoż") || lower.includes("zloz") || lower.includes("zbudow") || lower.includes("built")) {
+  if (
+    lower === "complete" ||
+    lower.includes("złoż") ||
+    lower.includes("zloz") ||
+    lower.includes("zbudow") ||
+    lower.includes("built")
+  ) {
     return "Complete";
   }
   if (lower === "incomplete" || lower.includes("niekomplet") || lower.includes("incomplete")) {
@@ -51,12 +122,4 @@ export function canonicalCondition(
     return "Used";
   }
   return "";
-}
-
-export function conditionStatusKey(
-  label: string | null | undefined,
-): ConditionStatusKey | null {
-  const canonical = canonicalCondition(label);
-  if (!canonical) return null;
-  return STATUS_KEYS[canonical];
 }

@@ -3,7 +3,7 @@ use crate::db::accounting::{
     AccountingConfig, AccountingConfigPatch, AccountingCostInput, AccountingCostRow,
     AccountingDashboard, AccountingDocInput, AccountingDocRow, AccountingPurchasePatch,
     AccountingPurchaseRow, AccountingSalePatch, AccountingSaleRow, AccountingAuditRow,
-    ActivityLimit, ActivityLimitInput, Pit36Report, PriceSimInput, ProfitabilityRow,
+    ActivityLimit, ActivityLimitInput, Pit36Report, PriceSimInput, ProfitabilityRow, TaxReport,
 };
 use crate::db::Database;
 use crate::services::accounting;
@@ -197,6 +197,26 @@ pub fn add_accounting_doc(
 #[tauri::command]
 pub fn delete_accounting_doc(db: State<'_, Database>, id: i64) -> Result<(), CommandError> {
     Ok(accounting::delete_doc(&db, id)?)
+}
+
+#[tauri::command]
+pub fn tax_report(db: State<'_, Database>, year: i32) -> Result<TaxReport, CommandError> {
+    Ok(accounting::tax_report(&db, year)?)
+}
+
+#[tauri::command]
+pub fn add_other_income(
+    db: State<'_, Database>,
+    income_date: String,
+    amount_grosze: i64,
+    description: Option<String>,
+) -> Result<i64, CommandError> {
+    Ok(accounting::add_other_income(&db, income_date, amount_grosze, description)?)
+}
+
+#[tauri::command]
+pub fn set_vat_status(db: State<'_, Database>, status: String) -> Result<String, CommandError> {
+    Ok(accounting::set_vat_status(&db, status)?)
 }
 
 #[tauri::command]

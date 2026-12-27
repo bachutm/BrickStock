@@ -3,14 +3,20 @@ export function htmlDocument(title: string, body: string): string {
 <style>
   @page { size: A4; margin: 16mm; }
   html, body { margin: 0; background: #fff; color-scheme: light; }
-  body { font-family: -apple-system, system-ui, sans-serif; color: #111; padding: 16mm; }
-  h1 { font-size: 20px; margin: 0 0 8px; }
-  .meta { color: #6e6e73; font-size: 13px; margin: 0 0 16px; white-space: pre-wrap; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid #ddd; }
-  .total { margin-top: 16px; font-weight: 600; }
-  h2 { font-size: 15px; margin: 18px 0 8px; }
-  img.thumb { width: 36px; height: 36px; object-fit: contain; vertical-align: middle; }
+  body { font-family: -apple-system, system-ui, sans-serif; color: #111; padding: 12px; }
+  h1 { font-size: 18px; margin: 0 0 8px; letter-spacing: -0.02em; }
+  .meta { color: #6e6e73; font-size: 12px; margin: 0 0 12px; line-height: 1.45; white-space: pre-wrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; table-layout: fixed; }
+  th, td { text-align: left; padding: 5px 4px; border-bottom: 1px solid #e5e5ea; white-space: normal; overflow-wrap: anywhere; word-break: break-word; vertical-align: middle; }
+  th { color: #6e6e73; font-weight: 600; font-size: 11px; }
+  table.csv-doc td:nth-child(1), table.csv-doc th:nth-child(1) { width: 36px; }
+  table.csv-doc td:nth-child(2), table.csv-doc th:nth-child(2) { width: 72px; }
+  table.csv-doc td:nth-child(3), table.csv-doc th:nth-child(3) { width: 64px; }
+  table.csv-doc td:nth-child(5), table.csv-doc th:nth-child(5) { width: 92px; }
+  table.csv-doc td:nth-child(6), table.csv-doc th:nth-child(6) { width: 68px; }
+  .total { margin-top: 12px; font-weight: 650; font-size: 13px; }
+  h2 { font-size: 13px; margin: 14px 0 6px; }
+  img.thumb { width: 28px; height: 28px; object-fit: contain; vertical-align: middle; border-radius: 4px; background: #f2f2f7; }
 </style></head><body>${body}</body></html>`;
 }
 

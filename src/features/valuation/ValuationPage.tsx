@@ -13,7 +13,7 @@ import { InfoHover } from "../../components/InfoHover";
 import { PriceStamp } from "../../components/PriceStamp";
 import { NameWarehouseLink } from "../../components/NameWarehouseLink";
 import { SkuLink } from "../../components/SkuLink";
-import { loadPriceStamp } from "../../lib/priceFetchStamp";
+import { loadPriceStamps } from "../../lib/priceFetchStamp";
 import { pageSlice } from "../../lib/useFitPage";
 import { type MessageKey, useI18n } from "../../i18n";
 import { ItemDetailModal } from "../stock/ItemDetailModal";
@@ -312,7 +312,7 @@ export function ValuationPage() {
             {t("valuation.fetchBo")}
           </button>
         </div>
-        <PriceStamp stamp={loadPriceStamp("inventory")} />
+        <PriceStamp stamps={loadPriceStamps("inventory")} />
       </div>
 
       {loading ? (

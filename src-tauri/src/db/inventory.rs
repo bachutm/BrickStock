@@ -34,6 +34,7 @@ pub struct InventoryItem {
     pub bl_min_value_grosze: Option<i64>,
     pub bo_min_value_grosze: Option<i64>,
     pub received_free: bool,
+    pub purchase_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,6 +65,7 @@ pub struct InventoryListQuery {
     pub product_id: Option<i64>,
     pub location_id: Option<i64>,
     pub product_type: Option<String>,
+    pub series: Option<String>,
     pub condition_label: Option<String>,
     pub has_photos: Option<bool>,
     pub sort_by: String,
@@ -187,29 +189,27 @@ pub fn list_items(
         values.push(Box::new(product_type.to_uppercase()));
     }
 
+    if let Some(series) = query
+        .series
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        sql.push_str(" AND IFNULL(p.series, '') = ?");
+        values.push(Box::new(series.to_string()));
+    }
+
     if let Some(condition) = query
         .condition_label
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        if condition == "New" || condition == "Nowy" {
-            sql.push_str(" AND i.condition_label IN ('New', 'Nowy', 'N')");
-        } else if condition == "Used" || condition == "Używany" {
-            sql.push_str(" AND i.condition_label IN ('Used', 'Używany', 'U')");
-        } else if condition == "Sealed" {
-            sql.push_str(
-                " AND i.condition_label IN ('Sealed', 'Zafoliowany', 'Zafoliowane')",
-            );
-        } else if condition == "Complete" {
-            sql.push_str(
-                " AND i.condition_label IN ('Complete', 'Złożony', 'Zbudowany')",
-            );
-        } else if condition == "Incomplete" {
-            sql.push_str(" AND i.condition_label IN ('Incomplete')");
-        } else {
-            sql.push_str(" AND i.condition_label = ?");
-            values.push(Box::new(condition.to_string()));
+        sql.push_str(&condition_filter_sql(condition));
+        for part in condition.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+            if condition_filter_one(part).contains('?') {
+                values.push(Box::new(part.to_string()));
+            }
         }
     }
 
@@ -858,6 +858,76 @@ pub fn read_catalog_image_bytes(
     Ok(Some((bytes, mime)))
 }
 
+fn condition_filter_sql(condition: &str) -> String {
+    let parts: Vec<&str> = condition
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() > 1 {
+        let clauses: Vec<String> = parts
+            .iter()
+            .map(|part| {
+                condition_filter_one(part)
+                    .trim_start_matches(" AND ")
+                    .to_string()
+            })
+            .collect();
+        return format!(
+            " AND ({})",
+            clauses
+                .iter()
+                .map(|clause| format!("({clause})"))
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        );
+    }
+    condition_filter_one(parts.first().copied().unwrap_or(condition))
+}
+
+fn condition_filter_one(condition: &str) -> String {
+    match condition {
+        "New" | "Nowy" => " AND (
+            i.condition_label IN ('New', 'Nowy', 'N')
+            OR i.condition_label LIKE 'New ·%'
+            OR i.condition_label LIKE 'Nowy%'
+            OR i.condition_label LIKE '%Sealed%'
+            OR i.condition_label LIKE '%zafoli%'
+        )"
+        .into(),
+        "Used" | "Używany" => " AND (
+            i.condition_label IN ('Used', 'Używany', 'U', 'Complete', 'Incomplete', 'Złożony', 'Zbudowany')
+            OR i.condition_label LIKE 'Used ·%'
+            OR i.condition_label LIKE '%Używ%'
+            OR i.condition_label LIKE '%Uzyw%'
+            OR i.condition_label LIKE '%Complete%'
+            OR i.condition_label LIKE '%Incomplete%'
+            OR i.condition_label LIKE '%niekomplet%'
+        )"
+        .into(),
+        "Sealed" => " AND (
+            i.condition_label IN ('Sealed', 'Zafoliowany', 'Zafoliowane')
+            OR i.condition_label LIKE '%Sealed%'
+            OR i.condition_label LIKE '%zafoli%'
+        )"
+        .into(),
+        "Complete" => " AND (
+            i.condition_label IN ('Complete', 'Złożony', 'Zbudowany')
+            OR i.condition_label LIKE '% · Complete'
+            OR i.condition_label LIKE '%komplet%'
+        ) AND IFNULL(i.condition_label, '') NOT LIKE '%Incomplete%'
+          AND IFNULL(i.condition_label, '') NOT LIKE '%niekomplet%'"
+            .into(),
+        "Incomplete" => " AND (
+            i.condition_label IN ('Incomplete')
+            OR i.condition_label LIKE '%Incomplete%'
+            OR i.condition_label LIKE '%niekomplet%'
+        )"
+        .into(),
+        _ => " AND i.condition_label = ?".into(),
+    }
+}
+
 fn existing_file_in_dir(dir: &std::path::Path, sku: &str) -> Option<String> {
     for cand in catalog_sku_candidates(sku) {
         let safe: String = cand
@@ -1083,7 +1153,8 @@ fn select_sql(where_clause: &str) -> String {
                 p.bo_price_grosze,
                 p.bl_min_price_grosze,
                 p.bo_min_price_grosze,
-                i.received_free
+                i.received_free,
+                (SELECT pi.purchase_id FROM purchase_items pi WHERE pi.inventory_item_id = i.id LIMIT 1)
          FROM inventory_items i
          JOIN products p ON p.id = i.product_id
          LEFT JOIN locations l ON l.id = i.location_id
@@ -1125,6 +1196,7 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InventoryItem> {
         bl_min_value_grosze: row.get(24)?,
         bo_min_value_grosze: row.get(25)?,
         received_free: row.get::<_, i64>(26)? != 0,
+        purchase_id: row.get(27)?,
     })
 }
 
@@ -1257,6 +1329,7 @@ mod tests {
                     product_id: None,
                     location_id: None,
                     product_type: None,
+                    series: None,
                     condition_label: None,
                     has_photos: None,
                     sort_by: "instance_number".into(),
@@ -1280,6 +1353,7 @@ mod tests {
                     product_id: None,
                     location_id: None,
                     product_type: None,
+                    series: None,
                     condition_label: None,
                     has_photos: None,
                     sort_by: "instance_number".into(),
@@ -1295,6 +1369,7 @@ mod tests {
                     product_id: None,
                     location_id: None,
                     product_type: None,
+                    series: None,
                     condition_label: None,
                     has_photos: None,
                     sort_by: "instance_number".into(),

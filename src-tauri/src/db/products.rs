@@ -489,12 +489,39 @@ pub fn save_price_correction(conn: &Connection, lines_json: &str) -> Result<Stri
     if lines_json.trim().is_empty() || lines_json.trim() == "[]" {
         return Err(DbError::Business("Brak zmian cen".into()));
     }
-    let number = super::allocate_doc_number(conn, "KC", &super::today_iso())?;
-    conn.execute(
-        "INSERT INTO price_corrections (doc_number, lines_json) VALUES (?1, ?2)",
-        params![number, lines_json],
-    )?;
-    Ok(number)
+    let lines: Vec<serde_json::Value> = serde_json::from_str(lines_json)
+        .map_err(|err| DbError::Business(err.to_string()))?;
+    let year = super::today_iso().get(0..4).unwrap_or("2026").to_string();
+    let mut by_source: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
+    for line in lines {
+        let source = line
+            .get("source")
+            .and_then(|v| v.as_str())
+            .unwrap_or("BrickLink")
+            .to_string();
+        if let Some((_, group)) = by_source.iter_mut().find(|(name, _)| name == &source) {
+            group.push(line);
+        } else {
+            by_source.push((source, vec![line]));
+        }
+    }
+    let mut numbers = Vec::new();
+    for (source, group) in by_source {
+        let next: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM price_corrections
+             WHERE doc_number LIKE ?1 OR doc_number LIKE ?2",
+            params![format!("%/{year}"), format!("KC %/{year}")],
+            |row| row.get(0),
+        )?;
+        let number = format!("{}/{}/{}/{}", next + 1, 0, source, year);
+        let json = serde_json::to_string(&group).map_err(|err| DbError::Business(err.to_string()))?;
+        conn.execute(
+            "INSERT INTO price_corrections (doc_number, lines_json) VALUES (?1, ?2)",
+            params![number, json],
+        )?;
+        numbers.push(number);
+    }
+    Ok(numbers.join(", "))
 }
 
 pub fn list_price_corrections(conn: &Connection) -> Result<Vec<PriceCorrectionDoc>, DbError> {

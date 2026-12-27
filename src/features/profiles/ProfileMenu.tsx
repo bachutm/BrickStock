@@ -94,7 +94,7 @@ export function ProfileMenu({
               }}
             >
               <div
-                className="confirm-dialog flex max-h-[calc(100dvh-2rem)] w-[min(40rem,100%)] flex-col overflow-hidden"
+                className="confirm-dialog profile-hub flex max-h-[calc(100dvh-2rem)] w-[min(64rem,100%)] flex-col overflow-hidden"
                 role="dialog"
                 aria-modal="true"
                 aria-label={t("profiles.menu")}

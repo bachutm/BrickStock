@@ -54,6 +54,8 @@ export type SaleSummary = {
   customerName: string | null;
   paymentMethod?: string | null;
   shippingMethod?: string | null;
+  saleKind?: string;
+  shippingChargedGrosze?: number;
   reversedAt?: string | null;
   reverseNumber?: string | null;
   customerRating?: number | null;
@@ -98,6 +100,8 @@ export type SaleInput = {
   extraItems?: { inventoryItemId: number; salePriceGrosze: number }[];
   paymentMethod?: string | null;
   shippingMethod?: string | null;
+  saleKind?: string | null;
+  shippingChargedGrosze?: number;
 };
 
 /** Zysk zrealizowany: cena − zakup − prowizja − koszty sprzedającego. */

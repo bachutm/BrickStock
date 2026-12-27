@@ -461,7 +461,8 @@ pub fn import_klockoradar_csv(
     let file_hash = file_content_hash(path).ok();
     if result.rows_read > result.skipped_rows {
         let purchase_date = purchase_date.unwrap_or_else(|| "1970-01-01".into());
-        let order_number = crate::db::allocate_doc_number(&tx, "CSV", &crate::db::today_iso())?;
+        let order_number =
+            crate::db::allocate_doc_number_at(&tx, "CSV", &crate::db::today_iso(), location_id)?;
         let notes = format_import_notes(&result.created_product_ids, file_hash.as_deref());
         tx.execute(
             "INSERT INTO purchases (vendor, purchase_date, order_number, extra_costs_grosze, notes)

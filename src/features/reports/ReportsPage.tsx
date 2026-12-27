@@ -18,6 +18,7 @@ import {
   type ReportPriceSource,
 } from "../../lib/reportsApi";
 import { getStocktake, listStocktakes, type StocktakeDetail, type StocktakeSummary } from "../../lib/stocktakeApi";
+import { getSalesChannels } from "../../lib/settingsApi";
 import { printStocktake, stocktakeDocumentHtml } from "../stocktake/printStocktake";
 import { PaperPreview } from "../../components/PaperPreview";
 import { InfoHover } from "../../components/InfoHover";
@@ -36,6 +37,7 @@ export function ReportsPage() {
   const [customers, setCustomers] = useState<CustomerChart[]>([]);
   const [tab, setTab] = useState<"finance" | "stocktake">("finance");
   const [stocktakes, setStocktakes] = useState<StocktakeSummary[]>([]);
+  const [channelNames, setChannelNames] = useState<string[]>([]);
   const [stocktakeDoc, setStocktakeDoc] = useState<StocktakeDetail | null>(null);
   const warehouseSort = useClientSort<WarehouseReportRow>();
   const channelSort = useClientSort<ChannelStat>();
@@ -46,18 +48,20 @@ export function ReportsPage() {
     setLoading(true);
     try {
       const selected = locationId ? Number(locationId) : null;
-      const [locationRows, financial, warehouseRows, customerRows, stocktakeRows] = await Promise.all([
+      const [locationRows, financial, warehouseRows, customerRows, stocktakeRows, channels] = await Promise.all([
         listLocations(),
         fetchFinancialReport(selected, priceSource),
         fetchWarehouseReports(priceSource),
         fetchCustomerChart(),
         listStocktakes(),
+        getSalesChannels().catch(() => ({ decided: false, channels: [], rejected: [] })),
       ]);
       setLocations(locationRows);
       setReport(financial);
       setRows(warehouseRows);
       setCustomers(customerRows);
       setStocktakes(stocktakeRows.filter((row) => row.status === "approved"));
+      setChannelNames(channels.channels);
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -83,6 +87,7 @@ export function ReportsPage() {
 
   const warehouseRows = rows.filter((row) => row.locationId !== -1);
   const wantedRow = rows.find((row) => row.locationId === -1) ?? null;
+  const channelRows = mergeChannelRows(report.byChannel, channelNames);
 
   const cards: Array<{
     key: string;
@@ -347,7 +352,7 @@ export function ReportsPage() {
         <section className="app-card p-4">
           <h3 className="mb-3 font-medium">{t("charts.byChannel")}</h3>
           <PieChart
-            rows={report.byChannel.map((row) => ({
+            rows={channelRows.map((row) => ({
               label: row.channel,
               value: row.revenueGrosze,
             }))}
@@ -496,7 +501,7 @@ export function ReportsPage() {
             </tr>
           </thead>
           <tbody>
-            {report.byChannel.length === 0 ? (
+            {channelRows.length === 0 ? (
               <tr>
                 <td colSpan={4} className="app-muted">
                   {report.locationId === -1
@@ -506,7 +511,7 @@ export function ReportsPage() {
               </tr>
             ) : (
               channelSort
-                .apply(report.byChannel, (row, key) =>
+                .apply(channelRows, (row, key) =>
                   key === "count"
                     ? row.salesCount
                     : key === "revenue"
@@ -537,6 +542,17 @@ export function ReportsPage() {
       )}
     </div>
   );
+}
+
+function mergeChannelRows(rows: ChannelStat[], names: string[]): ChannelStat[] {
+  const seen = new Set(rows.map((row) => row.channel.toLowerCase()));
+  const out = [...rows];
+  for (const name of names) {
+    if (!seen.has(name.toLowerCase())) {
+      out.push({ channel: name, salesCount: 0, revenueGrosze: 0, resultGrosze: 0 });
+    }
+  }
+  return out;
 }
 
 function IconWallet() {

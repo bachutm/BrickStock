@@ -151,6 +151,16 @@ const MIGRATIONS: &[Migration] = &[
         name: "027_received_free",
         sql: include_str!("../../migrations/027_received_free.sql"),
     },
+    Migration {
+        version: 28,
+        name: "028_tax",
+        sql: include_str!("../../migrations/028_tax.sql"),
+    },
+    Migration {
+        version: 29,
+        name: "029_item_docs",
+        sql: include_str!("../../migrations/029_item_docs.sql"),
+    },
 ];
 
 pub fn migrate(conn: &Connection) -> Result<i64, MigrationError> {
@@ -208,14 +218,14 @@ mod tests {
     fn second_migrate_is_noop() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(migrate(&conn).unwrap(), 27);
-        assert_eq!(migrate(&conn).unwrap(), 27);
+        assert_eq!(migrate(&conn).unwrap(), 29);
+        assert_eq!(migrate(&conn).unwrap(), 29);
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(rows, 27);
+        assert_eq!(rows, 29);
     }
 
     #[test]
@@ -266,7 +276,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(migrate(&conn).unwrap(), 27);
+        assert_eq!(migrate(&conn).unwrap(), 29);
         let number: Option<String> = conn
             .query_row("SELECT instance_number FROM inventory_items WHERE id = 1", [], |row| {
                 row.get(0)
@@ -323,7 +333,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(migrate(&conn).unwrap(), 27);
+        assert_eq!(migrate(&conn).unwrap(), 29);
 
         let (price, extra): (i64, i64) = conn
             .query_row(
@@ -406,7 +416,7 @@ mod tests {
         );
         assert!(part_before.is_err());
 
-        assert_eq!(migrate(&conn).unwrap(), 27);
+        assert_eq!(migrate(&conn).unwrap(), 29);
 
         conn.execute(
             "INSERT INTO products (sku, name, product_type) VALUES ('3001', 'Brick', 'PART')",

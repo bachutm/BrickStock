@@ -29,9 +29,11 @@ export function PieChart({
 
   return (
     <div className="mx-auto flex w-fit max-w-full flex-col items-center justify-center gap-3 sm:flex-row sm:items-center">
-      <svg viewBox="0 0 100 100" className="h-36 w-36 shrink-0" role="img">
+      <svg viewBox="0 0 100 100" className="h-44 w-44 shrink-0" role="img">
         {slices.length === 0 ? (
           <circle cx="50" cy="50" r="40" fill="var(--surface-2)" />
+        ) : slices.length === 1 ? (
+          <circle cx="50" cy="50" r="40" fill={slices[0]!.color} />
         ) : (
           slices.map((slice) => <path key={slice.label} d={slice.d} fill={slice.color} />)
         )}

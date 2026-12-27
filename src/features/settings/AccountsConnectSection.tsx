@@ -3,6 +3,7 @@ import { subscribeAccountProbe, type AccountProbeRow } from "../../lib/accountPr
 import { StatusOk } from "../../components/StatusOk";
 import { useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
+import { useDataReload } from "../../lib/dataEvents";
 import { PLATFORM_HOME } from "../../lib/profileLinks";
 import { openExternalUrl } from "../../lib/skuLinks";
 import {
@@ -64,6 +65,10 @@ export function AccountsConnectSection({ compact, onChanged }: Props) {
   useEffect(() => {
     void load(false);
   }, [load]);
+  const reloadAccounts = useCallback(() => {
+    void load(false);
+  }, [load]);
+  useDataReload(reloadAccounts);
 
   useEffect(() => subscribeAccountProbe((value) => setProbe(value?.rows ?? [])), []);
 
@@ -133,7 +138,7 @@ export function AccountsConnectSection({ compact, onChanged }: Props) {
           </button>
         </div>
       ) : null}
-      <div className="flex flex-col gap-3">
+      <div className={compact ? "account-grid" : "flex flex-col gap-3"}>
         <AccountRow
           title="BrickLink"
           siteUrl={PLATFORM_HOME.bricklink}

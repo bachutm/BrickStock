@@ -7,7 +7,7 @@ static RESET_GATE: Mutex<(u8, Option<Instant>)> = Mutex::new((0, None));
 
 pub use settings::{
     BrickLinkAccount, BrickOwlAccount, ConnectedAccountsStatus, KlockoradarAccount,
-    RebrickableAccount, SellerProfile,
+    RebrickableAccount, SalesChannels, SellerProfile,
 };
 
 #[derive(Debug, Error)]
@@ -255,4 +255,15 @@ pub fn get_fx_interval_min(db: &Database) -> Result<i64, SettingsServiceError> {
 
 pub fn set_fx_interval_min(db: &Database, minutes: i64) -> Result<i64, SettingsServiceError> {
     Ok(db.with_conn(|conn| settings::set_fx_interval_min(conn, minutes))?)
+}
+
+pub fn get_sales_channels(db: &Database) -> Result<SalesChannels, SettingsServiceError> {
+    Ok(db.with_conn(settings::get_sales_channels)?)
+}
+
+pub fn set_sales_channels(
+    db: &Database,
+    input: SalesChannels,
+) -> Result<SalesChannels, SettingsServiceError> {
+    Ok(db.with_conn(|conn| settings::set_sales_channels(conn, &input))?)
 }

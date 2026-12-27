@@ -1,17 +1,40 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { ChangelogDialog } from "./ChangelogDialog";
 import { useI18n } from "../i18n";
 import { subscribeAccountProbe, type AccountProbeRow } from "../lib/accountProbe";
-import { GITHUB_URL } from "../lib/appMeta";
+import { APP_VERSION, GITHUB_URL } from "../lib/appMeta";
+import { errorMessage } from "../lib/api";
 import { hasUnseenChangelog, readSeenVersion } from "../lib/changelog";
-import { latestGithubDownloadUrl } from "../lib/githubUpdate";
+import { notifyDataChanged } from "../lib/dataEvents";
+import { formatDateTime } from "../lib/date";
+import { loadDownloadAt } from "../lib/downloadStamp";
+import { enqueueFetchBatch } from "../lib/fetchQueue";
+import { listInventory } from "../lib/inventoryApi";
+import { loadPriceStamp } from "../lib/priceFetchStamp";
+import { listWishlist } from "../lib/productsApi";
+import {
+  connectedAccountsStatus,
+  fetchCatalogPhotosForSkus,
+  fetchImportMinifigSkus,
+  refreshInventoryPrices,
+  refreshInventoryPricesBrickowl,
+  refreshWantedPrices,
+  refreshWantedPricesBrickowl,
+} from "../lib/settingsApi";
 import { openExternalUrl } from "../lib/skuLinks";
+import { loadWantedBlUsed, loadWantedBoUsed } from "../lib/wantedPrefs";
 
 type Status = "current" | "available" | "unknown" | "downloading" | "restart";
 
-export function GithubUpdateDock({ onOpenSettings }: { onOpenSettings: () => void }) {
+export function GithubUpdateDock({
+  onOpenSettings,
+  compact = false,
+}: {
+  onOpenSettings: () => void;
+  compact?: boolean;
+}) {
   const { t } = useI18n();
   const [status, setStatus] = useState<Status>("unknown");
   const [latest, setLatest] = useState<string | undefined>();
@@ -20,6 +43,12 @@ export function GithubUpdateDock({ onOpenSettings }: { onOpenSettings: () => voi
   const [seenAt, setSeenAt] = useState<string | null>(null);
   const [panel, setPanel] = useState(false);
   const [probe, setProbe] = useState<AccountProbeRow[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const hideTimer = useRef<number | null>(null);
 
   useEffect(() => subscribeAccountProbe((value) => setProbe(value?.rows ?? [])), []);
 
@@ -66,6 +95,89 @@ export function GithubUpdateDock({ onOpenSettings }: { onOpenSettings: () => voi
     void runCheck(true);
   }, []);
 
+  useEffect(() => {
+    if (!panel) return;
+    const arm = () => {
+      if (hideTimer.current != null) window.clearTimeout(hideTimer.current);
+      hideTimer.current = window.setTimeout(() => setPanel(false), 3000);
+    };
+    const node = panelRef.current;
+    arm();
+    node?.addEventListener("mouseenter", () => {
+      if (hideTimer.current != null) window.clearTimeout(hideTimer.current);
+    });
+    node?.addEventListener("mouseleave", arm);
+    return () => {
+      if (hideTimer.current != null) window.clearTimeout(hideTimer.current);
+    };
+  }, [panel]);
+
+  async function runDownload(kind: "pricesBl" | "pricesBo" | "photos" | "minifigs") {
+    setBusy(kind);
+    setError(null);
+    setNote(null);
+    try {
+      const batch = await enqueueFetchBatch([
+        {
+          kind: kind === "minifigs" ? "sku" : kind === "photos" ? "photos" : "prices",
+          label: t(
+            kind === "pricesBl"
+              ? "downloads.pricesBl"
+              : kind === "pricesBo"
+                ? "downloads.pricesBo"
+                : kind === "photos"
+                  ? "downloads.photos"
+                  : "downloads.minifigs",
+          ),
+          run: async () => {
+            if (kind === "pricesBl") {
+              const accounts = await connectedAccountsStatus();
+              if (accounts.bricklink.connected) {
+                await refreshWantedPrices(loadWantedBlUsed());
+                await refreshInventoryPrices();
+              }
+              return;
+            }
+            if (kind === "pricesBo") {
+              const accounts = await connectedAccountsStatus();
+              if (accounts.brickowl.connected) {
+                await refreshWantedPricesBrickowl(loadWantedBoUsed());
+                await refreshInventoryPricesBrickowl();
+              }
+              return;
+            }
+            if (kind === "photos") {
+              const [stock, wanted] = await Promise.all([
+                listInventory({ status: "IN_STOCK" }),
+                listWishlist(),
+              ]);
+              const skus = [
+                ...new Set(
+                  [...stock.map((item) => item.productSku), ...wanted.map((row) => row.sku)].filter(
+                    Boolean,
+                  ),
+                ),
+              ];
+              if (skus.length > 0) await fetchCatalogPhotosForSkus(skus);
+              return;
+            }
+            await fetchImportMinifigSkus(null);
+          },
+        },
+      ]);
+      if (batch !== "ran") {
+        setNote(batch === "queued" ? t("api.capQueued") : null);
+        return;
+      }
+      notifyDataChanged();
+      setTick((n) => n + 1);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const label =
     status === "downloading"
       ? t("dash.updateDownloading", {
@@ -89,73 +201,132 @@ export function GithubUpdateDock({ onOpenSettings }: { onOpenSettings: () => voi
     brickowl: "BrickOwl",
     rebrickable: "Rebrickable",
   };
+  void tick;
+
+  const iconBtn = `update-icon is-${
+    kind === "dl" ? "dl" : accountPhase === "bad" || kind === "warn" ? "warn" : "ok"
+  }`;
 
   return (
     <>
       {panel ? (
-        <div className="status-panel" role="dialog" aria-label={t("dash.statusTitle")}>
-          <strong>{t("dash.statusTitle")}</strong>
-          <button
-            type="button"
-            className="text-left text-sm hover:underline"
-            onClick={() => void openExternalUrl(GITHUB_URL)}
-          >
-            {label}
-          </button>
-          <button
-            type="button"
-            className="app-btn app-btn-secondary"
-            onClick={() => void runCheck(true)}
-          >
-            {t("dash.updateForce")}
-          </button>
-          {status === "current" ? (
-            <button
-              type="button"
-              className="app-btn app-btn-secondary"
-              onClick={() => void latestGithubDownloadUrl().then((url) => openExternalUrl(url))}
-            >
-              {t("dash.updateRedownload")}
+        <div ref={panelRef} className="status-panel" role="dialog" aria-label={t("dash.statusTitle")}>
+          <div className="status-panel-head">
+            <strong>{t("dash.statusTitle")}</strong>
+            <button type="button" className="app-muted hover:underline" onClick={() => setPanel(false)}>
+              {t("common.close")}
             </button>
-          ) : null}
-          {status === "available" ? (
-            <button
-              type="button"
-              className="app-btn app-btn-secondary"
-              onClick={() => void runCheck(true)}
-            >
-              {t("dash.updateCheck")}
-            </button>
-          ) : null}
-          {probe.length === 0 ? null : (
-            probe.map((row) => (
-              <button
-                key={row.id}
-                type="button"
-                className="text-left text-sm hover:underline"
-                onClick={onOpenSettings}
-              >
-                {row.ok ? "OK" : "!"} {names[row.id]}
-                {row.ok ? "" : ` — ${row.detail}`}
+          </div>
+          <div className="status-panel-section">
+            <p className="status-panel-label">{t("dash.updateCheck")}</p>
+            <div className="status-panel-grid is-3">
+              <button type="button" className="status-icon-btn" title={`${t("dash.updateCheck")} ${APP_VERSION}`} onClick={() => void runCheck(true)}>
+                <IconVersion />
+                <span>{latest ?? APP_VERSION}</span>
               </button>
-            ))
-          )}
-          <button type="button" className="app-btn app-btn-secondary" onClick={() => setPanel(false)}>
-            {t("common.close")}
-          </button>
+              <button type="button" className="status-icon-btn" title="GitHub" onClick={() => void openExternalUrl(GITHUB_URL)}>
+                <IconGithub />
+                <span>GitHub</span>
+              </button>
+              <button
+                type="button"
+                className="status-icon-btn"
+                title={t("dash.updateRedownload")}
+                onClick={() => {
+                  void (async () => {
+                    await runCheck(true);
+                    const update = await check().catch(() => null);
+                    if (update) return;
+                    setNote(t("dash.updateSameVersion"));
+                  })();
+                }}
+              >
+                <IconDownload />
+                <span>{t("dash.updateRedownload")}</span>
+              </button>
+            </div>
+          </div>
+          <div className="status-panel-section">
+            <p className="status-panel-label">{t("settings.accounts")}</p>
+            <div className="status-panel-grid is-3">
+              {(["bricklink", "brickowl", "rebrickable"] as const).map((id) => {
+                const row = probe.find((item) => item.id === id);
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    className="status-icon-btn"
+                    title={row ? `${names[id]} ${row.ok ? "OK" : row.detail}` : names[id]}
+                    onClick={onOpenSettings}
+                  >
+                    <span>{names[id]}</span>
+                    <span style={{ color: row ? (row.ok ? "#30d158" : "var(--danger)") : "var(--text-secondary)" }}>
+                      {row ? (row.ok ? "OK" : "!") : "—"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="status-panel-section">
+            <p className="status-panel-label">{t("downloads.title")}</p>
+            <div className="status-panel-grid">
+              <button
+                type="button"
+                className="status-icon-btn"
+                title={stampTitle("pricesBl")}
+                disabled={busy != null}
+                onClick={() => void runDownload("pricesBl")}
+              >
+                <IconPrices />
+                <span>{busy === "pricesBl" ? "…" : `BrickLink · ${stampShort("pricesBl")}`}</span>
+              </button>
+              <button
+                type="button"
+                className="status-icon-btn"
+                title={stampTitle("pricesBo")}
+                disabled={busy != null}
+                onClick={() => void runDownload("pricesBo")}
+              >
+                <IconPrices />
+                <span>{busy === "pricesBo" ? "…" : `BrickOwl · ${stampShort("pricesBo")}`}</span>
+              </button>
+              <button
+                type="button"
+                className="status-icon-btn"
+                title={stampTitle("photos")}
+                disabled={busy != null}
+                onClick={() => void runDownload("photos")}
+              >
+                <IconPhotos />
+                <span>{busy === "photos" ? "…" : stampShort("photos")}</span>
+              </button>
+              <button
+                type="button"
+                className="status-icon-btn"
+                title={stampTitle("minifigs")}
+                disabled={busy != null}
+                onClick={() => void runDownload("minifigs")}
+              >
+                <IconMinifigs />
+                <span>{busy === "minifigs" ? "…" : stampShort("minifigs")}</span>
+              </button>
+            </div>
+          </div>
+          <p className="app-muted text-xs">{label}</p>
+          {note ? <p className="text-sm">{note}</p> : null}
+          {error ? <p className="app-error">{error}</p> : null}
         </div>
       ) : null}
-      <div className="update-dock" role="status" aria-label={t("dash.statusTitle")}>
-        {seenAt ? (
+      <div className={compact ? "update-dock is-compact" : "update-dock"} role="status" aria-label={t("dash.statusTitle")}>
+        {seenAt && !compact ? (
           <button type="button" className="update-whats-new" onClick={() => setWhatsNew(true)}>
             {t("dash.whatsNew")}
           </button>
         ) : null}
         <button
           type="button"
-          className={`update-icon is-${
-            kind === "dl" ? "dl" : accountPhase === "bad" || kind === "warn" ? "warn" : "ok"
-          }`}
+          className={iconBtn}
           title={`${label}${
             accountPhase === "idle"
               ? ""
@@ -183,6 +354,36 @@ export function GithubUpdateDock({ onOpenSettings }: { onOpenSettings: () => voi
       ) : null}
     </>
   );
+
+  function stampShort(kind: "pricesBl" | "pricesBo" | "photos" | "minifigs"): string {
+    const at = stampAt(kind);
+    return at ? formatDateTime(at) : t("downloads.never");
+  }
+
+  function stampTitle(kind: "pricesBl" | "pricesBo" | "photos" | "minifigs"): string {
+    const at = stampAt(kind);
+    const name =
+      kind === "pricesBl"
+        ? t("downloads.pricesBl")
+        : kind === "pricesBo"
+          ? t("downloads.pricesBo")
+          : kind === "photos"
+            ? t("downloads.photos")
+            : t("downloads.minifigs");
+    return at ? `${name} · ${t("downloads.last", { when: formatDateTime(at) })}` : `${name} · ${t("downloads.never")}`;
+  }
+
+  function stampAt(kind: "pricesBl" | "pricesBo" | "photos" | "minifigs"): string | null {
+    if (kind === "photos") return loadDownloadAt("photos");
+    if (kind === "minifigs") return loadDownloadAt("minifigs");
+    const source = kind === "pricesBo" ? "BrickOwl" : "BrickLink";
+    const stamps = [
+      loadPriceStamp("wanted", source)?.at,
+      loadPriceStamp("inventory", source)?.at,
+    ].filter((value): value is string => Boolean(value));
+    if (stamps.length === 0) return null;
+    return stamps.reduce((a, b) => (a > b ? a : b));
+  }
 }
 
 function IconCheck() {
@@ -213,3 +414,50 @@ function IconWarn() {
     </svg>
   );
 }
+
+function IconVersion() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v5" />
+      <path d="M12 16h.01" />
+    </svg>
+  );
+}
+
+function IconGithub() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+      <path d="M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.7c-2.8.6-3.4-1.2-3.4-1.2-.4-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.7.4-1.1.6-1.3-2.2-.3-4.6-1.1-4.6-5a3.9 3.9 0 0 1 1-2.7 3.6 3.6 0 0 1 .1-2.6s.8-.3 2.7 1a9.3 9.3 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1a3.6 3.6 0 0 1 .1 2.6 3.9 3.9 0 0 1 1 2.7c0 3.9-2.3 4.7-4.6 5 .4.3.7.9.7 1.8v2.6c0 .3.2.6.7.5A10 10 0 0 0 12 2Z" />
+    </svg>
+  );
+}
+
+function IconPrices() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M12 3v18" />
+      <path d="M16 7H10a3 3 0 0 0 0 6h4a3 3 0 0 1 0 6H8" />
+    </svg>
+  );
+}
+
+function IconPhotos() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <circle cx="9" cy="10" r="1.5" />
+      <path d="m21 16-5-5-8 8" />
+    </svg>
+  );
+}
+
+function IconMinifigs() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
+      <circle cx="12" cy="8" r="3" />
+      <path d="M6 20c1.5-4 10.5-4 12 0" />
+    </svg>
+  );
+}
+

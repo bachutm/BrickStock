@@ -1,9 +1,4 @@
-const KEYS = {
-  wanted: "lego-warehouse-wanted-prices-at",
-  inventory: "lego-warehouse-inventory-prices-at",
-} as const;
-
-export type PriceStampScope = keyof typeof KEYS;
+export type PriceStampScope = "wanted" | "inventory";
 export type PriceSource = "BrickLink" | "BrickOwl";
 
 export type StoredPriceStamp = {
@@ -11,13 +6,23 @@ export type StoredPriceStamp = {
   source: PriceSource;
 };
 
-export function markPricesFetched(scope: PriceStampScope, source: PriceSource): void {
-  const stamp: StoredPriceStamp = { at: new Date().toISOString(), source };
-  localStorage.setItem(KEYS[scope], JSON.stringify(stamp));
-}
+const KEYS: Record<PriceStampScope, Record<PriceSource, string>> = {
+  wanted: {
+    BrickLink: "lego-warehouse-wanted-prices-bl-at",
+    BrickOwl: "lego-warehouse-wanted-prices-bo-at",
+  },
+  inventory: {
+    BrickLink: "lego-warehouse-inventory-prices-bl-at",
+    BrickOwl: "lego-warehouse-inventory-prices-bo-at",
+  },
+};
 
-export function loadPriceStamp(scope: PriceStampScope): StoredPriceStamp | null {
-  const raw = localStorage.getItem(KEYS[scope]);
+const LEGACY: Record<PriceStampScope, string> = {
+  wanted: "lego-warehouse-wanted-prices-at",
+  inventory: "lego-warehouse-inventory-prices-at",
+};
+
+function parseStamp(raw: string | null, fallback: PriceSource): StoredPriceStamp | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -33,7 +38,36 @@ export function loadPriceStamp(scope: PriceStampScope): StoredPriceStamp | null 
   } catch {
     /* old value was a bare ISO string */
   }
-  return raw.includes("T") ? { at: raw, source: "BrickLink" } : null;
+  return raw.includes("T") ? { at: raw, source: fallback } : null;
+}
+
+export function markPricesFetched(scope: PriceStampScope, source: PriceSource): void {
+  const stamp: StoredPriceStamp = { at: new Date().toISOString(), source };
+  localStorage.setItem(KEYS[scope][source], JSON.stringify(stamp));
+}
+
+export function loadPriceStamp(
+  scope: PriceStampScope,
+  source?: PriceSource,
+): StoredPriceStamp | null {
+  if (source) {
+    const current = parseStamp(localStorage.getItem(KEYS[scope][source]), source);
+    if (current) return current;
+    const legacy = parseStamp(localStorage.getItem(LEGACY[scope]), "BrickLink");
+    return legacy?.source === source ? legacy : null;
+  }
+  const stamps = loadPriceStamps(scope);
+  if (stamps.length === 0) return null;
+  return stamps.reduce((best, row) => (row.at > best.at ? row : best));
+}
+
+export function loadPriceStamps(scope: PriceStampScope): StoredPriceStamp[] {
+  const out: StoredPriceStamp[] = [];
+  for (const source of ["BrickLink", "BrickOwl"] as const) {
+    const stamp = loadPriceStamp(scope, source);
+    if (stamp) out.push(stamp);
+  }
+  return out;
 }
 
 export function loadPricesFetchedAt(scope: PriceStampScope): string | null {
@@ -42,9 +76,12 @@ export function loadPricesFetchedAt(scope: PriceStampScope): string | null {
 
 /** Ostatni znany update cen (wanted lub magazyn). */
 export function lastPricesFetchedAt(): string | null {
-  const stamps = [loadPricesFetchedAt("wanted"), loadPricesFetchedAt("inventory")].filter(
-    (value): value is string => Boolean(value),
-  );
+  const stamps = [
+    ...loadPriceStamps("wanted"),
+    ...loadPriceStamps("inventory"),
+  ]
+    .map((row) => row.at)
+    .filter(Boolean);
   if (stamps.length === 0) return null;
   return stamps.reduce((a, b) => (a > b ? a : b));
 }
@@ -68,14 +105,36 @@ export function latestRowFetchedAt(
 export function stampFromRows(
   rows: Array<{ blPriceFetchedAt: string | null; boPriceFetchedAt: string | null }>,
 ): StoredPriceStamp | null {
-  let best: StoredPriceStamp | null = null;
+  const stamps = stampsFromRows(rows);
+  if (stamps.length === 0) return null;
+  return stamps.reduce((best, row) => (row.at > best.at ? row : best));
+}
+
+export function stampsFromRows(
+  rows: Array<{ blPriceFetchedAt: string | null; boPriceFetchedAt: string | null }>,
+): StoredPriceStamp[] {
+  let bl: string | null = null;
+  let bo: string | null = null;
   for (const row of rows) {
-    if (row.blPriceFetchedAt && (!best || row.blPriceFetchedAt > best.at)) {
-      best = { at: row.blPriceFetchedAt, source: "BrickLink" };
-    }
-    if (row.boPriceFetchedAt && (!best || row.boPriceFetchedAt > best.at)) {
-      best = { at: row.boPriceFetchedAt, source: "BrickOwl" };
-    }
+    if (row.blPriceFetchedAt && (!bl || row.blPriceFetchedAt > bl)) bl = row.blPriceFetchedAt;
+    if (row.boPriceFetchedAt && (!bo || row.boPriceFetchedAt > bo)) bo = row.boPriceFetchedAt;
   }
-  return best;
+  const out: StoredPriceStamp[] = [];
+  if (bl) out.push({ at: bl, source: "BrickLink" });
+  if (bo) out.push({ at: bo, source: "BrickOwl" });
+  return out;
+}
+
+export function mergePriceStamps(
+  stored: StoredPriceStamp[],
+  fromRows: StoredPriceStamp[],
+): StoredPriceStamp[] {
+  const bySource = new Map<PriceSource, StoredPriceStamp>();
+  for (const row of [...fromRows, ...stored]) {
+    const prev = bySource.get(row.source);
+    if (!prev || row.at > prev.at) bySource.set(row.source, row);
+  }
+  return (["BrickLink", "BrickOwl"] as const)
+    .map((source) => bySource.get(source))
+    .filter((row): row is StoredPriceStamp => Boolean(row));
 }

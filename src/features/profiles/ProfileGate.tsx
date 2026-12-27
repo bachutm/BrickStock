@@ -1,6 +1,6 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
-import { useConfirm } from "../../components/ConfirmDialog";
+import { InfoHover } from "../../components/InfoHover";
 import { hideAppSplash } from "../../components/SplashScreen";
 import { SetupCornerTools } from "../../components/SidebarFooter";
 import { useI18n } from "../../i18n";
@@ -14,19 +14,16 @@ import {
 } from "../../lib/theme";
 import {
   createProfile,
-  deleteProfile,
   listProfiles,
   notifyProfileChanged,
   openProfile,
   prepareProfiles,
   profileHintQuestion,
   recoverProfilePassword,
-  renameProfile,
   setProfileAvatar,
   setProfileAvatarFile,
   type ProfileSummary,
 } from "../../lib/profilesApi";
-import { saveDisplayName } from "../../lib/displayName";
 import {
   loadAutoDashboard,
   loadLastProfileId,
@@ -36,7 +33,6 @@ import { AVATAR_PRESETS, AvatarEditButton, ProfileAvatar } from "./ProfileAvatar
 
 export function ProfileGate({ onOpened }: { onOpened: (profile: ProfileSummary) => void }) {
   const { t } = useI18n();
-  const { confirm, dialog } = useConfirm();
   const [profiles, setProfiles] = useState<ProfileSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,10 +40,6 @@ export function ProfileGate({ onOpened }: { onOpened: (profile: ProfileSummary) 
   const [password, setPassword] = useState("");
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
-  const [renameId, setRenameId] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState("");
-  const [deleteId, setDeleteId] = useState<string | null>(null);
-  const [deletePassword, setDeletePassword] = useState("");
   const [recoverId, setRecoverId] = useState<string | null>(null);
   const [recoverQuestion, setRecoverQuestion] = useState<string | null>(null);
   const [recoverAnswer, setRecoverAnswer] = useState("");
@@ -164,13 +156,18 @@ export function ProfileGate({ onOpened }: { onOpened: (profile: ProfileSummary) 
   }
 
   return (
-    <div className="app-shell flex min-h-screen items-center justify-center overflow-auto p-6 text-[var(--text)]">
-      {dialog}
+    <div className="app-shell app-setup-gate profile-gate text-[var(--text)]">
       <div className="app-card w-full max-w-lg p-5">
-        <h1 className="text-lg font-semibold">{t("profiles.title")}</h1>
-        {(profiles?.length ?? 0) > 0 ? (
-          <p className="app-muted mt-1 text-sm">{t("profiles.hint")}</p>
-        ) : null}
+        <div className="mb-3 flex items-center gap-3">
+          <img src="/app-icon.png" alt="" className="h-12 w-12 rounded-xl" />
+          <div>
+            <p className="app-muted text-xs">{t("app.name")}</p>
+            <h1 className="flex items-center gap-2 text-lg font-semibold">
+              {t("profiles.title")}
+              {(profiles?.length ?? 0) > 0 ? <InfoHover text={t("profiles.hint")} /> : null}
+            </h1>
+          </div>
+        </div>
         {error ? <p className="mt-3 text-sm text-[var(--danger)]">{error}</p> : null}
         <ul className="mt-4 flex flex-col gap-2">
           {(profiles ?? []).map((profile) => (
@@ -371,142 +368,14 @@ export function ProfileGate({ onOpened }: { onOpened: (profile: ProfileSummary) 
                   <p className="app-muted w-full text-xs">{t("profiles.avatarHint")}</p>
                 </div>
               ) : null}
-              <div className="mt-2 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  className="app-btn app-btn-secondary"
-                  disabled={busy}
-                  onClick={() => {
-                    setRenameId(profile.id);
-                    setRenameValue(profile.name);
-                  }}
-                >
-                  {t("profiles.rename")}
-                </button>
-                <button
-                  type="button"
-                  className="app-btn app-btn-danger"
-                  disabled={busy}
-                  onClick={() => {
-                    void (async () => {
-                      const ok = await confirm({
-                        title: t("profiles.deleteTitle"),
-                        message: t("profiles.deleteMsg", { name: profile.name }),
-                        danger: true,
-                      });
-                      if (!ok) return;
-                      if (profile.hasPassword) {
-                        setDeleteId(profile.id);
-                        setDeletePassword("");
-                        return;
-                      }
-                      const again = await confirm({
-                        title: t("profiles.deleteAgainTitle"),
-                        message: t("profiles.deleteAgainMsg", { name: profile.name }),
-                        danger: true,
-                      });
-                      if (!again) return;
-                      const wipeBackups = await confirm({
-                        title: t("profiles.deleteBackupsTitle"),
-                        message: t("profiles.deleteBackupsMsg", { name: profile.name }),
-                        confirmLabel: t("settings.resetBackupsYes"),
-                        cancelLabel: t("settings.resetBackupsNo"),
-                        danger: true,
-                      });
-                      setBusy(true);
-                      try {
-                        await deleteProfile(profile.id, undefined, wipeBackups === true);
-                        await reload();
-                      } catch (err) {
-                        setError(errorMessage(err));
-                      } finally {
-                        setBusy(false);
-                      }
-                    })();
-                  }}
-                >
-                  {t("profiles.delete")}
-                </button>
-              </div>
-              {deleteId === profile.id ? (
-                <div className="mt-2 flex gap-2">
-                  <input
-                    className="app-input"
-                    type="password"
-                    autoComplete="off"
-                    placeholder={t("profiles.deletePassword")}
-                    value={deletePassword}
-                    onChange={(event) => setDeletePassword(event.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="app-btn app-btn-danger"
-                    disabled={busy || deletePassword.trim().length === 0}
-                    onClick={() => {
-                      void (async () => {
-                        setBusy(true);
-                        try {
-                          const wipeBackups = await confirm({
-                            title: t("profiles.deleteBackupsTitle"),
-                            message: t("profiles.deleteBackupsMsg", { name: profile.name }),
-                            confirmLabel: t("settings.resetBackupsYes"),
-                            cancelLabel: t("settings.resetBackupsNo"),
-                            danger: true,
-                          });
-                          await deleteProfile(profile.id, deletePassword, wipeBackups === true);
-                          setDeleteId(null);
-                          await reload();
-                        } catch (err) {
-                          setError(errorMessage(err));
-                        } finally {
-                          setBusy(false);
-                        }
-                      })();
-                    }}
-                  >
-                    {t("profiles.delete")}
-                  </button>
-                </div>
-              ) : null}
-              {renameId === profile.id ? (
-                <div className="mt-2 flex gap-2">
-                  <input
-                    className="app-input"
-                    value={renameValue}
-                    onChange={(event) => setRenameValue(event.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="app-btn app-btn-secondary"
-                    disabled={busy}
-                    onClick={() => {
-                      void (async () => {
-                        setBusy(true);
-                        try {
-                          await renameProfile(profile.id, renameValue);
-                          saveDisplayName(renameValue);
-                          setRenameId(null);
-                          await reload();
-                        } catch (err) {
-                          setError(errorMessage(err));
-                        } finally {
-                          setBusy(false);
-                        }
-                      })();
-                    }}
-                  >
-                    {t("profiles.rename")}
-                  </button>
-                </div>
-              ) : null}
             </li>
           ))}
         </ul>
         {(profiles?.length ?? 0) > 0 ? (
-        <div className="mt-4 flex gap-2">
+        <div className="mt-4 flex items-center justify-end gap-2">
           {creating ? (
             <input
-              className="app-input"
+              className="app-input min-w-0 flex-1"
               placeholder={t("profiles.name")}
               value={newName}
               autoFocus

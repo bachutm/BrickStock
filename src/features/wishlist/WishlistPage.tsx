@@ -20,10 +20,12 @@ import { PageBar } from "../../components/PageBar";
 import { PriceStamp } from "../../components/PriceStamp";
 import { pageSlice, useFitPage } from "../../lib/useFitPage";
 import { fillFromCatalog } from "../../lib/catalogLookup";
-import { loadPriceStamp, stampFromRows } from "../../lib/priceFetchStamp";
+import { loadPriceStamps, mergePriceStamps, stampsFromRows } from "../../lib/priceFetchStamp";
 import { CatalogThumb } from "../../components/CatalogThumb";
 import { listInventory } from "../../lib/inventoryApi";
 import { enqueueFetchBatch } from "../../lib/fetchQueue";
+import { loadDownloadAt } from "../../lib/downloadStamp";
+import { formatDateTime } from "../../lib/date";
 import {
   connectedAccountsStatus,
   fetchCatalogPhotosForSkus,
@@ -122,6 +124,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
   const [boUsed, setBoUsed] = useState(() => loadWantedBoUsed());
   const [accounts, setAccounts] = useState<ConnectedAccountsStatus | null>(null);
   const [fetchingPhotos, setFetchingPhotos] = useState(false);
+  const [photosAt, setPhotosAt] = useState(() => loadDownloadAt("photos"));
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const { ref: tableRef, pageSize } = useFitPage(0, 56);
@@ -251,6 +254,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
         return;
       }
       setMessage(t("stock.fetchPhotosOk", { count: n }));
+      setPhotosAt(loadDownloadAt("photos"));
       setError(null);
       notifyDataChanged();
       await load();
@@ -786,7 +790,12 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
           disabled={fetchingPhotos || rows.length === 0}
           onClick={() => void onFetchSkuPhotos()}
         >
-          {t("stock.fetchPhotos")}
+          <span className="flex flex-col items-start leading-tight">
+            <span>{t("stock.fetchPhotos")}</span>
+            <span className="app-muted text-[0.7rem] font-normal">
+              {photosAt ? formatDateTime(photosAt) : t("downloads.never")}
+            </span>
+          </span>
         </button>
       </div>
 
@@ -849,7 +858,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
             {t("wishlist.refreshBo")}
           </button>
         </div>
-        <PriceStamp stamp={loadPriceStamp("wanted") ?? stampFromRows(rows)} />
+        <PriceStamp stamps={mergePriceStamps(loadPriceStamps("wanted"), stampsFromRows(rows))} />
       </div>
 
       <div ref={tableRef} className="app-table-wrap app-table-fit">

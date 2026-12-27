@@ -30,6 +30,8 @@ pub struct SaleSummary {
     pub customer_name: Option<String>,
     pub payment_method: Option<String>,
     pub shipping_method: Option<String>,
+    pub sale_kind: String,
+    pub shipping_charged_grosze: i64,
     pub reversed_at: Option<String>,
     pub reverse_number: Option<String>,
     pub customer_rating: Option<i64>,
@@ -148,11 +150,11 @@ pub fn create_sale(conn: &Connection, input: &ValidatedSale) -> Result<i64, DbEr
     .map_err(|_| DbError::Business("Przepełnienie obliczeń wyniku sprzedaży".into()))?;
 
     let customer_id = resolve_customer(&tx, input)?;
-    let issue_number = allocate_issue_number(&tx, &input.sale_date)?;
+    let issue_number = allocate_issue_number(&tx, &input.sale_date, item.location_id)?;
 
     tx.execute(
-        "INSERT INTO sales (sale_date, channel, notes, customer_id, issue_number, payment_method, shipping_method)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO sales (sale_date, channel, notes, customer_id, issue_number, payment_method, shipping_method, sale_kind, shipping_charged_grosze)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             input.sale_date,
             input.channel,
@@ -160,7 +162,9 @@ pub fn create_sale(conn: &Connection, input: &ValidatedSale) -> Result<i64, DbEr
             customer_id,
             issue_number,
             input.payment_method,
-            input.shipping_method
+            input.shipping_method,
+            input.sale_kind,
+            input.shipping_charged_grosze
         ],
     )?;
     let sale_id = tx.last_insert_rowid();
@@ -429,7 +433,18 @@ pub fn undo_sale(conn: &Connection, sale_id: i64) -> Result<(), DbError> {
     drop(stmt);
 
     crate::db::accounting::on_sale_undone(&tx, sale_id)?;
-    let reverse_number = allocate_reverse_number(&tx, &detail.sale.sale_date)?;
+    let reverse_location: Option<i64> = tx
+        .query_row(
+            "SELECT i.location_id FROM sale_items si
+             JOIN inventory_items i ON i.id = si.inventory_item_id
+             WHERE si.sale_id = ?1 LIMIT 1",
+            [sale_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let reverse_number =
+        allocate_reverse_number(&tx, &detail.sale.sale_date, reverse_location)?;
     tx.execute(
         "UPDATE sales SET reversed_at = datetime('now'), reverse_number = ?1 WHERE id = ?2",
         params![reverse_number, sale_id],
@@ -521,8 +536,9 @@ pub fn update_sale(
     tx.execute(
         "UPDATE sales
          SET sale_date = ?1, channel = ?2, notes = ?3, customer_id = ?4,
-             payment_method = ?5, shipping_method = ?6
-         WHERE id = ?7",
+             payment_method = ?5, shipping_method = ?6,
+             sale_kind = ?7, shipping_charged_grosze = ?8
+         WHERE id = ?9",
         params![
             input.sale_date,
             input.channel,
@@ -530,6 +546,8 @@ pub fn update_sale(
             customer_id,
             input.payment_method,
             input.shipping_method,
+            input.sale_kind,
+            input.shipping_charged_grosze,
             sale_id
         ],
     )?;
@@ -582,7 +600,12 @@ pub fn update_sale(
             ],
         )?;
     }
-    let kr = crate::db::allocate_doc_number(&tx, "KR", &input.sale_date)?;
+    let kr_location: Option<i64> = tx.query_row(
+        "SELECT location_id FROM inventory_items WHERE id = ?1",
+        [sale.inventory_item_id],
+        |row| row.get(0),
+    )?;
+    let kr = crate::db::allocate_doc_number_at(&tx, "KR", &input.sale_date, kr_location)?;
     tx.execute(
         "INSERT INTO stock_movements (
             inventory_item_id, movement_type, from_status, to_status,
@@ -612,7 +635,8 @@ fn select_sql() -> &'static str {
             s.created_at, s.customer_id, s.issue_number,
             s.payment_method, s.shipping_method, s.reversed_at, s.reverse_number,
             s.customer_rating,
-            (SELECT COUNT(*) FROM sale_items WHERE sale_id = s.id)
+            (SELECT COUNT(*) FROM sale_items WHERE sale_id = s.id),
+            s.sale_kind, s.shipping_charged_grosze
      FROM sales s
      JOIN sale_items si ON si.sale_id = s.id
        AND si.id = (SELECT MIN(id) FROM sale_items WHERE sale_id = s.id)
@@ -647,6 +671,8 @@ fn map_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SaleSummary> {
         reverse_number: row.get(21)?,
         customer_rating: row.get(22)?,
         item_count: row.get(23)?,
+        sale_kind: row.get::<_, Option<String>>(24)?.unwrap_or_else(|| "UNREGISTERED_ACTIVITY".into()),
+        shipping_charged_grosze: row.get::<_, Option<i64>>(25)?.unwrap_or(0),
     })
 }
 
@@ -708,7 +734,11 @@ fn resolve_customer(conn: &Connection, input: &ValidatedSale) -> Result<i64, DbE
     customers::insert_customer(conn, draft)
 }
 
-fn allocate_issue_number(conn: &Connection, sale_date: &str) -> Result<String, DbError> {
+fn allocate_issue_number(
+    conn: &Connection,
+    sale_date: &str,
+    location_id: Option<i64>,
+) -> Result<String, DbError> {
     let year: i64 = sale_date
         .get(..4)
         .and_then(|s| s.parse().ok())
@@ -720,10 +750,15 @@ fn allocate_issue_number(conn: &Connection, sale_date: &str) -> Result<String, D
         [year],
         |row| row.get(0),
     )?;
-    Ok(format!("WZ {n}/{year}"))
+    let warehouse = crate::db::warehouse_doc_token(conn, location_id)?;
+    Ok(format!("WZ {n}/{warehouse}/{year}"))
 }
 
-fn allocate_reverse_number(conn: &Connection, sale_date: &str) -> Result<String, DbError> {
+fn allocate_reverse_number(
+    conn: &Connection,
+    sale_date: &str,
+    location_id: Option<i64>,
+) -> Result<String, DbError> {
     let year: i64 = sale_date
         .get(..4)
         .and_then(|s| s.parse().ok())
@@ -735,7 +770,8 @@ fn allocate_reverse_number(conn: &Connection, sale_date: &str) -> Result<String,
         [year],
         |row| row.get(0),
     )?;
-    Ok(format!("PR {n}/{year}"))
+    let warehouse = crate::db::warehouse_doc_token(conn, location_id)?;
+    Ok(format!("PR {n}/{warehouse}/{year}"))
 }
 
 #[cfg(test)]
@@ -814,6 +850,8 @@ mod tests {
             extra_items: vec![],
             payment_method: None,
             shipping_method: None,
+            sale_kind: None,
+            shipping_charged_grosze: 0,
         }
     }
 
@@ -897,6 +935,8 @@ mod tests {
             extra_items: vec![],
             payment_method: None,
             shipping_method: None,
+            sale_kind: None,
+            shipping_charged_grosze: 0,
             })
             .unwrap();
 
@@ -905,7 +945,7 @@ mod tests {
             // 25000 - 10000 - 2500 - 1000 - 200 - 300 = 11000
             assert_eq!(detail.sale.result_grosze, 11_000);
             assert_eq!(detail.sale.instance_number, "75301.1");
-            assert_eq!(detail.sale.issue_number.as_deref(), Some("WZ 1/2024"));
+            assert_eq!(detail.sale.issue_number.as_deref(), Some("WZ 1/0/2024"));
             assert_eq!(detail.sale.customer_name.as_deref(), Some("Jan Kupujący"));
 
             let status: String = conn.query_row(
@@ -944,6 +984,8 @@ mod tests {
             extra_items: vec![],
             payment_method: None,
             shipping_method: None,
+            sale_kind: None,
+            shipping_charged_grosze: 0,
             })
             .unwrap();
             update_sale(conn, sale_id, &corrected)?;
@@ -955,7 +997,7 @@ mod tests {
             undo_sale(conn, sale_id)?;
             let undone = get_sale(conn, sale_id)?.expect("pr");
             assert!(undone.sale.reversed_at.is_some());
-            assert_eq!(undone.sale.reverse_number.as_deref(), Some("PR 1/2024"));
+            assert_eq!(undone.sale.reverse_number.as_deref(), Some("PR 1/0/2024"));
             let status_after: String = conn.query_row(
                 "SELECT status FROM inventory_items WHERE id = ?1",
                 [item_id],
@@ -978,13 +1020,13 @@ mod tests {
                 .unwrap();
             let sale_id = create_sale(conn, &first)?;
             let one = get_sale(conn, sale_id)?.expect("sale");
-            assert_eq!(one.sale.issue_number.as_deref(), Some("WZ 1/2026"));
+            assert_eq!(one.sale.issue_number.as_deref(), Some("WZ 1/0/2026"));
             undo_sale(conn, sale_id)?;
             let again = validate_sale_input(&sale_input(item_id, customer_id, "2026-03-01", 13_000))
                 .unwrap();
             let sale_id2 = create_sale(conn, &again)?;
             let two = get_sale(conn, sale_id2)?.expect("sale2");
-            assert_eq!(two.sale.issue_number.as_deref(), Some("WZ 2/2026"));
+            assert_eq!(two.sale.issue_number.as_deref(), Some("WZ 2/0/2026"));
             Ok(())
         })
         .unwrap();

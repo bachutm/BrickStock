@@ -15,8 +15,13 @@ import { takePhoneSaleCodes } from "../../lib/phoneSaleCode";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
 import { createSale, getSale, listSales, undoSale, updateSale } from "../../lib/salesApi";
-import { clearSaleDraft, loadSaleDraft, saveSaleDraft } from "../../lib/saleDraft";
-import { EMPTY_SELLER, getSellerProfile, type SellerProfile } from "../../lib/settingsApi";
+import {
+  deleteSaleDraft,
+  listSaleDrafts,
+  saveSaleDraft,
+  type PlannedSale,
+} from "../../lib/saleDraft";
+import { EMPTY_SELLER, getSalesChannels, getSellerProfile, type SellerProfile } from "../../lib/settingsApi";
 import { AddressFields } from "../../components/AddressFields";
 import { InstanceAppLink } from "../../components/InstanceAppLink";
 import { NameWarehouseLink } from "../../components/NameWarehouseLink";
@@ -48,6 +53,8 @@ type Draft = {
   extraPrices: Record<string, string>;
   payment: string;
   shippingMethod: string;
+  saleKind: string;
+  shippingCharged: string;
   customerId: string;
   customerName: string;
   nick: string;
@@ -78,6 +85,8 @@ const emptyDraft = (): Draft => ({
   extraPrices: {},
   payment: "",
   shippingMethod: "",
+  saleKind: "UNREGISTERED_ACTIVITY",
+  shippingCharged: "0",
   customerId: "",
   customerName: "",
   nick: "",
@@ -113,6 +122,8 @@ function draftFromSale(sale: SaleSummary, customer: CustomerView | null): Draft 
     extraPrices: {},
     payment: sale.paymentMethod ?? "",
     shippingMethod: sale.shippingMethod ?? "",
+    saleKind: sale.saleKind === "PRIVATE_ASSET" ? "PRIVATE_ASSET" : "UNREGISTERED_ACTIVITY",
+    shippingCharged: moneyText(sale.shippingChargedGrosze ?? 0),
     customerId: customer ? String(customer.id) : sale.customerId ? String(sale.customerId) : "",
     customerName: customer?.name ?? sale.customerName ?? "",
     nick: customer?.nick ?? "",
@@ -192,6 +203,8 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   const [saving, setSaving] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [saleStep, setSaleStep] = useState(0);
+  const [planned, setPlanned] = useState<PlannedSale<Draft>[]>([]);
+  const [plannedId, setPlannedId] = useState<string | null>(null);
   useEffect(() => {
     if (!active) setFormOpen(false);
   }, [active]);
@@ -215,6 +228,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   const [saleQuery, setSaleQuery] = useState("");
   const [docFilter, setDocFilter] = useState("");
   const [seller, setSeller] = useState<SellerProfile>(EMPTY_SELLER);
+  const [saleChannels, setSaleChannels] = useState<string[]>([]);
 
   const selected = useMemo(
     () => sellable.find((item) => String(item.id) === draft.inventoryItemId) ?? null,
@@ -259,12 +273,13 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [inStock, saleRows, customerRows, locationRows, sellerRow] = await Promise.all([
+      const [inStock, saleRows, customerRows, locationRows, sellerRow, channelRow] = await Promise.all([
         listInventory({ status: "IN_STOCK" }),
         listSales(500),
         listCustomers(),
         listLocations(),
         getSellerProfile(),
+        getSalesChannels(),
       ]);
       setSellable(
         [...inStock].sort((a, b) => a.instanceNumber.localeCompare(b.instanceNumber)),
@@ -274,6 +289,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       );
       setSales(saleRows);
       setSeller(sellerRow);
+      setSaleChannels(channelRow.channels);
       setCustomers(customerRows);
       setDraft((current) => {
         if (!current.customerId) return current;
@@ -309,20 +325,22 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   }, [load]);
   useDataReload(load);
 
-  useEffect(() => {
-    void loadSaleDraft<{ draft: Draft; saleStep: number }>().then((saved) => {
-      if (!saved?.draft) return;
-      setDraft(saved.draft);
-      setSaleStep(Math.min(1, saved.saleStep ?? 0));
-      setFormOpen(true);
-    });
+  const refreshPlanned = useCallback(async () => {
+    setPlanned(await listSaleDrafts<Draft>());
   }, []);
 
   useEffect(() => {
-    if (editing) return;
+    void refreshPlanned();
+  }, [refreshPlanned]);
+
+  useEffect(() => {
+    if (editing || !formOpen) return;
     if (!draft.inventoryItemId && !draft.customerName.trim() && draft.extraIds.length === 0) return;
-    void saveSaleDraft({ draft, saleStep });
-  }, [draft, saleStep, editing]);
+    void saveSaleDraft(draft, saleStep, plannedId).then((id) => {
+      setPlannedId((current) => current ?? id);
+      void refreshPlanned();
+    });
+  }, [draft, saleStep, editing, formOpen, plannedId, refreshPlanned]);
 
   function parseMoneyField(value: string, label: string): number | string {
     const parsed = parse(value.trim() || "0");
@@ -344,7 +362,8 @@ export function SalesPage({ active = true }: { active?: boolean }) {
     const shipping = parseMoneyField(source.shipping, field("field.shipping"));
     const packaging = parseMoneyField(source.packaging, field("field.packaging"));
     const other = parseMoneyField(source.other, field("field.otherCosts"));
-    for (const value of [salePrice, commission, shipping, packaging, other]) {
+    const shippingCharged = parseMoneyField(source.shippingCharged, t("field.buyerShipping"));
+    for (const value of [salePrice, commission, shipping, packaging, other, shippingCharged]) {
       if (typeof value === "string") return value;
     }
     const extraItems: { inventoryItemId: number; salePriceGrosze: number }[] = [];
@@ -368,6 +387,8 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       extraItems,
       paymentMethod: source.payment.trim() || null,
       shippingMethod: source.shippingMethod.trim() || null,
+      saleKind: source.saleKind,
+      shippingChargedGrosze: shippingCharged as number,
       customerId,
       customer: source.customerName.trim()
         ? {
@@ -439,7 +460,8 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       setDraft(emptyDraft());
       setItemQuery("");
       setFormOpen(false);
-      void clearSaleDraft();
+      if (plannedId) void deleteSaleDraft(plannedId).then(() => refreshPlanned());
+      setPlannedId(null);
       setPreview(created);
       setPreviewKind("wz");
       setMessage(
@@ -486,7 +508,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
     setDraft(emptyDraft());
     setItemQuery("");
     setSaleStep(0);
-    void clearSaleDraft();
+    setPlannedId(null);
   }
 
   function goNext(event: MouseEvent<HTMLButtonElement>) {
@@ -692,6 +714,8 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             if (formOpen) setFormOpen(false);
             else {
               setSaleStep(0);
+              setPlannedId(null);
+              setDraft(emptyDraft());
               setFormOpen(true);
             }
           }}
@@ -1016,12 +1040,30 @@ export function SalesPage({ active = true }: { active?: boolean }) {
           />
         </Field>
         <Field label={t("field.channel")}>
-          <input
-            className="app-input"
-            value={draft.channel}
-            onChange={(e) => setDraft({ ...draft, channel: e.target.value })}
-            placeholder="Allegro / OLX / prywatnie"
-          />
+          {saleChannels.length > 0 ? (
+            <select
+              className="app-input"
+              value={draft.channel}
+              onChange={(e) => setDraft({ ...draft, channel: e.target.value })}
+            >
+              <option value="">{t("common.none")}</option>
+              {saleChannels.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+              {draft.channel && !saleChannels.includes(draft.channel) ? (
+                <option value={draft.channel}>{draft.channel}</option>
+              ) : null}
+            </select>
+          ) : (
+            <input
+              className="app-input"
+              value={draft.channel}
+              onChange={(e) => setDraft({ ...draft, channel: e.target.value })}
+              placeholder="Allegro / OLX / prywatnie"
+            />
+          )}
         </Field>
         <Field label={t("field.payment")}>
           <input
@@ -1045,6 +1087,26 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             value={draft.commission}
             onChange={(e) =>
               setDraft({ ...draft, commission: limitMoneyDraft(e.target.value) })
+            }
+            maxLength={MONEY_INPUT_MAX_LEN}
+          />
+        </Field>
+        <Field label={t("field.saleKind")}>
+          <select
+            className="app-input"
+            value={draft.saleKind}
+            onChange={(e) => setDraft({ ...draft, saleKind: e.target.value })}
+          >
+            <option value="UNREGISTERED_ACTIVITY">{t("sale.kind.dn")}</option>
+            <option value="PRIVATE_ASSET">{t("sale.kind.private")}</option>
+          </select>
+        </Field>
+        <Field label={t("field.buyerShipping")}>
+          <input
+            className="app-input"
+            value={draft.shippingCharged}
+            onChange={(e) =>
+              setDraft({ ...draft, shippingCharged: limitMoneyDraft(e.target.value) })
             }
             maxLength={MONEY_INPUT_MAX_LEN}
           />
@@ -1121,7 +1183,11 @@ export function SalesPage({ active = true }: { active?: boolean }) {
               className="app-btn app-btn-secondary"
               disabled={saving}
               onClick={() => {
-                void saveSaleDraft({ draft, saleStep }).then(() => setMessage(t("msg.draftSaved")));
+                void saveSaleDraft(draft, saleStep, plannedId).then((id) => {
+                  setPlannedId(id);
+                  void refreshPlanned();
+                  setMessage(t("msg.draftSaved"));
+                });
               }}
             >
               {t("common.save")}
@@ -1131,6 +1197,61 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       </form>
         ) : null}
       </div>
+
+      <section className="app-card p-4">
+        <h3 className="mb-3 font-medium">{t("sales.plannedTitle")}</h3>
+        {planned.length === 0 ? (
+          <p className="app-muted text-sm">{t("sales.plannedEmpty")}</p>
+        ) : (
+          <ul className="space-y-2 text-sm">
+            {planned.map((row) => {
+              const item = sellable.find((entry) => String(entry.id) === row.draft.inventoryItemId);
+              return (
+                <li
+                  key={row.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] px-3 py-2"
+                >
+                  <span>
+                    {row.draft.saleDate} · {item?.instanceNumber ?? "—"} ·{" "}
+                    {row.draft.customerName.trim() || "—"} · {row.draft.salePrice || "—"}
+                  </span>
+                  <span className="flex gap-2">
+                    <button
+                      type="button"
+                      className="text-[var(--accent)] hover:underline"
+                      onClick={() => {
+                        setEditing(null);
+                        setDraft(row.draft);
+                        setSaleStep(Math.min(1, row.saleStep ?? 0));
+                        setPlannedId(row.id);
+                        setFormOpen(true);
+                      }}
+                    >
+                      {t("sales.plannedOpen")}
+                    </button>
+                    <button
+                      type="button"
+                      className="text-[var(--danger)] hover:underline"
+                      onClick={() => {
+                        void deleteSaleDraft(row.id).then(() => {
+                          if (plannedId === row.id) {
+                            setFormOpen(false);
+                            setPlannedId(null);
+                            setDraft(emptyDraft());
+                          }
+                          void refreshPlanned();
+                        });
+                      }}
+                    >
+                      {t("sales.plannedDelete")}
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       {preview ? (
         <PaperPreview

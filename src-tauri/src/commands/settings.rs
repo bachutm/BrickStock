@@ -6,7 +6,7 @@ use crate::services::external_api::{
 };
 use crate::services::settings::{
     self, BrickLinkAccount, BrickOwlAccount, ConnectedAccountsStatus, KlockoradarAccount,
-    RebrickableAccount, SellerProfile,
+    RebrickableAccount, SalesChannels, SellerProfile,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -375,6 +375,19 @@ pub fn set_seller_profile(
     profile: SellerProfile,
 ) -> Result<SellerProfile, CommandError> {
     Ok(settings::set_seller_profile(&db, profile)?)
+}
+
+#[tauri::command]
+pub fn get_sales_channels(db: State<'_, Database>) -> Result<SalesChannels, CommandError> {
+    Ok(settings::get_sales_channels(&db)?)
+}
+
+#[tauri::command]
+pub fn set_sales_channels(
+    db: State<'_, Database>,
+    input: SalesChannels,
+) -> Result<SalesChannels, CommandError> {
+    Ok(settings::set_sales_channels(&db, input)?)
 }
 
 fn join_api<T, E: std::fmt::Display>(

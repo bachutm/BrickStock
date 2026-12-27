@@ -73,7 +73,7 @@ import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { CURRENCIES, currencySuffix, type Currency } from "../../lib/money";
-import { notifyDataChanged } from "../../lib/dataEvents";
+import { notifyDataChanged, useDataReload } from "../../lib/dataEvents";
 import {
   addMinifigsFromSets,
   fetchCatalogPhotosForSkus,
@@ -81,7 +81,11 @@ import {
   FX_INTERVALS,
   EMPTY_SELLER,
   getSellerProfile,
+  getSalesChannels,
+  setSalesChannels,
   setSellerProfile,
+  SALES_CHANNEL_PROPOSALS,
+  type SalesChannels,
   type SellerProfile,
 } from "../../lib/settingsApi";
 import {
@@ -204,6 +208,12 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
   const [launchFetch, setLaunchFetch] = useState(() => loadLaunchFetch());
   const [apiCap, setApiCap] = useState(100);
   const [accCfg, setAccCfg] = useState<AccountingConfig | null>(null);
+  const [salesChannels, setSalesChannelsState] = useState<SalesChannels>({
+    decided: false,
+    channels: [],
+    rejected: [],
+  });
+  const [channelDraft, setChannelDraft] = useState("");
   const [accounts, setAccounts] = useState<ConnectedAccountsStatus | null>(null);
   const [backupPage, setBackupPage] = useState(0);
   const [backupPageSize, setBackupPageSize] = useState(() => {
@@ -227,7 +237,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
 
   const load = useCallback(async () => {
     try {
-      const [dataPaths, localBackups, appFileRows, locationRows, hasPassword, accountStatus, accounting, sellerRow, keep, hint] =
+      const [dataPaths, localBackups, appFileRows, locationRows, hasPassword, accountStatus, accounting, sellerRow, keep, hint, channelRow] =
         await Promise.all([
           fetchDataPaths(),
           listLocalBackups(),
@@ -239,6 +249,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
           getSellerProfile(),
           getBackupKeep(),
           getResetHintQuestion(),
+          getSalesChannels(),
         ]);
       setPaths(dataPaths);
       setBackups(localBackups);
@@ -253,6 +264,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       setSeller({ ...EMPTY_SELLER, ...sellerRow });
       setBackupKeepState(keep);
       setSavedHint(hint);
+      setSalesChannelsState(channelRow);
       setApiCap(await getApiQuotaCap());
       setError(null);
     } catch (err) {
@@ -263,6 +275,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
   useEffect(() => {
     void load();
   }, [load]);
+  useDataReload(load);
 
   useEffect(() => {
     if (!preview) return;
@@ -1502,9 +1515,124 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
         ) : null}
         {fxError ? <p className="app-error mt-2">{fxError}</p> : null}
       </SettingsFold>
+
+      <div className="md:col-span-3">
+      <SettingsFold title={t("settings.channels")}>
+        <p className="app-muted text-sm">{t("settings.channelsHint")}</p>
+        <div className="mt-3 flex flex-col gap-2">
+          {SALES_CHANNEL_PROPOSALS.filter(
+            (name) =>
+              !salesChannels.channels.some((row) => row.toLowerCase() === name.toLowerCase()) &&
+              !salesChannels.rejected.some((row) => row.toLowerCase() === name.toLowerCase()),
+          ).map((name) => (
+            <div key={name} className="flex items-center justify-between gap-2 text-sm">
+              <span>{name}</span>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary px-2"
+                  title={t("settings.channelYes")}
+                  aria-label={t("settings.channelYes")}
+                  onClick={() => {
+                    void setSalesChannels({
+                      decided: true,
+                      channels: [...salesChannels.channels, name],
+                      rejected: salesChannels.rejected,
+                    })
+                      .then((next) => {
+                        setSalesChannelsState(next);
+                        notifyDataChanged();
+                      })
+                      .catch((err) => setError(errorMessage(err)));
+                  }}
+                >
+                  ✓
+                </button>
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary px-2"
+                  title={t("settings.channelNo")}
+                  aria-label={t("settings.channelNo")}
+                  onClick={() => {
+                    void setSalesChannels({
+                      decided: true,
+                      channels: salesChannels.channels,
+                      rejected: [...salesChannels.rejected, name],
+                    })
+                      .then((next) => {
+                        setSalesChannelsState(next);
+                        notifyDataChanged();
+                      })
+                      .catch((err) => setError(errorMessage(err)));
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          ))}
+          {salesChannels.channels.map((name) => (
+            <div key={name} className="flex items-center justify-between gap-2 text-sm">
+              <span>{name}</span>
+              <button
+                type="button"
+                className="app-btn app-btn-secondary px-2"
+                onClick={() => {
+                  void setSalesChannels({
+                    decided: true,
+                    channels: salesChannels.channels.filter((row) => row !== name),
+                    rejected: salesChannels.rejected,
+                  })
+                    .then((next) => {
+                      setSalesChannelsState(next);
+                      notifyDataChanged();
+                    })
+                    .catch((err) => setError(errorMessage(err)));
+                }}
+              >
+                {t("common.delete")}
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="mt-3 flex max-w-md gap-2">
+          <input
+            className="app-input"
+            value={channelDraft}
+            maxLength={40}
+            placeholder={t("settings.channelAdd")}
+            onChange={(e) => setChannelDraft(e.target.value)}
+          />
+          <button
+            type="button"
+            className="app-btn app-btn-secondary"
+            disabled={channelDraft.trim().length === 0}
+            onClick={() => {
+              const name = channelDraft.trim();
+              void setSalesChannels({
+                decided: true,
+                channels: [...salesChannels.channels, name],
+                rejected: salesChannels.rejected.filter(
+                  (row) => row.toLowerCase() !== name.toLowerCase(),
+                ),
+              })
+                .then((next) => {
+                  setSalesChannelsState(next);
+                  setChannelDraft("");
+                  notifyDataChanged();
+                })
+                .catch((err) => setError(errorMessage(err)));
+            }}
+          >
+            {t("common.add")}
+          </button>
+        </div>
+      </SettingsFold>
+      </div>
       </div>
 
       <div className={settingsTab === "catalog" ? "flex flex-col gap-6" : "hidden"}>
+      <div className="grid gap-6 md:grid-cols-2">
       <SettingsFold title={t("settings.launchFetch")}>
         <p className="app-muted text-sm">{t("settings.launchFetchHint")}</p>
         <label className="mt-3 flex items-center gap-2 text-sm">
@@ -1629,6 +1757,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
           </select>
         </label>
       </SettingsFold>
+      </div>
 
       <AccountsConnectSection onChanged={refreshAccounts} />
 
@@ -1643,6 +1772,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
         </button>
       ) : null}
 
+      <div className="grid gap-6 md:grid-cols-3">
       <ExchangeSection
         title="KlockoRadar"
         hint={t("settings.hintKr")}
@@ -1690,6 +1820,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
           <MinifigsImportToggle checked={rbAddMinifigs} onChange={setRbAddMinifigs} />
         }
       />
+      </div>
 
       {preview ? (
         <section ref={previewSectionRef} className="flex flex-col gap-3">

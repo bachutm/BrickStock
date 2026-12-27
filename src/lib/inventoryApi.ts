@@ -16,6 +16,7 @@ export type InventoryListArgs = {
   productId?: number | null;
   locationId?: number | null;
   productType?: string;
+  series?: string;
   conditionLabel?: string;
   hasPhotos?: boolean | null;
   sortBy?: string;
@@ -38,6 +39,7 @@ export async function listInventory(args: InventoryListArgs = {}): Promise<Inven
       productId: args.productId ?? null,
       locationId: args.locationId ?? null,
       productType: args.productType || null,
+      series: args.series || null,
       conditionLabel: args.conditionLabel || null,
       hasPhotos: args.hasPhotos ?? null,
       sortBy: args.sortBy ?? "instance_number",

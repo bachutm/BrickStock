@@ -6,6 +6,7 @@ import {
 } from "../lib/inventoryApi";
 import { catalogSrc } from "../lib/catalogSrc";
 import { fileSrc } from "../lib/fileSrc";
+import { THUMB_PLACEHOLDER } from "../lib/thumbPlaceholder";
 
 type Props = {
   inventoryItemId: number;
@@ -37,15 +38,25 @@ export function StockPhotoThumb({
   }, [inventoryItemId, productImagePath, productSku, photoCount]);
 
   const loadCatalogFallback = useCallback(async (): Promise<string | null> => {
-    if (!productSku) return fileSrc(productImagePath);
+    if (!productSku) {
+      const file = fileSrc(productImagePath);
+      setSkuSrc(file);
+      return file;
+    }
     try {
       const catalog = await readCatalogImage(productSku);
-      if (!catalog) return fileSrc(productImagePath);
+      if (!catalog) {
+        const file = fileSrc(productImagePath);
+        setSkuSrc(file);
+        return file;
+      }
       const src = `data:${catalog.mimeType};base64,${catalog.dataBase64}`;
       setSkuSrc(src);
       return src;
     } catch {
-      return fileSrc(productImagePath);
+      const file = fileSrc(productImagePath);
+      setSkuSrc(file);
+      return file;
     }
   }, [productImagePath, productSku]);
 
@@ -69,7 +80,7 @@ export function StockPhotoThumb({
 
   async function onClick(event: MouseEvent) {
     event.stopPropagation();
-    let catalog = skuSrc;
+    let catalog = skuSrc && skuSrc !== THUMB_PLACEHOLDER ? skuSrc : null;
     if (!catalog && productSku) {
       catalog = await loadCatalogFallback();
     }
@@ -97,18 +108,7 @@ export function StockPhotoThumb({
   const slides: string[] = [];
   if (skuSrc) slides.push(skuSrc);
   slides.push(...userSrcs);
-  const current = slides[Math.min(index, Math.max(slides.length - 1, 0))];
-
-  if (!current) {
-    if (!productImagePath && !productSku && photoCount < 1) {
-      return <span className="stock-thumb stock-thumb-empty" aria-hidden />;
-    }
-    return (
-      <button type="button" className="stock-thumb-btn" onClick={(e) => void onClick(e)}>
-        <span className="stock-thumb stock-thumb-empty" aria-hidden />
-      </button>
-    );
-  }
+  const current = slides[Math.min(index, Math.max(slides.length - 1, 0))] ?? THUMB_PLACEHOLDER;
 
   return (
     <button type="button" className="stock-thumb-btn" onClick={(e) => void onClick(e)}>
@@ -117,8 +117,13 @@ export function StockPhotoThumb({
         alt=""
         className="stock-thumb"
         onError={() => {
-          if (skuSrc?.startsWith("data:")) return;
-          void loadCatalogFallback();
+          if (skuSrc === THUMB_PLACEHOLDER || skuSrc?.startsWith("data:")) {
+            setSkuSrc(THUMB_PLACEHOLDER);
+            return;
+          }
+          void loadCatalogFallback().then((src) => {
+            if (!src) setSkuSrc(THUMB_PLACEHOLDER);
+          });
         }}
       />
     </button>

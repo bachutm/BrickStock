@@ -206,6 +206,8 @@ fn sale_input(item_id: i64, date: &str, price: i64) -> SaleInput {
         extra_items: vec![],
         payment_method: None,
         shipping_method: None,
+        sale_kind: None,
+        shipping_charged_grosze: 0,
     }
 }
 

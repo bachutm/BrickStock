@@ -24,6 +24,10 @@ import { formatBusyEta } from "../../lib/apiProgress";
 import { createReceipt, type ReceiptLine } from "../../lib/receiptsApi";
 import { clearReceiptDraft, loadReceiptDraft, saveReceiptDraft } from "../../lib/receiptDraft";
 import { printReceiptDocument, receiptDocumentHtml, type ReceiptPrintInput } from "./printReceipt";
+import { csvImportDocumentBody, csvImportDocumentHtml, visibleCsvNotes } from "../../lib/csvImportDoc";
+import { printHtmlDocument } from "../../lib/printDoc";
+import { catalogSrc } from "../../lib/catalogSrc";
+import { conditionDisplay } from "../../lib/condition";
 import { PaperPreview } from "../../components/PaperPreview";
 import { lookupSetMinifigs } from "../../lib/settingsApi";
 import type { Location } from "../../types/location";
@@ -985,9 +989,9 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
       {detail ? (
         <PaperPreview
           title={receiptPrintInput(detail, t, format).title}
-          html={receiptDocumentHtml(receiptPrintInput(detail, t, format))}
+          html={purchasePreviewHtml(detail, t, format)}
           printLabel={t("receipts.print")}
-          onPrint={() => printReceiptDocument(receiptPrintInput(detail, t, format))}
+          onPrint={() => printPurchasePreview(detail, t, format)}
           onClose={() => setDetail(null)}
         />
       ) : null}
@@ -1068,7 +1072,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
                       className="text-[var(--accent)] hover:underline"
                       onClick={() =>
                         void getPurchase(row.id)
-                          .then((purchase) => printReceiptDocument(receiptPrintInput(purchase, t, format)))
+                          .then((purchase) => printPurchasePreview(purchase, t, format))
                           .catch((err) => setError(errorMessage(err)))
                       }
                     >
@@ -1154,21 +1158,60 @@ function receiptPrintInput(
     meta: [
       detail.locationName ? `${t("field.warehouse")}: ${detail.locationName}` : "",
       `${t("field.delivery")}: ${format(detail.purchase.extraCostsGrosze)}`,
-      detail.purchase.notes ? `${t("field.notes")}: ${detail.purchase.notes}` : "",
-      ...detail.items
-        .map((item) => item.conditionLabel)
-        .filter((value, index, all) => value && all.indexOf(value) === index)
-        .map((value) => `${t("field.condition")}: ${value}`),
+      visibleCsvNotes(detail.purchase.notes)
+        ? `${t("field.notes")}: ${visibleCsvNotes(detail.purchase.notes)}`
+        : "",
     ]
       .filter(Boolean)
       .join(" · "),
     lines: detail.items.map((item) => ({
       sku: item.productSku,
       instance: item.instanceNumber || "—",
-      name: item.conditionLabel ? `${item.productName} · ${item.conditionLabel}` : item.productName,
+      name: item.conditionLabel
+        ? `${item.productName} · ${conditionDisplay(item.conditionLabel, t)}`
+        : item.productName,
       price: format(item.unitCostGrosze),
     })),
   };
+}
+
+function isCsvPurchase(orderNumber: string | null | undefined): boolean {
+  const raw = (orderNumber ?? "").trim();
+  return /^(CSV|XML)\b/i.test(raw) || /^IMPORT-/i.test(raw);
+}
+
+function purchaseImages(detail: PurchaseDetail): Record<string, string> {
+  const images: Record<string, string> = {};
+  for (const item of detail.items) {
+    const src = catalogSrc(item.productSku);
+    if (src) images[item.productSku] = src;
+  }
+  return images;
+}
+
+function purchasePreviewHtml(
+  detail: PurchaseDetail,
+  t: (key: MessageKey, vars?: Record<string, string | number>) => string,
+  format: (grosze: number) => string,
+): string {
+  const title = receiptPrintInput(detail, t, format).title;
+  if (isCsvPurchase(detail.purchase.orderNumber)) {
+    return csvImportDocumentHtml(detail, title, t, format, purchaseImages(detail));
+  }
+  return receiptDocumentHtml(receiptPrintInput(detail, t, format));
+}
+
+function printPurchasePreview(
+  detail: PurchaseDetail,
+  t: (key: MessageKey, vars?: Record<string, string | number>) => string,
+  format: (grosze: number) => string,
+): void {
+  if (isCsvPurchase(detail.purchase.orderNumber)) {
+    const title = receiptPrintInput(detail, t, format).title;
+    printHtmlDocument(title, csvImportDocumentBody(detail, title, t, format, purchaseImages(detail)));
+    return;
+  }
+  printReceiptDocument(receiptPrintInput(detail, t, format));
 }
 
 function receiptDocLabel(orderNumber: string | null | undefined, id: number): string {

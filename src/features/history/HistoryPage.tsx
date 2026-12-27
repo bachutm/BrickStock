@@ -8,8 +8,9 @@ import { useI18n } from "../../i18n";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { errorMessage } from "../../lib/api";
 import { useDataReload } from "../../lib/dataEvents";
-import { csvImportDocumentBody } from "../../lib/csvImportDoc";
-import { readCatalogImage } from "../../lib/inventoryApi";
+import { csvImportDocumentBody, visibleCsvNotes } from "../../lib/csvImportDoc";
+import { conditionDisplay } from "../../lib/condition";
+import { catalogSrc } from "../../lib/catalogSrc";
 import { listCsvImports, undoCsvImport } from "../../lib/importApi";
 import {
   EMPTY_SELLER,
@@ -146,17 +147,10 @@ export function HistoryPage() {
     try {
       const purchase = await getPurchase(purchaseId);
       const images: Record<string, string> = {};
-      const skus = [...new Set(purchase.items.map((item) => item.productSku))];
-      await Promise.all(
-        skus.map(async (sku) => {
-          try {
-            const catalog = await readCatalogImage(sku);
-            if (catalog) images[sku] = `data:${catalog.mimeType};base64,${catalog.dataBase64}`;
-          } catch {
-            /* brak grafiki zostaje pustą komórką */
-          }
-        }),
-      );
+      for (const item of purchase.items) {
+        const src = catalogSrc(item.productSku);
+        if (src) images[item.productSku] = src;
+      }
       const body = csvImportDocumentBody(purchase, title, t, format, images);
       setCsvDoc({
         title,
@@ -390,7 +384,7 @@ export function HistoryPage() {
               className="app-btn app-btn-secondary"
               onClick={() => setPriceDoc(doc)}
             >
-              {doc.docNumber.replace(/^KC\s+/i, `${t("move.priceAdjust")} `)}
+              {priceDocChip(doc, format, t)}
             </button>
           ))}
         </div>
@@ -402,7 +396,7 @@ export function HistoryPage() {
               <div className="confirm-dialog" role="dialog" style={{ width: "min(40rem, 92vw)" }}>
                 <div className="flex items-start justify-between gap-3">
                   <h3 className="confirm-title">
-                    {priceDoc.docNumber.replace(/^KC\s+/i, `${t("move.priceAdjust")} `)}
+                    {priceDocChip(priceDoc, format, t)}
                   </h3>
                   <button
                     type="button"
@@ -701,6 +695,14 @@ async function historyDocHtml(
     );
   }
   if (doc.purchase) {
+    if (isCsvPurchase(doc.purchase.purchase.orderNumber)) {
+      const images: Record<string, string> = {};
+      for (const item of doc.purchase.items) {
+        const src = catalogSrc(item.productSku);
+        if (src) images[item.productSku] = src;
+      }
+      return htmlDocument(doc.label, csvImportDocumentBody(doc.purchase, doc.label, t, format, images));
+    }
     return receiptDocumentHtml({
       title: doc.label,
       date: formatDate(doc.purchase.purchase.purchaseDate),
@@ -714,14 +716,18 @@ async function historyDocHtml(
       meta: [
         doc.purchase.locationName ? `${t("field.warehouse")}: ${doc.purchase.locationName}` : "",
         `${t("field.delivery")}: ${format(doc.purchase.purchase.extraCostsGrosze)}`,
-        doc.purchase.purchase.notes ? `${t("field.notes")}: ${doc.purchase.purchase.notes}` : "",
+        visibleCsvNotes(doc.purchase.purchase.notes)
+          ? `${t("field.notes")}: ${visibleCsvNotes(doc.purchase.purchase.notes)}`
+          : "",
       ]
         .filter(Boolean)
         .join(" · "),
       lines: doc.purchase.items.map((item) => ({
         sku: item.productSku,
         instance: item.instanceNumber || "—",
-        name: item.conditionLabel ? `${item.productName} · ${item.conditionLabel}` : item.productName,
+        name: item.conditionLabel
+          ? `${item.productName} · ${conditionDisplay(item.conditionLabel, t)}`
+          : item.productName,
         price: format(item.unitCostGrosze),
       })),
     });
@@ -819,6 +825,15 @@ async function printHistoryDoc(
     return;
   }
   if (doc.purchase) {
+    if (isCsvPurchase(doc.purchase.purchase.orderNumber)) {
+      const images: Record<string, string> = {};
+      for (const item of doc.purchase.items) {
+        const src = catalogSrc(item.productSku);
+        if (src) images[item.productSku] = src;
+      }
+      printHtmlDocument(doc.label, csvImportDocumentBody(doc.purchase, doc.label, t, format, images));
+      return;
+    }
     printReceiptDocument({
       title: doc.label,
       date: formatDate(doc.purchase.purchase.purchaseDate),
@@ -832,14 +847,18 @@ async function printHistoryDoc(
       meta: [
         doc.purchase.locationName ? `${t("field.warehouse")}: ${doc.purchase.locationName}` : "",
         `${t("field.delivery")}: ${format(doc.purchase.purchase.extraCostsGrosze)}`,
-        doc.purchase.purchase.notes ? `${t("field.notes")}: ${doc.purchase.purchase.notes}` : "",
+        visibleCsvNotes(doc.purchase.purchase.notes)
+          ? `${t("field.notes")}: ${visibleCsvNotes(doc.purchase.purchase.notes)}`
+          : "",
       ]
         .filter(Boolean)
         .join(" · "),
       lines: doc.purchase.items.map((item) => ({
         sku: item.productSku,
         instance: item.instanceNumber || "—",
-        name: item.conditionLabel ? `${item.productName} · ${item.conditionLabel}` : item.productName,
+        name: item.conditionLabel
+          ? `${item.productName} · ${conditionDisplay(item.conditionLabel, t)}`
+          : item.productName,
         price: format(item.unitCostGrosze),
       })),
     });
@@ -921,6 +940,29 @@ async function printHistoryDoc(
       <tbody>${rows}</tbody>
     </table>`,
   );
+}
+
+function priceDocChip(
+  doc: PriceCorrectionDoc,
+  format: (grosze: number) => string,
+  t: (key: "move.priceAdjust") => string,
+): string {
+  const number = doc.docNumber.replace(/^KC\s+/i, `${t("move.priceAdjust")} `);
+  try {
+    const lines = JSON.parse(doc.linesJson) as PriceChangeLine[];
+    const first = lines[0];
+    if (!first) return number;
+    const before = first.beforeGrosze != null ? format(first.beforeGrosze) : "—";
+    const after = first.afterGrosze != null ? format(first.afterGrosze) : "—";
+    return `${number} · ${before} → ${after}`;
+  } catch {
+    return number;
+  }
+}
+
+function isCsvPurchase(orderNumber: string | null | undefined): boolean {
+  const raw = (orderNumber ?? "").trim();
+  return /^(CSV|XML|IMPORT-)\b/i.test(raw) || /^IMPORT-/i.test(raw);
 }
 
 function formatTimestamp(value: string): string {

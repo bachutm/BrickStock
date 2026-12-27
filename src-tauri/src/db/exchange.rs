@@ -835,7 +835,16 @@ fn finalize_import(
         return Ok(());
     }
     let purchase_date = crate::db::today_iso();
-    let order_number = crate::db::allocate_doc_number(conn, doc_kind, &purchase_date)?;
+    let location_id = created_item_ids.first().and_then(|(_, item_id, _)| {
+        conn.query_row(
+            "SELECT location_id FROM inventory_items WHERE id = ?1",
+            [*item_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .ok()
+        .flatten()
+    });
+    let order_number = crate::db::allocate_doc_number_at(conn, doc_kind, &purchase_date, location_id)?;
     let ids = result
         .created_product_ids
         .iter()

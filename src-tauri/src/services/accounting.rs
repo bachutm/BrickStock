@@ -3,7 +3,7 @@ use crate::db::{
         self, AccountingConfig, AccountingConfigPatch, AccountingCostInput, AccountingCostRow,
         AccountingDashboard, AccountingDocInput, AccountingDocRow, AccountingPurchasePatch,
         AccountingPurchaseRow, AccountingSalePatch, AccountingSaleRow, AccountingAuditRow,
-        ActivityLimit, ActivityLimitInput, Pit36Report, PriceSimInput, ProfitabilityRow,
+        ActivityLimit, ActivityLimitInput, Pit36Report, PriceSimInput, ProfitabilityRow, TaxReport,
     },
     Database, DbError,
 };
@@ -210,6 +210,25 @@ pub fn add_doc(
 
 pub fn delete_doc(db: &Database, id: i64) -> Result<(), AccountingServiceError> {
     Ok(db.with_conn(|conn| accounting::delete_doc(conn, id))?)
+}
+
+pub fn tax_report(db: &Database, year: i32) -> Result<TaxReport, AccountingServiceError> {
+    Ok(db.with_conn(|conn| accounting::tax_report(conn, year))?)
+}
+
+pub fn add_other_income(
+    db: &Database,
+    income_date: String,
+    amount_grosze: i64,
+    description: Option<String>,
+) -> Result<i64, AccountingServiceError> {
+    Ok(db.with_conn(|conn| {
+        accounting::add_other_income(conn, &income_date, amount_grosze, description.as_deref())
+    })?)
+}
+
+pub fn set_vat_status(db: &Database, status: String) -> Result<String, AccountingServiceError> {
+    Ok(db.with_conn(|conn| accounting::set_vat_status(conn, &status))?)
 }
 
 pub fn list_audit(

@@ -21,13 +21,16 @@ import { notifyDataChanged, useDataReload } from "../../lib/dataEvents";
 import { listInventory } from "../../lib/inventoryApi";
 import { enqueueFetchBatch } from "../../lib/fetchQueue";
 import { fetchCatalogPhotosForSkus, fetchImportMinifigSkus } from "../../lib/settingsApi";
+import { loadDownloadAt } from "../../lib/downloadStamp";
+import { formatDateTime } from "../../lib/date";
 import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
-import type { InventoryItem, InventoryStatus } from "../../types/inventory";
+import type { InventoryItem } from "../../types/inventory";
 import { statusLabelKey } from "../../types/inventory";
+import { ITEM_CONDITIONS, type ItemCondition } from "../../lib/condition";
 import type { Location } from "../../types/location";
-import { conditionStatusKey } from "../../lib/condition";
+import { conditionDisplay } from "../../lib/condition";
 import { customProductTypeName, productTypeLabelKey } from "../../types/product";
 import {
   builtinProductTypeOptions,
@@ -44,10 +47,12 @@ export function StockPage() {
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [query, setQuery] = useState("");
   const [queryDebounced, setQueryDebounced] = useState("");
-  const [statusFilter, setStatusFilter] = useState<InventoryStatus | "">("");
   const [locationFilter, setLocationFilter] = useState("");
   const [productTypeFilter, setProductTypeFilter] = useState("");
-  const [conditionFilter, setConditionFilter] = useState("");
+  const [seriesFilter, setSeriesFilter] = useState("");
+  const [seriesOptions, setSeriesOptions] = useState<string[]>([]);
+  const [conditionFilters, setConditionFilters] = useState<ItemCondition[]>([]);
+  const conditionFilter = conditionFilters.join(",");
   const [photosFilter, setPhotosFilter] = useState("");
   const [sortBy, setSortBy] = useState("instance_number");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
@@ -64,6 +69,8 @@ export function StockPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchingPhotos, setFetchingPhotos] = useState(false);
+  const [photosAt, setPhotosAt] = useState(() => loadDownloadAt("photos"));
+  const [minifigsAt, setMinifigsAt] = useState(() => loadDownloadAt("minifigs"));
   const [page, setPage] = useState(0);
   const { ref: tableRef, pageSize } = useFitPage(0, 56);
   const [typeOptions, setTypeOptions] = useState<
@@ -102,9 +109,10 @@ export function StockPage() {
         listLocations(),
         listInventory({
           query: queryDebounced,
-          status: statusFilter,
+          status: "IN_STOCK",
           locationId: locationFilter ? Number(locationFilter) : null,
           productType: productTypeFilter,
+          series: seriesFilter,
           conditionLabel: conditionFilter,
           hasPhotos,
           sortBy,
@@ -121,9 +129,9 @@ export function StockPage() {
     }
   }, [
     queryDebounced,
-    statusFilter,
     locationFilter,
     productTypeFilter,
+    seriesFilter,
     conditionFilter,
     photosFilter,
     sortBy,
@@ -139,6 +147,24 @@ export function StockPage() {
     void load();
   }, [load]);
   useDataReload(load);
+
+  useEffect(() => {
+    let alive = true;
+    void listInventory({
+      status: "IN_STOCK",
+      locationId: locationFilter ? Number(locationFilter) : null,
+    })
+      .then((rows) => {
+        if (!alive) return;
+        const next = [...new Set(rows.map((row) => row.productSeries?.trim()).filter(Boolean))] as string[];
+        next.sort((a, b) => a.localeCompare(b));
+        setSeriesOptions(next);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [locationFilter]);
 
   function toggleSort(column: string) {
     if (sortBy === column) {
@@ -177,19 +203,6 @@ export function StockPage() {
         ],
       },
       {
-        id: "status",
-        pinned: true,
-        label: t("field.status"),
-        value: statusFilter,
-        onChange: (value: string) => setStatusFilter(value as InventoryStatus | ""),
-        options: [
-          { value: "", label: `${t("common.all")} ${t("field.status").toLowerCase()}` },
-          { value: "IN_STOCK", label: t("reports.inWarehouse") },
-          { value: "SOLD", label: t("dash.sold") },
-          { value: "MISSING", label: t("status.missing") },
-        ],
-      },
-      {
         id: "type",
         pinned: true,
         label: t("field.type"),
@@ -198,18 +211,14 @@ export function StockPage() {
         options: [{ value: "", label: t("type.all") }, ...typeOptions],
       },
       {
-        id: "condition",
+        id: "series",
         pinned: true,
-        label: t("field.condition"),
-        value: conditionFilter,
-        onChange: setConditionFilter,
+        label: t("field.series"),
+        value: seriesFilter,
+        onChange: setSeriesFilter,
         options: [
-          { value: "", label: t("stock.allConditions") },
-          { value: "New", label: t("status.new") },
-          { value: "Used", label: t("status.used") },
-          { value: "Sealed", label: t("status.sealed") },
-          { value: "Complete", label: t("status.complete") },
-          { value: "Incomplete", label: t("status.incomplete") },
+          { value: "", label: t("stock.allSeries") },
+          ...seriesOptions.map((series) => ({ value: series, label: series })),
         ],
       },
       {
@@ -258,9 +267,9 @@ export function StockPage() {
       t,
       locations,
       locationFilter,
-      statusFilter,
       productTypeFilter,
-      conditionFilter,
+      seriesFilter,
+      seriesOptions,
       photosFilter,
       sortBy,
       sortDir,
@@ -293,6 +302,7 @@ export function StockPage() {
         return;
       }
       setMessage(t("stock.fetchPhotosOk", { count: n }));
+      setPhotosAt(loadDownloadAt("photos"));
       setError(null);
       notifyDataChanged();
       await load();
@@ -322,6 +332,7 @@ export function StockPage() {
         return;
       }
       setMessage(t("stock.fetchMinifigSkuOk", { count: n }));
+      setMinifigsAt(loadDownloadAt("minifigs"));
       setError(null);
       notifyDataChanged();
       await load();
@@ -334,7 +345,13 @@ export function StockPage() {
 
   useEffect(() => {
     setPage(0);
-  }, [query, statusFilter, locationFilter, productTypeFilter, conditionFilter, photosFilter, sortBy, sortDir]);
+  }, [query, locationFilter, productTypeFilter, seriesFilter, conditionFilter, photosFilter, sortBy, sortDir]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const next = items.find((row) => row.id === selected.id);
+    if (next && next !== selected) setSelected(next);
+  }, [items, selected]);
 
   useEffect(() => {
     if (page !== paged.page) setPage(paged.page);
@@ -352,7 +369,52 @@ export function StockPage() {
             onQueryChange={setQuery}
             searchPlaceholder={t("filter.searchPlaceholder")}
             filters={filters}
-            leading={<InfoHover text={t("stock.hint")} />}
+            leading={
+              <>
+                <InfoHover text={t("stock.hint")} />
+                <label className="filter-pinned relative">
+                  <span className="filter-pinned-label">{t("field.condition")}</span>
+                  <details>
+                  <summary className="filter-pinned-select cursor-pointer list-none">
+                    {conditionFilters.length > 0
+                      ? `${conditionFilters.length}`
+                      : t("common.all")}
+                  </summary>
+                  <div className="absolute z-20 mt-1 min-w-[12rem] rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2 shadow-[var(--shadow)]">
+                    {ITEM_CONDITIONS.map((condition) => {
+                      const on = conditionFilters.includes(condition);
+                      return (
+                        <label key={condition} className="flex items-center gap-2 px-1 py-1 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={on}
+                            onChange={() =>
+                              setConditionFilters((current) =>
+                                current.includes(condition)
+                                  ? current.filter((row) => row !== condition)
+                                  : [...current, condition],
+                              )
+                            }
+                          />
+                          {t(
+                            condition === "New"
+                              ? "status.new"
+                              : condition === "Used"
+                                ? "status.used"
+                                : condition === "Sealed"
+                                  ? "status.sealed"
+                                  : condition === "Complete"
+                                    ? "status.complete"
+                                    : "status.incomplete",
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  </details>
+                </label>
+              </>
+            }
           />
         </div>
         <button
@@ -361,7 +423,12 @@ export function StockPage() {
           disabled={fetchingPhotos || items.length === 0}
           onClick={() => void onFetchSkuPhotos()}
         >
-          {t("stock.fetchPhotos")}
+          <span className="flex flex-col items-start leading-tight">
+            <span>{t("stock.fetchPhotos")}</span>
+            <span className="app-muted text-[0.7rem] font-normal">
+              {photosAt ? formatDateTime(photosAt) : t("downloads.never")}
+            </span>
+          </span>
         </button>
         <button
           type="button"
@@ -369,7 +436,12 @@ export function StockPage() {
           disabled={fetchingPhotos}
           onClick={() => void onFetchMinifigSkus()}
         >
-          {t("stock.fetchMinifigSku")}
+          <span className="flex flex-col items-start leading-tight">
+            <span>{t("stock.fetchMinifigSku")}</span>
+            <span className="app-muted text-[0.7rem] font-normal">
+              {minifigsAt ? formatDateTime(minifigsAt) : t("downloads.never")}
+            </span>
+          </span>
         </button>
         {promoView ? null : (
           <ColumnPicker
@@ -457,10 +529,7 @@ function conditionLabel(
   label: string | null,
   t: (key: MessageKey) => string,
 ): string {
-  if (!label) return "—";
-  const key = conditionStatusKey(label);
-  if (key) return t(key);
-  return label;
+  return conditionDisplay(label, t);
 }
 
 const SORT_BY: Record<StockColumn, string> = {

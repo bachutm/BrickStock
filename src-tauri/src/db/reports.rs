@@ -907,6 +907,8 @@ mod tests {
                     extra_items: vec![],
                     payment_method: None,
                     shipping_method: None,
+                    sale_kind: None,
+                    shipping_charged_grosze: 0,
                 })
                 .unwrap(),
             )?;

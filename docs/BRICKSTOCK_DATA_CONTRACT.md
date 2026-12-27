@@ -35,7 +35,7 @@ iOS nie musi od początku mieć fizycznych tabel księgowych.
 iOS nie musi od razu otwierać pliku bazy Desktop.  
 Obie aplikacje mają własne SQLite i działają offline.
 
-Żywej bazy użytkownika nie otwierano. Schemat złożono z `src-tauri/migrations/001`–`026`. Przed jakąkolwiek migracją trzeba porównać kopię prawdziwego `warehouse.sqlite` z tym opisem.
+Żywej bazy użytkownika nie otwierano. Schemat złożono z `src-tauri/migrations/001`–`028`. Przed jakąkolwiek migracją trzeba porównać kopię prawdziwego `warehouse.sqlite` z tym opisem.
 
 ---
 
@@ -509,25 +509,28 @@ Księgowość może zejść do `sale_items` tylko tam, gdzie Desktop już tak ro
 
 Księgowość Desktop pomaga w działalności nierejestrowanej w PL. Kod PIT ma zastrzeżenie, że to nie jest deklaracja.
 
-Tabele schematu 26:
+Tabele schematu 28:
 
 - `activity_limits` — limit roku; kwartał = `min_wage * multiplier_pct / 100`; seed 2026: 480600 × 225% = 1081350 groszy;
-- `accounting_sales` — zdjęcie sprzedaży, `sale_id` UNIQUE;
+- `accounting_sales` — zdjęcie sprzedaży, `sale_id` UNIQUE; `sale_kind`, `refund_grosze`, `buyer_shipping_grosze`;
 - `accounting_purchases` — zdjęcie zakupu;
 - `accounting_purchase_dismissed` — zakup ukryty w księdze;
-- `accounting_costs` — koszty poza linią sprzedaży;
+- `accounting_costs` — koszty poza linią sprzedaży; `paid_date`;
 - `accounting_docs` — pliki dokumentów;
-- `accounting_audit` — ślad zmian.
+- `accounting_audit` — ślad zmian;
+- `activity_other_income` — ręczne przychody DN spoza LEGO;
+- `tax_year_params` — próg PIT 12/32 i limit VAT roku.
 
 `on_sale_created` / `updated` / `undone` oraz `on_purchase_created` wołane z zapisu magazynu.
 
 Sumy księgowe okresu czytają `accounting_sales`:
 
-- przychód należny: `line_total + shipping_charged - discount`, anulowane = 0;
-- przychód podatkowy: `line_total - discount`;
+- przychód należny DN: `line_total + buyer_shipping - discount - refund`, po `sale_date`, także niezapłacone; `PRIVATE_ASSET` i anulowane = 0; plus `activity_other_income`;
+- przychód podatkowy DN: `cash_received - refund` po dacie wpływu; niezapłacone = 0;
+- sprzedaż prywatna przed upływem 6 miesięcy od końca miesiąca nabycia: przychód po `sale_date`, poza limitem DN;
 - gotówka: `cash_received_grosze`.
 
-Koszt towaru: metoda `incurred` bierze `accounting_purchases`; inna metoda sumuje `purchase_price_grosze` sztuk ze sprzedaży powiązanej ze zdjęciem.
+Koszt towaru: metoda `incurred` bierze oznaczone `accounting_purchases` po dacie zapłaty albo zakupu; metoda `on_sale` sumuje `purchase_price_grosze` sztuk ze sprzedaży DN. Koszty operacyjne biorą `COALESCE(paid_date, incurred_date)` i tylko KUP. Koszt kuriera sprzedawcy nie jest opłatą kupującego.
 
 **ORIGIN/MAIN i drzewo lokalne.** Snapshot zakupu: `qty` = liczba pozycji; `line_total` = suma `unit_cost_grosze` + `extra_costs_grosze`; `unit_cost` = zaokrąglona średnia tej sumy. Kolumny `sku` i `set_name` z pierwszej pozycji. Lista księgi i eksport PIT czytają wszystkie SKU dokumentu z `purchase_items`. Migracja `026` dopisuje `extra_costs_grosze` do starych zdjęć.
 
@@ -543,7 +546,7 @@ Koszt towaru: metoda `incurred` bierze `accounting_purchases`; inna metoda sumuj
 
 Migracja `026` przelicza stare zdjęcia sprzedaży.
 
-**OBECNY STAN.** Nowe i synchronizowane zdjęcie wpisuje `shipping_charged_grosze = 0`. Koszt wysyłki sprzedawcy zostaje w `result_grosze`. Formularz sprzedaży nie ma pola opłaty od kupującego.
+**OBECNY STAN.** Formularz sprzedaży ma `sale_kind` i `shipping_charged_grosze`. Zdjęcie kopiuje opłatę kupującego do `buyer_shipping_grosze`. Koszt kuriera sprzedawcy zostaje w `result_grosze`. Stare `shipping_charged_grosze` z migracji `026` nie jest opłatą kupującego.
 
 **OGRANICZENIE.** Migracja `026` wpisała do starych zdjęć sumę `shipping_cost_grosze`. Te wiersze nie są przeliczane. Korekta sprzedaży ustawia `shipping_charged_grosze = 0`.
 
@@ -553,7 +556,7 @@ Migracja `026` przelicza stare zdjęcia sprzedaży.
 - Implementacja iOS nastąpi później.
 - Pierwsza baza iOS nie musi zawierać tabel `accounting_*`.
 - Gdy iOS dostanie księgowość, użyje tych samych definicji: zdjęcie sprzedaży, zakup księgowy, koszty, dokumenty, audyt, limity, rozdział przychodu należnego / podatkowego / gotówki, eksport zestawień.
-- Nie tworzyć teraz nowych tabel księgowych.
+- Schemat 28 dodaje rodzaj sprzedaży, wysyłkę kupującego, inne przychody DN, parametry roku i status VAT.
 - Raport magazynowy nie staje się księgą.
 
 ### 10.4 PRZYSZŁE FUNKCJE

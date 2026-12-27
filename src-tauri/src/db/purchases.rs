@@ -209,7 +209,7 @@ pub(crate) fn insert_purchase(conn: &Connection, input: &ValidatedPurchase) -> R
 
     let order_number = match &input.order_number {
         Some(value) => value.clone(),
-        None => next_receipt_number(conn, &input.purchase_date)?,
+        None => next_receipt_number(conn, &input.purchase_date, Some(location_id))?,
     };
 
     conn.execute(
@@ -289,8 +289,12 @@ pub(crate) fn insert_purchase(conn: &Connection, input: &ValidatedPurchase) -> R
     Ok(purchase_id)
 }
 
-fn next_receipt_number(conn: &Connection, purchase_date: &str) -> Result<String, DbError> {
-    crate::db::allocate_doc_number(conn, "PZ", purchase_date)
+fn next_receipt_number(
+    conn: &Connection,
+    purchase_date: &str,
+    location_id: Option<i64>,
+) -> Result<String, DbError> {
+    crate::db::allocate_doc_number_at(conn, "PZ", purchase_date, location_id)
 }
 
 fn map_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<PurchaseSummary> {
@@ -484,7 +488,7 @@ mod tests {
                     [],
                     |row| row.get(0),
                 )?;
-                assert_eq!(number, "PZ 1/2024");
+                assert_eq!(number, "PZ 1/Dom/2024");
                 Ok(())
             })
             .unwrap();

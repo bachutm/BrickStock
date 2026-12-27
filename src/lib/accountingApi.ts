@@ -76,7 +76,36 @@ export type AccountingSaleRow = {
   cancelled: boolean;
   dueRevenueGrosze: number;
   taxRevenueGrosze: number;
+  saleKind: string;
+  refundGrosze: number;
+  buyerShippingGrosze: number;
   lines: AccountingDocLine[];
+};
+
+export type TaxPrivateRow = {
+  saleId: number | null;
+  saleDate: string;
+  purchaseDate: string | null;
+  saleGrosze: number;
+  costGrosze: number;
+  taxable: boolean;
+};
+
+export type TaxReport = {
+  year: number;
+  quarter: number;
+  dnDueQuarterGrosze: number;
+  dnLimitGrosze: number;
+  dnReceivedGrosze: number;
+  dnCostsGrosze: number;
+  dnIncomeGrosze: number;
+  otherIncomeGrosze: number;
+  privateRows: TaxPrivateRow[];
+  vatStatus: string;
+  vatSalesGrosze: number;
+  vatLimitGrosze: number;
+  pitThresholdGrosze: number;
+  pitScaleNote: string;
 };
 
 export type AccountingDocLine = {
@@ -119,6 +148,7 @@ export type AccountingCostRow = {
   saleId: number | null;
   settlementStatus: string;
   taxDeductible: boolean;
+  paidDate: string | null;
 };
 
 export type AccountingCostInput = {
@@ -133,6 +163,7 @@ export type AccountingCostInput = {
   saleId?: number | null;
   settlementStatus?: string;
   taxDeductible?: boolean;
+  paidDate?: string | null;
 };
 
 export type ProfitabilityRow = {
@@ -172,6 +203,7 @@ export type AccountingDocRow = {
   saleId: number | null;
   purchaseId: number | null;
   costId: number | null;
+  inventoryItemId: number | null;
 };
 
 export const COST_CATEGORIES = [
@@ -313,6 +345,22 @@ export async function exportPit36(
   return invoke("export_pit36", { year, path, format });
 }
 
+export async function fetchTaxReport(year: number): Promise<TaxReport> {
+  return invoke("tax_report", { year });
+}
+
+export async function addOtherIncome(input: {
+  incomeDate: string;
+  amountGrosze: number;
+  description?: string | null;
+}): Promise<number> {
+  return invoke("add_other_income", input);
+}
+
+export async function setVatStatus(status: string): Promise<string> {
+  return invoke("set_vat_status", { status });
+}
+
 export async function listActivityLimits(): Promise<ActivityLimit[]> {
   return invoke("list_activity_limits");
 }
@@ -338,6 +386,7 @@ export async function addAccountingDoc(input: {
   saleId?: number | null;
   purchaseId?: number | null;
   costId?: number | null;
+  inventoryItemId?: number | null;
 }): Promise<AccountingDocRow> {
   return invoke("add_accounting_doc", { input });
 }

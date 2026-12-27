@@ -30,8 +30,13 @@ mod contract;
 
 pub use migrate::{migrate, MigrationError};
 
-/// Kolejny numer dokumentu: `PZ 1/2026`, `MM 3/2026`, `KR 1/2026`.
-pub fn allocate_doc_number(conn: &Connection, kind: &str, date: &str) -> Result<String, DbError> {
+/// Numer z magazynem: `PZ 1/Kolekcja/2026`. Brak magazynu → `0`.
+pub fn allocate_doc_number_at(
+    conn: &Connection,
+    kind: &str,
+    date: &str,
+    location_id: Option<i64>,
+) -> Result<String, DbError> {
     let kind = kind.trim().to_uppercase();
     if kind.is_empty() {
         return Err(DbError::Business("Typ dokumentu".into()));
@@ -47,7 +52,27 @@ pub fn allocate_doc_number(conn: &Connection, kind: &str, date: &str) -> Result<
         params![kind, year],
         |row| row.get(0),
     )?;
-    Ok(format!("{kind} {n}/{year}"))
+    let warehouse = warehouse_doc_token(conn, location_id)?;
+    Ok(format!("{kind} {n}/{warehouse}/{year}"))
+}
+
+pub fn warehouse_doc_token(conn: &Connection, location_id: Option<i64>) -> Result<String, DbError> {
+    let Some(id) = location_id.filter(|id| *id > 0) else {
+        return Ok("0".into());
+    };
+    let raw: String = conn
+        .query_row(
+            "SELECT COALESCE(NULLIF(TRIM(code), ''), NULLIF(TRIM(name), ''), CAST(id AS TEXT))
+             FROM locations WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|_| id.to_string());
+    let token: String = raw
+        .chars()
+        .map(|c| if c == '/' || c.is_whitespace() { '-' } else { c })
+        .collect();
+    Ok(if token.is_empty() { "0".into() } else { token })
 }
 
 pub fn today_iso() -> String {
@@ -369,7 +394,7 @@ mod tests {
     #[test]
     fn migrates_memory_db_to_version_1() {
         let db = Database::open_in_memory().expect("open");
-        assert_eq!(db.schema_version().unwrap(), 27);
+        assert_eq!(db.schema_version().unwrap(), 29);
         db.with_conn(|conn| {
             let count: i64 = conn
                 .query_row(
@@ -389,11 +414,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("warehouse.sqlite");
         let db = Database::open(&path).expect("open");
-        assert_eq!(db.schema_version().unwrap(), 27);
+        assert_eq!(db.schema_version().unwrap(), 29);
         drop(db);
 
         let db2 = Database::open(&path).expect("reopen");
-        assert_eq!(db2.schema_version().unwrap(), 27);
+        assert_eq!(db2.schema_version().unwrap(), 29);
         assert!(path.is_file());
 
         db2.with_conn(|conn| {
@@ -418,7 +443,7 @@ mod tests {
         drop(db2);
 
         let db3 = Database::open(&path).unwrap();
-        assert_eq!(db3.schema_version().unwrap(), 27);
+        assert_eq!(db3.schema_version().unwrap(), 29);
         db3.with_conn(|conn| {
             let (price, extra): (i64, i64) = conn.query_row(
                 "SELECT purchase_price_grosze, allocated_extra_grosze FROM inventory_items",
@@ -442,10 +467,10 @@ mod tests {
     fn doc_numbers_are_n_slash_year() {
         let db = Database::open_in_memory().unwrap();
         db.with_conn(|conn| {
-            assert_eq!(allocate_doc_number(conn, "PZ", "2026-01-15")?, "PZ 1/2026");
-            assert_eq!(allocate_doc_number(conn, "PZ", "2026-12-01")?, "PZ 2/2026");
-            assert_eq!(allocate_doc_number(conn, "MM", "2026-03-01")?, "MM 1/2026");
-            assert_eq!(allocate_doc_number(conn, "pz", "2025-06-01")?, "PZ 1/2025");
+            assert_eq!(allocate_doc_number_at(conn, "PZ", "2026-01-15", None)?, "PZ 1/0/2026");
+            assert_eq!(allocate_doc_number_at(conn, "PZ", "2026-12-01", None)?, "PZ 2/0/2026");
+            assert_eq!(allocate_doc_number_at(conn, "MM", "2026-03-01", None)?, "MM 1/0/2026");
+            assert_eq!(allocate_doc_number_at(conn, "pz", "2025-06-01", None)?, "PZ 1/0/2025");
             Ok(())
         })
         .unwrap();

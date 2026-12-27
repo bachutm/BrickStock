@@ -117,18 +117,26 @@ fn ten_steps_on_separate_file_db() {
                 extra_items: vec![],
                 payment_method: None,
                 shipping_method: None,
+                sale_kind: None,
+                shipping_charged_grosze: 0,
             },
         )
         .expect("6: sprzedaż .002");
 
         assert_eq!(sale.sale.instance_number, "75301.2");
         assert_eq!(sale.sale.result_grosze, expected_profit, "9: zysk");
-        assert_eq!(sale.sale.issue_number.as_deref(), Some("WZ 1/2026"));
+        assert!(
+            sale.sale
+                .issue_number
+                .as_deref()
+                .is_some_and(|n| n.starts_with("WZ 1/") && n.ends_with("/2026"))
+        );
 
         let in_stock = inventory::list_inventory(
             &db,
             None,
             Some("IN_STOCK".into()),
+            None,
             None,
             None,
             None,
@@ -165,6 +173,7 @@ fn ten_steps_on_separate_file_db() {
         &db,
         None,
         Some("IN_STOCK".into()),
+        None,
         None,
         None,
         None,

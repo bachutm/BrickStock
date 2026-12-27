@@ -7,7 +7,7 @@ import { StatusOk } from "../../components/StatusOk";
 import { type MessageKey, useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { ConditionSelect } from "../../components/ConditionSelect";
-import { canonicalCondition, conditionStatusKey } from "../../lib/condition";
+import { conditionDisplay, formatCondition, parseCondition } from "../../lib/condition";
 import { formatDate } from "../../lib/date";
 import {
   addInventoryPhoto,
@@ -20,7 +20,14 @@ import {
   type CatalogImage,
 } from "../../lib/inventoryApi";
 import { fetchCatalogPhotosForSkus } from "../../lib/settingsApi";
+import {
+  addAccountingDoc,
+  deleteAccountingDoc,
+  listAccountingDocs,
+  type AccountingDocRow,
+} from "../../lib/accountingApi";
 import { fileSrc } from "../../lib/fileSrc";
+import { THUMB_PLACEHOLDER } from "../../lib/thumbPlaceholder";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
 import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
@@ -58,6 +65,7 @@ export function ItemDetailModal({
   const [photos, setPhotos] = useState<InventoryPhotoMeta[]>([]);
   const [previews, setPreviews] = useState<Record<number, InventoryPhotoData>>({});
   const [skuImage, setSkuImage] = useState<CatalogImage | null>(null);
+  const [purchaseDocs, setPurchaseDocs] = useState<AccountingDocRow[]>([]);
   const [previewIdx, setPreviewIdx] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -79,14 +87,22 @@ export function ItemDetailModal({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [movementRows, photoRows, catalog] = await Promise.all([
+      const [movementRows, photoRows, catalog, docs] = await Promise.all([
         listStockMovements(200, item.id),
         listInventoryPhotos(item.id),
         readCatalogImage(item.productSku),
+        listAccountingDocs().catch(() => [] as AccountingDocRow[]),
       ]);
       setMovements(movementRows);
       setPhotos(photoRows);
       setSkuImage(catalog);
+      setPurchaseDocs(
+        docs.filter(
+          (row) =>
+            row.inventoryItemId === item.id ||
+            (item.purchaseId != null && row.purchaseId === item.purchaseId),
+        ),
+      );
       setPreviewIdx(0);
       if (photoRows.length > 0) {
         const loaded: Record<number, InventoryPhotoData> = {};
@@ -105,7 +121,7 @@ export function ItemDetailModal({
     } finally {
       setLoading(false);
     }
-  }, [item.id]);
+  }, [item.id, item.purchaseId]);
 
   useEffect(() => {
     setCurrent(item);
@@ -121,7 +137,12 @@ export function ItemDetailModal({
     setPurchasePrice(format(current.purchasePriceGrosze));
     setPurchaseDate(current.purchaseDate ?? "");
     setPurchaseSource(current.purchaseSource ?? "");
-    setCondition(canonicalCondition(current.conditionLabel) || current.conditionLabel || "");
+    setCondition(
+      formatCondition(
+        parseCondition(current.conditionLabel).grade,
+        parseCondition(current.conditionLabel).completeness,
+      ) || current.conditionLabel || "",
+    );
     setMarket(format(current.marketValueGrosze));
     setLocationId(current.locationId ? String(current.locationId) : "");
     setStatus(current.status === "RESERVED" ? "RESERVED" : "IN_STOCK");
@@ -237,7 +258,7 @@ export function ItemDetailModal({
     }
   }
 
-  const conditionDisplayKey = conditionStatusKey(current.conditionLabel);
+  const conditionText = conditionDisplay(current.conditionLabel, t);
 
   return createPortal(
     <div
@@ -263,19 +284,15 @@ export function ItemDetailModal({
               {t("common.close")}
             </button>
           </div>
-          {skuImage || fileSrc(current.productImagePath) ? (
-            <img
-              className="receipt-preview-photo"
-              alt=""
-              src={
-                skuImage
-                  ? `data:${skuImage.mimeType};base64,${skuImage.dataBase64}`
-                  : (fileSrc(current.productImagePath) ?? undefined)
-              }
-            />
-          ) : (
-            <div className="receipt-preview-photo" />
-          )}
+          <img
+            className="receipt-preview-photo"
+            alt=""
+            src={
+              skuImage
+                ? `data:${skuImage.mimeType};base64,${skuImage.dataBase64}`
+                : (fileSrc(current.productImagePath) ?? THUMB_PLACEHOLDER)
+            }
+          />
           <p className="text-lg font-semibold">{current.productName}</p>
           <p className="app-muted text-sm">
             {t("field.sku")}: <SkuLink sku={current.productSku} productType={current.productType} />
@@ -378,11 +395,7 @@ export function ItemDetailModal({
                 <Info label={t("field.warehouse")} value={current.locationName ?? "—"} />
                 <Info
                   label={t("field.condition")}
-                  value={
-                    conditionDisplayKey
-                      ? t(conditionDisplayKey)
-                      : (current.conditionLabel ?? "—")
-                  }
+                  value={conditionText}
                 />
                 {current.allocatedExtraGrosze > 0 ? (
                   <Info
@@ -534,6 +547,62 @@ export function ItemDetailModal({
               )}
             </section>
           ) : null}
+
+          <section>
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <h4 className="font-semibold tracking-tight">{t("item.purchaseDocs")}</h4>
+              <button
+                type="button"
+                className="text-[var(--accent)] hover:underline disabled:opacity-50"
+                disabled={busy}
+                onClick={() => {
+                  void (async () => {
+                    const path = await open({ multiple: false });
+                    if (!path || Array.isArray(path)) return;
+                    setBusy(true);
+                    try {
+                      await addAccountingDoc({
+                        docDate: current.purchaseDate ?? new Date().toISOString().slice(0, 10),
+                        docType: "pz",
+                        sourcePath: path,
+                        purchaseId: current.purchaseId ?? null,
+                        inventoryItemId: current.id,
+                      });
+                      await load();
+                    } catch (err) {
+                      setError(errorMessage(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  })();
+                }}
+              >
+                {t("common.add")}
+              </button>
+            </div>
+            {purchaseDocs.length === 0 ? (
+              <p className="app-muted text-sm">{t("item.purchaseDocsEmpty")}</p>
+            ) : (
+              <ul className="space-y-2 text-sm">
+                {purchaseDocs.map((row) => (
+                  <li key={row.id} className="flex items-center justify-between gap-2">
+                    <span className="truncate">{row.originalName ?? row.filePath}</span>
+                    <button
+                      type="button"
+                      className="text-[var(--danger)] hover:underline"
+                      onClick={() => {
+                        void deleteAccountingDoc(row.id)
+                          .then(() => load())
+                          .catch((err) => setError(errorMessage(err)));
+                      }}
+                    >
+                      {t("common.delete")}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
           <section>
             <h4 className="mb-3 font-semibold tracking-tight">{t("field.history")}</h4>

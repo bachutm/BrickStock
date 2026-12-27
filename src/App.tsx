@@ -1078,31 +1078,38 @@ function WarehouseApp({
               onSwitchProfile={onSwitchProfile}
               onOpened={onProfileOpened}
             />
-            {view !== "settings" ? (
-              <button
-                type="button"
-                className="app-icon-btn"
-                aria-label={t("common.refresh")}
-                title={t("common.refresh")}
-                onClick={() => notifyDataChanged()}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path
-                    d="M20 12a8 8 0 1 1-2.2-5.5"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M20 4v6h-6"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
+            {apiDock && apiBusy ? (
+              <GithubUpdateDock
+                compact
+                onOpenSettings={() => {
+                  openTab("settings");
+                  window.setTimeout(() => window.dispatchEvent(new Event("accounts-focus")), 50);
+                }}
+              />
             ) : null}
+            <button
+              type="button"
+              className="app-icon-btn"
+              aria-label={t("common.refresh")}
+              title={t("common.refresh")}
+              onClick={() => notifyDataChanged()}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M20 12a8 8 0 1 1-2.2-5.5"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M20 4v6h-6"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
             <p className="app-muted text-sm">
               {formatDate(todayIso())} · {formatClock(now)}
             </p>
@@ -1157,7 +1164,7 @@ function WarehouseApp({
             </section>
           ))}
         </div>
-        {view === "dashboard" ? (
+        {view === "dashboard" && !(apiDock && apiBusy) ? (
           <GithubUpdateDock
             onOpenSettings={() => {
               openTab("settings");

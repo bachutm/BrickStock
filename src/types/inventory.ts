@@ -28,6 +28,7 @@ export type InventoryItem = {
   blMinValueGrosze?: number | null;
   boMinValueGrosze?: number | null;
   receivedFree?: boolean;
+  purchaseId?: number | null;
 };
 
 /** Większy zysk tylko gdy są obie wyceny BL i BO. */

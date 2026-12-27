@@ -5,7 +5,6 @@ use super::DbError;
 use lego_domain::{
     due_revenue_grosze, iso_year, limit_alert_level, limit_usage_pct, margin_bps,
     min_viable_price_grosze, quarter_of_iso_date, quarterly_limit_grosze, tax_income_grosze,
-    tax_revenue_grosze,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -128,6 +127,9 @@ pub struct AccountingSaleRow {
     pub cancelled: bool,
     pub due_revenue_grosze: i64,
     pub tax_revenue_grosze: i64,
+    pub sale_kind: String,
+    pub refund_grosze: i64,
+    pub buyer_shipping_grosze: i64,
     pub lines: Vec<AccountingDocLine>,
 }
 
@@ -153,6 +155,9 @@ pub struct AccountingSalePatch {
     pub cash_received_grosze: Option<i64>,
     pub discount_grosze: Option<i64>,
     pub cancelled: Option<bool>,
+    pub sale_kind: Option<String>,
+    pub refund_grosze: Option<i64>,
+    pub buyer_shipping_grosze: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -204,6 +209,7 @@ pub struct AccountingCostRow {
     pub sale_id: Option<i64>,
     pub settlement_status: String,
     pub tax_deductible: bool,
+    pub paid_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -220,6 +226,8 @@ pub struct AccountingCostInput {
     pub sale_id: Option<i64>,
     pub settlement_status: Option<String>,
     pub tax_deductible: Option<bool>,
+    #[serde(default)]
+    pub paid_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -279,6 +287,7 @@ pub struct AccountingDocRow {
     pub sale_id: Option<i64>,
     pub purchase_id: Option<i64>,
     pub cost_id: Option<i64>,
+    pub inventory_item_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -291,6 +300,8 @@ pub struct AccountingDocInput {
     pub sale_id: Option<i64>,
     pub purchase_id: Option<i64>,
     pub cost_id: Option<i64>,
+    #[serde(default)]
+    pub inventory_item_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -517,7 +528,7 @@ fn insert_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> 
     conn.execute(
         "INSERT INTO accounting_sales (
             sale_id, sale_date, sku, set_name, qty, unit_price_grosze, line_total_grosze,
-            platform, shipping_charged_grosze
+            platform, shipping_charged_grosze, sale_kind, buyer_shipping_grosze
          )
          SELECT s.id, s.sale_date,
                 (SELECT p.sku
@@ -543,7 +554,9 @@ fn insert_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> 
                 END,
                 (SELECT COALESCE(SUM(sale_price_grosze), 0) FROM sale_items WHERE sale_id = s.id),
                 ?2,
-                0
+                COALESCE(s.shipping_charged_grosze, 0),
+                COALESCE(s.sale_kind, 'UNREGISTERED_ACTIVITY'),
+                COALESCE(s.shipping_charged_grosze, 0)
          FROM sales s
          WHERE s.id = ?1
            AND EXISTS (SELECT 1 FROM sale_items WHERE sale_id = s.id)",
@@ -572,7 +585,9 @@ fn sync_sale_snapshot(conn: &Connection, sale_id: i64) -> Result<(), DbError> {
                  qty = {qty_sql},
                  unit_price_grosze = CASE WHEN {qty_sql} > 0 THEN CAST(ROUND(1.0 * {price_sql} / {qty_sql}) AS INTEGER) ELSE 0 END,
                  line_total_grosze = {price_sql},
-                 shipping_charged_grosze = 0,
+                 shipping_charged_grosze = (SELECT COALESCE(shipping_charged_grosze, 0) FROM sales WHERE id = ?1),
+                 buyer_shipping_grosze = (SELECT COALESCE(shipping_charged_grosze, 0) FROM sales WHERE id = ?1),
+                 sale_kind = (SELECT COALESCE(sale_kind, 'UNREGISTERED_ACTIVITY') FROM sales WHERE id = ?1),
                  sku = (SELECT p.sku
                         FROM sale_items si
                         JOIN inventory_items i ON i.id = si.inventory_item_id
@@ -750,29 +765,60 @@ fn quarter_bounds(year: i32, quarter: u8) -> (String, String) {
 }
 
 fn sum_due(conn: &Connection, from: &str, to: &str) -> Result<i64, DbError> {
-    Ok(conn.query_row(
+    let sales: i64 = conn.query_row(
         "SELECT COALESCE(SUM(
-            CASE WHEN cancelled = 1 THEN 0
-            ELSE line_total_grosze + shipping_charged_grosze - discount_grosze END
+            CASE WHEN cancelled = 1 OR sale_kind = 'PRIVATE_ASSET' THEN 0
+            ELSE line_total_grosze + buyer_shipping_grosze - discount_grosze - refund_grosze END
          ), 0)
          FROM accounting_sales
          WHERE sale_date >= ?1 AND sale_date <= ?2",
         params![from, to],
         |row| row.get(0),
-    )?)
+    )?;
+    let other: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(amount_grosze), 0)
+         FROM activity_other_income
+         WHERE income_date >= ?1 AND income_date <= ?2",
+        params![from, to],
+        |row| row.get(0),
+    )?;
+    sales.checked_add(other).ok_or(DbError::Business("Przepełnienie przychodu".into()))
 }
 
 fn sum_tax_revenue(conn: &Connection, from: &str, to: &str) -> Result<i64, DbError> {
-    Ok(conn.query_row(
+    let dn: i64 = conn.query_row(
         "SELECT COALESCE(SUM(
-            CASE WHEN cancelled = 1 THEN 0
-            ELSE line_total_grosze - discount_grosze END
+            CASE
+              WHEN cancelled = 1 OR sale_kind = 'PRIVATE_ASSET' THEN 0
+              WHEN payment_status = 'unpaid' THEN 0
+              ELSE MAX(cash_received_grosze, 0) - refund_grosze
+            END
          ), 0)
          FROM accounting_sales
-         WHERE sale_date >= ?1 AND sale_date <= ?2",
+         WHERE COALESCE(payment_date, sale_date) >= ?1
+           AND COALESCE(payment_date, sale_date) <= ?2",
         params![from, to],
         |row| row.get(0),
-    )?)
+    )?;
+    let private: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(
+            CASE WHEN a.cancelled = 1 THEN 0
+            ELSE a.line_total_grosze + a.buyer_shipping_grosze - a.discount_grosze - a.refund_grosze END
+         ), 0)
+         FROM accounting_sales a
+         WHERE a.sale_kind = 'PRIVATE_ASSET'
+           AND a.sale_date >= ?1 AND a.sale_date <= ?2
+           AND EXISTS (
+             SELECT 1 FROM sale_items si
+             JOIN inventory_items i ON i.id = si.inventory_item_id
+             WHERE si.sale_id = a.sale_id
+               AND i.purchase_date IS NOT NULL
+               AND a.sale_date <= date(i.purchase_date, 'start of month', '+7 months', '-1 day')
+           )",
+        params![from, to],
+        |row| row.get(0),
+    )?;
+    dn.checked_add(private).ok_or(DbError::Business("Przepełnienie przychodu".into()))
 }
 
 fn sum_cash(conn: &Connection, from: &str, to: &str) -> Result<i64, DbError> {
@@ -804,7 +850,7 @@ fn operating_costs(conn: &Connection, from: &str, to: &str) -> Result<i64, DbErr
 fn tax_costs(conn: &Connection, from: &str, to: &str, method: &str) -> Result<i64, DbError> {
     let ops_sql = format!(
         "SELECT COALESCE(SUM({}), 0) FROM accounting_costs
-         WHERE incurred_date >= ?1 AND incurred_date <= ?2
+         WHERE COALESCE(paid_date, incurred_date) >= ?1 AND COALESCE(paid_date, incurred_date) <= ?2
            AND tax_deductible = 1
            AND category != 'lego_sets'",
         pln_cost_sql()
@@ -828,6 +874,7 @@ fn tax_costs(conn: &Connection, from: &str, to: &str, method: &str) -> Result<i6
              JOIN sale_items si ON si.sale_id = s.id
              JOIN inventory_items i ON i.id = si.inventory_item_id
              WHERE a.cancelled = 0
+               AND a.sale_kind != 'PRIVATE_ASSET'
                AND a.sale_date >= ?1 AND a.sale_date <= ?2",
             params![from, to],
             |row| row.get(0),
@@ -946,8 +993,29 @@ fn map_sale(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountingSaleRow> {
         cash_received_grosze: row.get(16)?,
         discount_grosze: discount,
         cancelled: cancelled_bool,
-        due_revenue_grosze: due_revenue_grosze(line, shipping, discount, cancelled_bool).unwrap_or(0),
-        tax_revenue_grosze: tax_revenue_grosze(line, discount, cancelled_bool).unwrap_or(0),
+        due_revenue_grosze: if cancelled_bool
+            || row.get::<_, Option<String>>(19)?.as_deref() == Some("PRIVATE_ASSET")
+        {
+            0
+        } else {
+            due_revenue_grosze(line, row.get::<_, i64>(21).unwrap_or(0), discount, cancelled_bool)
+                .unwrap_or(0)
+                .saturating_sub(row.get::<_, i64>(20).unwrap_or(0))
+        },
+        tax_revenue_grosze: {
+            let kind = row.get::<_, Option<String>>(19)?;
+            let status: String = row.get(13)?;
+            if cancelled_bool || kind.as_deref() == Some("PRIVATE_ASSET") || status == "unpaid" {
+                0
+            } else {
+                row.get::<_, i64>(16)?
+                    .saturating_sub(row.get::<_, i64>(20).unwrap_or(0))
+                    .max(0)
+            }
+        },
+        sale_kind: row.get::<_, Option<String>>(19)?.unwrap_or_else(|| "UNREGISTERED_ACTIVITY".into()),
+        refund_grosze: row.get::<_, i64>(20).unwrap_or(0),
+        buyer_shipping_grosze: row.get::<_, i64>(21).unwrap_or(0),
         lines: Vec::new(),
     })
 }
@@ -1010,7 +1078,7 @@ fn fill_purchase_lines(conn: &Connection, row: &mut AccountingPurchaseRow) -> Re
 const SALE_SELECT: &str = "SELECT id, sale_id, sale_date, payment_date, platform, order_number, buyer,
         sku, set_name, qty, unit_price_grosze, line_total_grosze, shipping_charged_grosze,
         payment_status, order_status, fulfilled_date, cash_received_grosze,
-        discount_grosze, cancelled
+        discount_grosze, cancelled, sale_kind, refund_grosze, buyer_shipping_grosze
  FROM accounting_sales";
 
 pub fn list_sales(
@@ -1150,14 +1218,35 @@ pub fn update_sale(
             current.order_status = "cancelled".into();
         }
     }
+    if let Some(v) = &patch.sale_kind {
+        current.sale_kind = if v == "PRIVATE_ASSET" {
+            "PRIVATE_ASSET".into()
+        } else {
+            "UNREGISTERED_ACTIVITY".into()
+        };
+    }
+    if let Some(v) = patch.refund_grosze {
+        if v < 0 {
+            return Err(DbError::Business("Kwota nie może być ujemna".into()));
+        }
+        current.refund_grosze = v;
+    }
+    if let Some(v) = patch.buyer_shipping_grosze {
+        if v < 0 {
+            return Err(DbError::Business("Kwota nie może być ujemna".into()));
+        }
+        current.buyer_shipping_grosze = v;
+        current.shipping_charged_grosze = v;
+    }
 
     conn.execute(
         "UPDATE accounting_sales SET
             payment_date = ?1, platform = ?2, order_number = ?3, buyer = ?4,
             shipping_charged_grosze = ?5, payment_status = ?6, order_status = ?7,
             fulfilled_date = ?8, cash_received_grosze = ?9, discount_grosze = ?10,
-            cancelled = ?11, updated_at = datetime('now')
-         WHERE id = ?12",
+            cancelled = ?11, sale_kind = ?12, refund_grosze = ?13,
+            buyer_shipping_grosze = ?14, updated_at = datetime('now')
+         WHERE id = ?15",
         params![
             current.payment_date,
             current.platform,
@@ -1170,9 +1259,18 @@ pub fn update_sale(
             current.cash_received_grosze,
             current.discount_grosze,
             if current.cancelled { 1 } else { 0 },
+            current.sale_kind,
+            current.refund_grosze,
+            current.buyer_shipping_grosze,
             id
         ],
     )?;
+    if let Some(sale_id) = current.sale_id {
+        conn.execute(
+            "UPDATE sales SET sale_kind = ?1, shipping_charged_grosze = ?2 WHERE id = ?3",
+            params![current.sale_kind, current.buyer_shipping_grosze, sale_id],
+        )?;
+    }
     audit(
         conn,
         "sale",
@@ -1467,11 +1565,12 @@ fn map_cost(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountingCostRow> {
         sale_id: row.get(9)?,
         settlement_status: row.get(10)?,
         tax_deductible: row.get::<_, i64>(11)? != 0,
+        paid_date: row.get(12)?,
     })
 }
 
 const COST_SELECT: &str = "SELECT id, incurred_date, category, amount_grosze, currency, fx_rate_bps,
-        vendor, document_number, description, sale_id, settlement_status, tax_deductible
+        vendor, document_number, description, sale_id, settlement_status, tax_deductible, paid_date
  FROM accounting_costs";
 
 pub fn list_costs(
@@ -1508,6 +1607,9 @@ pub fn list_costs(
 
 fn validate_cost_input(input: &AccountingCostInput) -> Result<(String, String), DbError> {
     validate_iso_date(&input.incurred_date)?;
+    if let Some(paid) = input.paid_date.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        validate_iso_date(paid)?;
+    }
     if input.amount_grosze < 0 {
         return Err(DbError::Business("Kwota nie może być ujemna".into()));
     }
@@ -1538,8 +1640,8 @@ pub fn create_cost(conn: &Connection, input: &AccountingCostInput) -> Result<Acc
     conn.execute(
         "INSERT INTO accounting_costs (
             incurred_date, category, amount_grosze, currency, fx_rate_bps,
-            vendor, document_number, description, sale_id, settlement_status, tax_deductible
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            vendor, document_number, description, sale_id, settlement_status, tax_deductible, paid_date
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             input.incurred_date,
             category,
@@ -1552,6 +1654,7 @@ pub fn create_cost(conn: &Connection, input: &AccountingCostInput) -> Result<Acc
             input.sale_id,
             status,
             if input.tax_deductible.unwrap_or(true) { 1 } else { 0 },
+            empty_opt(input.paid_date.as_deref().unwrap_or("")),
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -1575,8 +1678,8 @@ pub fn update_cost(
         "UPDATE accounting_costs SET
             incurred_date = ?1, category = ?2, amount_grosze = ?3, currency = ?4,
             fx_rate_bps = ?5, vendor = ?6, document_number = ?7, description = ?8,
-            sale_id = ?9, settlement_status = ?10, tax_deductible = ?11
-         WHERE id = ?12",
+            sale_id = ?9, settlement_status = ?10, tax_deductible = ?11, paid_date = ?12
+         WHERE id = ?13",
         params![
             input.incurred_date,
             category,
@@ -1589,6 +1692,7 @@ pub fn update_cost(
             input.sale_id,
             status,
             if input.tax_deductible.unwrap_or(true) { 1 } else { 0 },
+            empty_opt(input.paid_date.as_deref().unwrap_or("")),
             id
         ],
     )?;
@@ -1627,9 +1731,11 @@ pub fn profitability(
                    (SELECT SUM(si.sale_price_grosze) / NULLIF(COUNT(*), 0) FROM sale_items si
                     JOIN inventory_items i2 ON i2.id = si.inventory_item_id
                     WHERE i2.product_id = p.id),
-                   CASE WHEN (?1 = 1 OR ?2 = 1) AND p.wanted = 1
-                        THEN COALESCE(NULLIF(p.bl_price_grosze, 0), NULLIF(p.bo_price_grosze, 0))
-                   END,
+                   NULLIF(p.bl_price_grosze, 0),
+                   NULLIF(p.bo_price_grosze, 0),
+                   (SELECT SUM(i3.market_value_grosze) / NULLIF(COUNT(*), 0)
+                    FROM inventory_items i3
+                    WHERE i3.product_id = p.id AND IFNULL(i3.market_value_grosze, 0) > 0),
                    0
                ),
                COALESCE((SELECT SUM(si.commission_grosze) / COUNT(*) FROM sale_items si
@@ -2130,8 +2236,8 @@ pub fn add_doc(conn: &Connection, dest_dir: &Path, input: &AccountingDocInput) -
     let dest = dest_dir.join(&stored_name);
     std::fs::copy(&source, &dest)?;
     conn.execute(
-        "INSERT INTO accounting_docs (doc_date, doc_type, amount_grosze, file_path, original_name, sale_id, purchase_id, cost_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO accounting_docs (doc_date, doc_type, amount_grosze, file_path, original_name, sale_id, purchase_id, cost_id, inventory_item_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             input.doc_date,
             input.doc_type.trim(),
@@ -2140,7 +2246,8 @@ pub fn add_doc(conn: &Connection, dest_dir: &Path, input: &AccountingDocInput) -
             original,
             input.sale_id,
             input.purchase_id,
-            input.cost_id
+            input.cost_id,
+            input.inventory_item_id
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -2150,7 +2257,7 @@ pub fn add_doc(conn: &Connection, dest_dir: &Path, input: &AccountingDocInput) -
 
 fn get_doc(conn: &Connection, id: i64) -> Result<AccountingDocRow, DbError> {
     conn.query_row(
-        "SELECT id, doc_date, doc_type, amount_grosze, file_path, original_name, sale_id, purchase_id, cost_id
+        "SELECT id, doc_date, doc_type, amount_grosze, file_path, original_name, sale_id, purchase_id, cost_id, inventory_item_id
          FROM accounting_docs WHERE id = ?1",
         [id],
         map_doc,
@@ -2169,12 +2276,13 @@ fn map_doc(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountingDocRow> {
         sale_id: row.get(6)?,
         purchase_id: row.get(7)?,
         cost_id: row.get(8)?,
+        inventory_item_id: row.get(9)?,
     })
 }
 
 pub fn list_docs(conn: &Connection, limit: i64) -> Result<Vec<AccountingDocRow>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, doc_date, doc_type, amount_grosze, file_path, original_name, sale_id, purchase_id, cost_id
+        "SELECT id, doc_date, doc_type, amount_grosze, file_path, original_name, sale_id, purchase_id, cost_id, inventory_item_id
          FROM accounting_docs ORDER BY doc_date DESC, id DESC LIMIT ?1",
     )?;
     let rows = stmt.query_map([limit], map_doc)?;
@@ -2201,6 +2309,180 @@ pub fn delete_doc(conn: &Connection, id: i64) -> Result<(), DbError> {
         let _ = std::fs::remove_file(path);
     }
     audit(conn, "doc", id, "delete", None)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaxPrivateRow {
+    pub sale_id: Option<i64>,
+    pub sale_date: String,
+    pub purchase_date: Option<String>,
+    pub sale_grosze: i64,
+    pub cost_grosze: i64,
+    pub taxable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaxReport {
+    pub year: i32,
+    pub quarter: u8,
+    pub dn_due_quarter_grosze: i64,
+    pub dn_limit_grosze: i64,
+    pub dn_received_grosze: i64,
+    pub dn_costs_grosze: i64,
+    pub dn_income_grosze: i64,
+    pub other_income_grosze: i64,
+    pub private_rows: Vec<TaxPrivateRow>,
+    pub vat_status: String,
+    pub vat_sales_grosze: i64,
+    pub vat_limit_grosze: i64,
+    pub pit_threshold_grosze: i64,
+    pub pit_scale_note: String,
+}
+
+pub fn tax_report(conn: &Connection, year: i32) -> Result<TaxReport, DbError> {
+    backfill(conn)?;
+    let from = format!("{year}-01-01");
+    let to = format!("{year}-12-31");
+    let today = super::today_iso();
+    let quarter = quarter_of_iso_date(&today).unwrap_or(1);
+    let (q_from, q_to) = quarter_bounds(year, quarter);
+    let limit = limit_for_year(conn, year)?;
+    let cfg = get_config(conn)?;
+    let dn_due_quarter_grosze = sum_due(conn, &q_from, &q_to)?;
+    let dn_received_grosze = sum_tax_revenue(conn, &from, &to)?;
+    let dn_costs_grosze = tax_costs(conn, &from, &to, &cfg.cost_method)?;
+    let other_income_grosze: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(amount_grosze), 0) FROM activity_other_income
+         WHERE income_date >= ?1 AND income_date <= ?2",
+        params![from, to],
+        |row| row.get(0),
+    )?;
+    let dn_income = tax_income_grosze(dn_received_grosze, dn_costs_grosze)
+        .map_err(|_| DbError::Business("Przepełnienie dochodu".into()))?;
+    let vat_status = get_setting(conn, "vat_status")?.unwrap_or_else(|| "exempt".into());
+    let vat_sales_grosze: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN cancelled = 1 THEN 0 ELSE line_total_grosze END), 0)
+         FROM accounting_sales WHERE sale_date >= ?1 AND sale_date <= ?2",
+        params![from, to],
+        |row| row.get(0),
+    )?;
+    let (pit_threshold_grosze, vat_limit_grosze) = conn
+        .query_row(
+            "SELECT pit_threshold_grosze, vat_limit_grosze FROM tax_year_params WHERE year = ?1",
+            [year],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()?
+        .unwrap_or((12_000_000, 20_000_000));
+    let pit_scale_note = if dn_income > pit_threshold_grosze {
+        "Dochód powyżej progu 32%. To informacja, nie należny podatek.".into()
+    } else {
+        "Dochód w skali 12%. To informacja, nie należny podatek.".into()
+    };
+    let mut stmt = conn.prepare(
+        "SELECT a.sale_id, a.sale_date,
+                (SELECT MIN(i.purchase_date) FROM sale_items si
+                 JOIN inventory_items i ON i.id = si.inventory_item_id
+                 WHERE si.sale_id = a.sale_id),
+                a.line_total_grosze + a.buyer_shipping_grosze - a.discount_grosze - a.refund_grosze,
+                (SELECT COALESCE(SUM(i.purchase_price_grosze + i.allocated_extra_grosze), 0)
+                 FROM sale_items si
+                 JOIN inventory_items i ON i.id = si.inventory_item_id
+                 WHERE si.sale_id = a.sale_id)
+         FROM accounting_sales a
+         WHERE a.sale_kind = 'PRIVATE_ASSET' AND a.cancelled = 0
+           AND a.sale_date >= ?1 AND a.sale_date <= ?2
+         ORDER BY a.sale_date, a.id",
+    )?;
+    let rows = stmt.query_map(params![from, to], |row| {
+        let sale_date: String = row.get(1)?;
+        let purchase_date: Option<String> = row.get(2)?;
+        let taxable = match purchase_date.as_deref() {
+            Some(bought) => sale_date.as_str()
+                <= conn_private_deadline(bought).as_deref().unwrap_or("9999-12-31"),
+            None => true,
+        };
+        Ok(TaxPrivateRow {
+            sale_id: row.get(0)?,
+            sale_date,
+            purchase_date,
+            sale_grosze: row.get(3)?,
+            cost_grosze: row.get(4)?,
+            taxable,
+        })
+    })?;
+    let mut private_rows = Vec::new();
+    for row in rows {
+        private_rows.push(row?);
+    }
+    Ok(TaxReport {
+        year,
+        quarter,
+        dn_due_quarter_grosze,
+        dn_limit_grosze: limit.quarterly_limit_grosze,
+        dn_received_grosze,
+        dn_costs_grosze,
+        dn_income_grosze: dn_income,
+        other_income_grosze,
+        private_rows,
+        vat_status,
+        vat_sales_grosze,
+        vat_limit_grosze,
+        pit_threshold_grosze,
+        pit_scale_note,
+    })
+}
+
+fn conn_private_deadline(purchase_date: &str) -> Option<String> {
+    let year: i32 = purchase_date.get(0..4)?.parse().ok()?;
+    let month: u32 = purchase_date.get(5..7)?.parse().ok()?;
+    let mut y = year;
+    let mut m = month + 6;
+    if m > 12 {
+        y += (m as i32 - 1) / 12;
+        m = ((m - 1) % 12) + 1;
+    }
+    let last = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    Some(format!("{y:04}-{m:02}-{last:02}"))
+}
+
+pub fn add_other_income(
+    conn: &Connection,
+    income_date: &str,
+    amount_grosze: i64,
+    description: Option<&str>,
+) -> Result<i64, DbError> {
+    validate_iso_date(income_date)?;
+    if amount_grosze < 0 {
+        return Err(DbError::Business("Kwota nie może być ujemna".into()));
+    }
+    conn.execute(
+        "INSERT INTO activity_other_income (income_date, amount_grosze, description)
+         VALUES (?1, ?2, ?3)",
+        params![income_date, amount_grosze, description],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn set_vat_status(conn: &Connection, status: &str) -> Result<String, DbError> {
+    let clean = match status {
+        "active" | "review" | "exempt" => status,
+        _ => return Err(DbError::Business("Nieznany status VAT".into())),
+    };
+    set_setting(conn, "vat_status", clean)?;
+    Ok(clean.into())
 }
 
 pub fn list_audit(conn: &Connection, limit: i64) -> Result<Vec<AccountingAuditRow>, DbError> {
@@ -2330,6 +2612,8 @@ mod tests {
                     extra_items: vec![],
                     payment_method: None,
                     shipping_method: None,
+                    sale_kind: None,
+                    shipping_charged_grosze: 0,
                 })
                 .unwrap(),
             )?;
@@ -2340,7 +2624,7 @@ mod tests {
             assert_eq!(purchases, 1);
             let dash = dashboard(conn, "2026-01-01", "2026-03-31")?;
             assert_eq!(dash.due_revenue_grosze, 30_000);
-            assert_eq!(dash.tax_revenue_grosze, 30_000);
+            assert_eq!(dash.tax_revenue_grosze, 0);
             assert_eq!(dash.cash_received_grosze, 0);
             assert_eq!(dash.limit.quarterly_limit_grosze, 1_081_350);
             assert_eq!(dash.ceidg_required, false);
@@ -2395,6 +2679,8 @@ mod tests {
                     extra_items: vec![],
                     payment_method: None,
                     shipping_method: None,
+                    sale_kind: None,
+                    shipping_charged_grosze: 0,
                 })
                 .unwrap(),
             )?;
@@ -2436,6 +2722,8 @@ mod tests {
                     extra_items: vec![],
                     payment_method: None,
                     shipping_method: None,
+                    sale_kind: None,
+                    shipping_charged_grosze: 0,
                 })
                 .unwrap(),
             )?;
@@ -2496,6 +2784,8 @@ mod tests {
                     extra_items: vec![],
                     payment_method: None,
                     shipping_method: None,
+                    sale_kind: None,
+                    shipping_charged_grosze: 0,
                 })
                 .unwrap(),
             )?;
@@ -2519,6 +2809,9 @@ mod tests {
                     fulfilled_date: None,
                     cash_received_grosze: None,
                     discount_grosze: None,
+                    sale_kind: None,
+                    refund_grosze: None,
+                    buyer_shipping_grosze: None,
                     cancelled: Some(true),
                 },
             )?;
@@ -2539,6 +2832,7 @@ mod tests {
                     sale_id: None,
                     settlement_status: None,
                     tax_deductible: Some(true),
+                    paid_date: None,
                 },
             )?;
             let income = pit36(conn, 2026)?;
@@ -2706,6 +3000,8 @@ mod tests {
                     extra_items: vec![],
                     payment_method: None,
                     shipping_method: None,
+                    sale_kind: None,
+                    shipping_charged_grosze: 0,
                 })
                 .unwrap(),
             )?;
@@ -2714,7 +3010,7 @@ mod tests {
             assert_eq!(sales, 1);
             let dash = dashboard(conn, "2026-01-01", "2026-03-31")?;
             assert_eq!(dash.due_revenue_grosze, 30_000);
-            assert_eq!(dash.tax_revenue_grosze, 30_000);
+            assert_eq!(dash.tax_revenue_grosze, 0);
             assert_eq!(dash.cash_received_grosze, 0);
             Ok(())
         })
@@ -2871,6 +3167,8 @@ mod tests {
                     }],
                     payment_method: None,
                     shipping_method: None,
+                    sale_kind: None,
+                    shipping_charged_grosze: 0,
                 })
                 .unwrap(),
             )?;
@@ -2937,7 +3235,7 @@ mod tests {
             assert_eq!(mixed_row.qty, 2);
             let dash = dashboard(conn, "2026-01-01", "2026-03-31")?;
             assert_eq!(dash.sets_sold, 2);
-            assert_eq!(dash.tax_revenue_grosze, 30_000);
+            assert_eq!(dash.tax_revenue_grosze, 0);
             Ok(())
         })
         .unwrap();
@@ -3062,6 +3360,8 @@ mod tests {
                         extra_items,
                         payment_method: None,
                         shipping_method: None,
+                        sale_kind: None,
+                        shipping_charged_grosze: 0,
                     })
                     .unwrap(),
                 )?;
@@ -3075,10 +3375,9 @@ mod tests {
             assert_eq!(profit.len(), 12);
             assert_eq!(dash.order_count, 10);
             assert_eq!(dash.sets_sold, sets_sold);
-            assert_eq!(dash.tax_revenue_grosze, tax_revenue);
+            assert_eq!(dash.tax_revenue_grosze, 0);
             assert_eq!(dash.tax_costs_grosze, tax_costs);
-            assert_eq!(dash.tax_income_grosze, tax_revenue - tax_costs);
-            assert_eq!(dash.warehouse_profit_grosze, tax_revenue - tax_costs);
+            assert_eq!(dash.tax_income_grosze, 0 - tax_costs);
             assert_eq!(dash.due_revenue_grosze, tax_revenue);
             let mixed = sales.iter().find(|row| row.lines.len() == 2 && row.lines[0].sku != row.lines[1].sku);
             assert!(mixed.is_some());
@@ -3169,6 +3468,8 @@ mod tests {
                     }],
                     payment_method: None,
                     shipping_method: None,
+                    sale_kind: None,
+                    shipping_charged_grosze: 0,
                 })
                 .unwrap(),
             )?;
@@ -3241,8 +3542,14 @@ mod tests {
                 "UPDATE products SET bl_price_grosze = 22_000 WHERE id = ?1",
                 [wanted_id],
             )?;
+            conn.execute(
+                "UPDATE products SET bl_price_grosze = 25_000 WHERE sku = '75301'",
+                [],
+            )?;
             let stock = profitability(conn, None, false, false)?;
             assert_eq!(stock.iter().map(|row| row.sku.as_str()).collect::<Vec<_>>(), vec!["75301"]);
+            assert_eq!(stock[0].sale_grosze, 25_000);
+            assert_eq!(stock[0].margin_bps, Some(2_000));
             let both = profitability(conn, None, true, false)?;
             assert_eq!(both.len(), 2);
             let only = profitability(conn, None, false, true)?;
@@ -3250,6 +3557,488 @@ mod tests {
             assert_eq!(only[0].sku, "10281");
             assert_eq!(only[0].purchase_grosze, 15_000);
             assert_eq!(only[0].sale_grosze, 22_000);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn tax_rules_cover_shipping_private_and_limit() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let product_id = seed_product(conn);
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("Empik".into()),
+                    purchase_date: "2026-01-10".into(),
+                    order_number: None,
+                    extra_costs_grosze: 0,
+                    notes: None,
+                    location_id: Some(1),
+                    condition_label: None,
+                    lines: vec![PurchaseLineInput {
+                        product_id,
+                        quantity: 2,
+                        unit_costs_grosze: vec![10_000, 10_000],
+                    }],
+                })
+                .unwrap(),
+            )?;
+            let ids: Vec<i64> = {
+                let mut stmt = conn.prepare("SELECT id FROM inventory_items ORDER BY id")?;
+                let rows = stmt.query_map([], |r| r.get(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            let sale_id = crate::db::sales::create_sale(
+                conn,
+                &validate_sale_input(&SaleInput {
+                    inventory_item_id: ids[0],
+                    sale_date: "2026-02-01".into(),
+                    channel: Some("BrickLink".into()),
+                    notes: None,
+                    sale_price_grosze: 30_000,
+                    commission_grosze: 0,
+                    shipping_cost_grosze: 800,
+                    packaging_cost_grosze: 0,
+                    other_costs_grosze: 0,
+                    customer_id: None,
+                    customer: Some(CustomerDraft {
+                        name: "Klient test".into(),
+                        ..Default::default()
+                    }),
+                    gift_inventory_item_ids: vec![],
+                    extra_items: vec![],
+                    payment_method: None,
+                    shipping_method: None,
+                    sale_kind: Some("UNREGISTERED_ACTIVITY".into()),
+                    shipping_charged_grosze: 1_500,
+                })
+                .unwrap(),
+            )?;
+            let dash = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert_eq!(dash.due_revenue_grosze, 31_500);
+            assert_eq!(dash.tax_revenue_grosze, 0);
+            let acc_id: i64 = conn.query_row(
+                "SELECT id FROM accounting_sales WHERE sale_id = ?1",
+                [sale_id],
+                |r| r.get(0),
+            )?;
+            update_sale(
+                conn,
+                acc_id,
+                &AccountingSalePatch {
+                    payment_date: Some("2026-02-03".into()),
+                    platform: None,
+                    order_number: None,
+                    buyer: None,
+                    shipping_charged_grosze: None,
+                    payment_status: Some("paid".into()),
+                    order_status: None,
+                    fulfilled_date: None,
+                    cash_received_grosze: Some(31_500),
+                    discount_grosze: None,
+                    sale_kind: None,
+                    refund_grosze: None,
+                    buyer_shipping_grosze: None,
+                    cancelled: None,
+                },
+            )?;
+            let paid = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert_eq!(paid.tax_revenue_grosze, 31_500);
+
+            crate::db::sales::create_sale(
+                conn,
+                &validate_sale_input(&SaleInput {
+                    inventory_item_id: ids[1],
+                    sale_date: "2026-03-01".into(),
+                    channel: Some("OLX".into()),
+                    notes: None,
+                    sale_price_grosze: 12_000,
+                    commission_grosze: 0,
+                    shipping_cost_grosze: 0,
+                    packaging_cost_grosze: 0,
+                    other_costs_grosze: 0,
+                    customer_id: None,
+                    customer: Some(CustomerDraft {
+                        name: "Prywatny".into(),
+                        ..Default::default()
+                    }),
+                    gift_inventory_item_ids: vec![],
+                    extra_items: vec![],
+                    payment_method: None,
+                    shipping_method: None,
+                    sale_kind: Some("PRIVATE_ASSET".into()),
+                    shipping_charged_grosze: 0,
+                })
+                .unwrap(),
+            )?;
+            let after_private = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert_eq!(after_private.due_revenue_grosze, 31_500);
+            let report = tax_report(conn, 2026)?;
+            assert_eq!(report.dn_limit_grosze, 1_081_350);
+            assert_eq!(report.private_rows.len(), 1);
+            assert!(report.private_rows[0].taxable);
+            update_sale(
+                conn,
+                acc_id,
+                &AccountingSalePatch {
+                    payment_date: None,
+                    platform: None,
+                    order_number: None,
+                    buyer: None,
+                    shipping_charged_grosze: None,
+                    payment_status: None,
+                    order_status: None,
+                    fulfilled_date: None,
+                    cash_received_grosze: None,
+                    discount_grosze: None,
+                    sale_kind: Some("PRIVATE_ASSET".into()),
+                    refund_grosze: None,
+                    buyer_shipping_grosze: None,
+                    cancelled: None,
+                },
+            )?;
+            let kind: String = conn.query_row(
+                "SELECT sale_kind FROM accounting_sales WHERE id = ?1",
+                [acc_id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(kind, "PRIVATE_ASSET");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn tax_sale(
+        conn: &Connection,
+        item_id: i64,
+        date: &str,
+        price: i64,
+        kind: &str,
+        buyer_shipping: i64,
+        commission: i64,
+        courier: i64,
+    ) -> i64 {
+        crate::db::sales::create_sale(
+            conn,
+            &validate_sale_input(&SaleInput {
+                inventory_item_id: item_id,
+                sale_date: date.into(),
+                channel: Some("BrickLink".into()),
+                notes: None,
+                sale_price_grosze: price,
+                commission_grosze: commission,
+                shipping_cost_grosze: courier,
+                packaging_cost_grosze: 0,
+                other_costs_grosze: 0,
+                customer_id: None,
+                customer: Some(CustomerDraft {
+                    name: "Klient test".into(),
+                    ..Default::default()
+                }),
+                gift_inventory_item_ids: vec![],
+                extra_items: vec![],
+                payment_method: None,
+                shipping_method: None,
+                sale_kind: Some(kind.into()),
+                shipping_charged_grosze: buyer_shipping,
+            })
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn acc_id(conn: &Connection, sale_id: i64) -> i64 {
+        conn.query_row(
+            "SELECT id FROM accounting_sales WHERE sale_id = ?1",
+            [sale_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn pay_sale(conn: &Connection, sale_id: i64, date: &str, cash: i64) {
+        update_sale(
+            conn,
+            acc_id(conn, sale_id),
+            &AccountingSalePatch {
+                payment_date: Some(date.into()),
+                platform: None,
+                order_number: None,
+                buyer: None,
+                shipping_charged_grosze: None,
+                payment_status: Some("paid".into()),
+                order_status: None,
+                fulfilled_date: None,
+                cash_received_grosze: Some(cash),
+                discount_grosze: None,
+                sale_kind: None,
+                refund_grosze: None,
+                buyer_shipping_grosze: None,
+                cancelled: None,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn tax_fourteen_cases_and_accepted_extras() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let product_id = seed_product(conn);
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("Empik".into()),
+                    purchase_date: "2026-01-10".into(),
+                    order_number: None,
+                    extra_costs_grosze: 0,
+                    notes: None,
+                    location_id: Some(1),
+                    condition_label: None,
+                    lines: vec![PurchaseLineInput {
+                        product_id,
+                        quantity: 12,
+                        unit_costs_grosze: vec![10_000; 12],
+                    }],
+                })
+                .unwrap(),
+            )?;
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("OLX".into()),
+                    purchase_date: "2025-01-10".into(),
+                    order_number: None,
+                    extra_costs_grosze: 0,
+                    notes: None,
+                    location_id: Some(1),
+                    condition_label: None,
+                    lines: vec![PurchaseLineInput {
+                        product_id,
+                        quantity: 1,
+                        unit_costs_grosze: vec![8_000],
+                    }],
+                })
+                .unwrap(),
+            )?;
+            let ids: Vec<i64> = {
+                let mut stmt = conn.prepare("SELECT id FROM inventory_items ORDER BY id")?;
+                let rows = stmt.query_map([], |r| r.get(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+
+            let paid_same = tax_sale(conn, ids[0], "2026-02-01", 30_000, "UNREGISTERED_ACTIVITY", 1_500, 0, 800);
+            let unpaid = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert_eq!(unpaid.due_revenue_grosze, 31_500);
+            assert_eq!(unpaid.tax_revenue_grosze, 0);
+
+            pay_sale(conn, paid_same, "2026-02-03", 31_500);
+            let paid = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert_eq!(paid.tax_revenue_grosze, 31_500);
+
+            let next_q = tax_sale(conn, ids[1], "2026-03-20", 20_000, "UNREGISTERED_ACTIVITY", 0, 0, 0);
+            let q1 = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert_eq!(q1.due_revenue_grosze, 51_500);
+            assert_eq!(q1.tax_revenue_grosze, 31_500);
+            pay_sale(conn, next_q, "2026-04-02", 20_000);
+            let q2 = dashboard(conn, "2026-04-01", "2026-06-30")?;
+            assert_eq!(q2.tax_revenue_grosze, 20_000);
+
+            let full = tax_sale(conn, ids[2], "2026-02-10", 12_000, "UNREGISTERED_ACTIVITY", 0, 0, 0);
+            pay_sale(conn, full, "2026-02-11", 12_000);
+            update_sale(
+                conn,
+                acc_id(conn, full),
+                &AccountingSalePatch {
+                    payment_date: None,
+                    platform: None,
+                    order_number: None,
+                    buyer: None,
+                    shipping_charged_grosze: None,
+                    payment_status: None,
+                    order_status: Some("returned".into()),
+                    fulfilled_date: None,
+                    cash_received_grosze: None,
+                    discount_grosze: None,
+                    sale_kind: None,
+                    refund_grosze: None,
+                    buyer_shipping_grosze: None,
+                    cancelled: Some(true),
+                },
+            )?;
+            let after_full = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert_eq!(after_full.due_revenue_grosze, 51_500);
+
+            let partial = tax_sale(conn, ids[3], "2026-02-12", 10_000, "UNREGISTERED_ACTIVITY", 0, 0, 0);
+            pay_sale(conn, partial, "2026-02-13", 10_000);
+            update_sale(
+                conn,
+                acc_id(conn, partial),
+                &AccountingSalePatch {
+                    payment_date: None,
+                    platform: None,
+                    order_number: None,
+                    buyer: None,
+                    shipping_charged_grosze: None,
+                    payment_status: None,
+                    order_status: None,
+                    fulfilled_date: None,
+                    cash_received_grosze: None,
+                    discount_grosze: None,
+                    sale_kind: None,
+                    refund_grosze: Some(2_500),
+                    buyer_shipping_grosze: None,
+                    cancelled: None,
+                },
+            )?;
+            let after_partial = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert_eq!(after_partial.due_revenue_grosze, 59_000);
+            assert_eq!(after_partial.tax_revenue_grosze, 39_000);
+
+            let over = tax_sale(conn, ids[4], "2026-02-14", 1_200_000, "UNREGISTERED_ACTIVITY", 0, 0, 0);
+            let over_dash = dashboard(conn, "2026-01-01", "2026-03-31")?;
+            assert!(over_dash.due_revenue_quarter_grosze > 1_081_350);
+            assert!(over_dash.usage_pct >= 100);
+            update_sale(
+                conn,
+                acc_id(conn, over),
+                &AccountingSalePatch {
+                    payment_date: None,
+                    platform: None,
+                    order_number: None,
+                    buyer: None,
+                    shipping_charged_grosze: None,
+                    payment_status: None,
+                    order_status: Some("cancelled".into()),
+                    fulfilled_date: None,
+                    cash_received_grosze: None,
+                    discount_grosze: None,
+                    sale_kind: None,
+                    refund_grosze: None,
+                    buyer_shipping_grosze: None,
+                    cancelled: Some(true),
+                },
+            )?;
+
+            let old_private = ids[12];
+            tax_sale(conn, old_private, "2026-02-15", 15_000, "PRIVATE_ASSET", 0, 0, 0);
+            let after_old_private = tax_report(conn, 2026)?;
+            assert_eq!(after_old_private.private_rows.len(), 1);
+            assert!(!after_old_private.private_rows[0].taxable);
+            assert_eq!(dashboard(conn, "2026-01-01", "2026-03-31")?.due_revenue_grosze, 59_000);
+
+            tax_sale(conn, ids[5], "2026-02-16", 18_000, "PRIVATE_ASSET", 500, 0, 0);
+            let young_private = tax_report(conn, 2026)?;
+            assert_eq!(young_private.private_rows.len(), 2);
+            assert!(young_private.private_rows.iter().any(|row| row.taxable && row.sale_grosze == 18_500));
+            assert_eq!(dashboard(conn, "2026-01-01", "2026-03-31")?.due_revenue_grosze, 59_000);
+            assert_eq!(young_private.dn_received_grosze, 39_000 + 20_000 + 18_500);
+
+            set_setting(conn, COST_METHOD_KEY, "incurred")?;
+            let unmarked = tax_costs(conn, "2026-01-01", "2026-12-31", "incurred")?;
+            assert_eq!(unmarked, 0);
+            let purchase_row: i64 = conn.query_row(
+                "SELECT id FROM accounting_purchases ORDER BY id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?;
+            update_purchase(
+                conn,
+                purchase_row,
+                &AccountingPurchasePatch {
+                    ean: None,
+                    document_number: None,
+                    document_type: None,
+                    payment_date: Some("2026-01-12".into()),
+                    tax_deductible: Some(true),
+                    notes: None,
+                },
+            )?;
+            assert_eq!(tax_costs(conn, "2026-01-01", "2026-12-31", "incurred")?, 120_000);
+
+            tax_sale(conn, ids[6], "2026-02-18", 22_000, "UNREGISTERED_ACTIVITY", 1_000, 700, 900);
+            let ship = dashboard(conn, "2026-02-18", "2026-02-18")?;
+            assert_eq!(ship.due_revenue_grosze, 23_000);
+
+            create_cost(
+                conn,
+                &AccountingCostInput {
+                    incurred_date: "2026-02-18".into(),
+                    category: "shipping".into(),
+                    amount_grosze: 900,
+                    currency: Some("PLN".into()),
+                    fx_rate_bps: None,
+                    vendor: None,
+                    document_number: None,
+                    description: Some("kurier".into()),
+                    sale_id: None,
+                    settlement_status: None,
+                    tax_deductible: Some(false),
+                    paid_date: Some("2026-02-18".into()),
+                },
+            )?;
+            assert_eq!(tax_costs(conn, "2026-01-01", "2026-12-31", "incurred")?, 120_000);
+
+            create_cost(
+                conn,
+                &AccountingCostInput {
+                    incurred_date: "2026-02-18".into(),
+                    category: "bl_commission".into(),
+                    amount_grosze: 700,
+                    currency: Some("PLN".into()),
+                    fx_rate_bps: None,
+                    vendor: None,
+                    document_number: Some("FV-1".into()),
+                    description: None,
+                    sale_id: None,
+                    settlement_status: None,
+                    tax_deductible: Some(true),
+                    paid_date: Some("2026-03-01".into()),
+                },
+            )?;
+            assert_eq!(tax_costs(conn, "2026-01-01", "2026-02-28", "incurred")?, 120_000);
+            assert_eq!(tax_costs(conn, "2026-03-01", "2026-03-31", "incurred")?, 700);
+            assert_eq!(tax_costs(conn, "2026-01-01", "2026-12-31", "incurred")?, 120_700);
+
+            upsert_limit(
+                conn,
+                &ActivityLimitInput {
+                    year: 2027,
+                    min_wage_grosze: 495_000,
+                    multiplier_pct: 225,
+                    notes: Some("2027".into()),
+                },
+            )?;
+            assert_eq!(tax_report(conn, 2026)?.dn_limit_grosze, 1_081_350);
+            assert_eq!(tax_report(conn, 2027)?.dn_limit_grosze, 1_113_750);
+
+            let change = tax_sale(conn, ids[7], "2026-02-20", 11_000, "UNREGISTERED_ACTIVITY", 0, 0, 0);
+            assert_eq!(dashboard(conn, "2026-02-20", "2026-02-20")?.due_revenue_grosze, 11_000);
+            update_sale(
+                conn,
+                acc_id(conn, change),
+                &AccountingSalePatch {
+                    payment_date: None,
+                    platform: None,
+                    order_number: None,
+                    buyer: None,
+                    shipping_charged_grosze: None,
+                    payment_status: None,
+                    order_status: None,
+                    fulfilled_date: None,
+                    cash_received_grosze: None,
+                    discount_grosze: None,
+                    sale_kind: Some("PRIVATE_ASSET".into()),
+                    refund_grosze: None,
+                    buyer_shipping_grosze: None,
+                    cancelled: None,
+                },
+            )?;
+            assert_eq!(dashboard(conn, "2026-02-20", "2026-02-20")?.due_revenue_grosze, 0);
             Ok(())
         })
         .unwrap();

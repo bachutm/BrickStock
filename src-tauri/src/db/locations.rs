@@ -138,7 +138,7 @@ pub fn delete_location(conn: &Connection, id: i64) -> Result<DeleteLocationOutco
     drop(stmt);
 
     let today: String = tx.query_row("SELECT date('now')", [], |row| row.get(0))?;
-    let mm = crate::db::allocate_doc_number(&tx, "MM", &today)?;
+    let mm = crate::db::allocate_doc_number_at(&tx, "MM", &today, Some(id))?;
     let note = format!("{mm} · Usunięcie magazynu — odpięcie lokalizacji");
 
     for item_id in item_ids {
@@ -195,7 +195,7 @@ pub fn move_item_location(
     )?;
 
     let today: String = tx.query_row("SELECT date('now')", [], |row| row.get(0))?;
-    let mm = crate::db::allocate_doc_number(&tx, "MM", &today)?;
+    let mm = crate::db::allocate_doc_number_at(&tx, "MM", &today, to_location_id.or(item.location_id))?;
     let path = match (&item.location_name, to_location_id) {
         (Some(from), Some(to_id)) => {
             let to_name: String = tx.query_row(

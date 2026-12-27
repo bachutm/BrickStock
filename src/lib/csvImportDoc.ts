@@ -1,6 +1,7 @@
 import type { MessageKey } from "../i18n";
 import type { PurchaseDetail, PurchaseItemRow } from "../types/purchase";
-import { conditionStatusKey } from "./condition";
+import { conditionDisplay } from "./condition";
+import { THUMB_PLACEHOLDER } from "./thumbPlaceholder";
 import { formatDate } from "./date";
 import { escapeHtml, htmlDocument } from "./printDoc";
 import {
@@ -50,9 +51,7 @@ export function visibleCsvNotes(notes: string | null | undefined): string {
 }
 
 function conditionText(label: string | null | undefined, t: Translate): string {
-  if (!label) return "—";
-  const key = conditionStatusKey(label);
-  return key ? t(key) : label;
+  return conditionDisplay(label, t);
 }
 
 export function csvImportDocumentBody(
@@ -66,15 +65,13 @@ export function csvImportDocumentBody(
     .map((group) => {
       const rows = group.items
         .map((item) => {
-          const src = images[item.productSku];
-          const thumb = src
-            ? `<img class="thumb" alt="" src="${escapeHtml(src)}">`
-            : "";
+          const src = images[item.productSku] || THUMB_PLACEHOLDER;
+          const thumb = `<img class="thumb" alt="" src="${escapeHtml(src)}" onerror="this.onerror=null;this.src='${THUMB_PLACEHOLDER}'">`;
           return `<tr><td>${thumb}</td><td>${escapeHtml(item.instanceNumber || "—")}</td><td>${escapeHtml(item.productSku)}</td><td>${escapeHtml(item.productName)}</td><td>${escapeHtml(conditionText(item.conditionLabel, t))}</td><td>${escapeHtml(format(item.unitCostGrosze))}</td></tr>`;
         })
         .join("");
       return `<h2>${escapeHtml(csvTypeLabel(group.type, t))} · ${group.items.length}</h2>
-      <table>
+      <table class="csv-doc">
         <thead><tr><th></th><th>${escapeHtml(t("field.instance"))}</th><th>${escapeHtml(t("field.sku"))}</th><th>${escapeHtml(t("field.name"))}</th><th>${escapeHtml(t("field.condition"))}</th><th>${escapeHtml(t("common.price"))}</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>`;

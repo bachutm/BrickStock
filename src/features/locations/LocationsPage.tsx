@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNo
 import { SortTh, useClientSort } from "../../components/SortTh";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { type MessageKey, useI18n } from "../../i18n";
-import { conditionStatusKey } from "../../lib/condition";
+import { conditionDisplay } from "../../lib/condition";
 import { errorMessage } from "../../lib/api";
 import { useDataReload } from "../../lib/dataEvents";
 import { getInventoryItem, listInventory } from "../../lib/inventoryApi";
@@ -911,8 +911,5 @@ function conditionLabel(
   label: string | null | undefined,
   t: (key: MessageKey) => string,
 ): string {
-  if (!label) return "—";
-  const key = conditionStatusKey(label);
-  if (key) return t(key);
-  return label;
+  return conditionDisplay(label, t);
 }

@@ -63,6 +63,10 @@ pub struct SaleInput {
     pub payment_method: Option<String>,
     #[serde(default)]
     pub shipping_method: Option<String>,
+    #[serde(default)]
+    pub sale_kind: Option<String>,
+    #[serde(default)]
+    pub shipping_charged_grosze: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +86,8 @@ pub struct ValidatedSale {
     pub extra_items: Vec<SaleLineInput>,
     pub payment_method: Option<String>,
     pub shipping_method: Option<String>,
+    pub sale_kind: String,
+    pub shipping_charged_grosze: i64,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -126,6 +132,9 @@ pub fn validate_sale_input(input: &SaleInput) -> Result<ValidatedSale, SaleValid
     }
     if input.other_costs_grosze < 0 {
         return Err(SaleValidationError::NegativeOther);
+    }
+    if input.shipping_charged_grosze < 0 {
+        return Err(SaleValidationError::NegativeShipping);
     }
     let customer_id = input.customer_id.filter(|id| *id > 0);
     let customer = match &input.customer {
@@ -201,7 +210,16 @@ pub fn validate_sale_input(input: &SaleInput) -> Result<ValidatedSale, SaleValid
         },
         payment_method: empty_to_none(input.payment_method.as_deref()),
         shipping_method: empty_to_none(input.shipping_method.as_deref()),
+        sale_kind: normalize_sale_kind(input.sale_kind.as_deref()),
+        shipping_charged_grosze: input.shipping_charged_grosze,
     })
+}
+
+fn normalize_sale_kind(value: Option<&str>) -> String {
+    match value.map(str::trim) {
+        Some("PRIVATE_ASSET") => "PRIVATE_ASSET".into(),
+        _ => "UNREGISTERED_ACTIVITY".into(),
+    }
 }
 
 fn empty_to_none(value: Option<&str>) -> Option<String> {
@@ -267,6 +285,8 @@ mod tests {
             extra_items: vec![],
             payment_method: None,
             shipping_method: None,
+            sale_kind: None,
+            shipping_charged_grosze: 0,
         };
         let validated = validate_sale_input(&input).unwrap();
         assert_eq!(validated.channel.as_deref(), Some("Allegro"));
@@ -290,6 +310,8 @@ mod tests {
             extra_items: vec![],
             payment_method: None,
             shipping_method: None,
+            sale_kind: None,
+            shipping_charged_grosze: 0,
         };
         assert_eq!(
             validate_sale_input(&input),

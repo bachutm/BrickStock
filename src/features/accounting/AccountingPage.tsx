@@ -11,7 +11,14 @@ import { errorMessage } from "../../lib/api";
 import { useDataReload } from "../../lib/dataEvents";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { compactDocLines } from "../../lib/docSkuList";
+import { csvImportDocumentBody } from "../../lib/csvImportDoc";
+import { catalogSrc } from "../../lib/catalogSrc";
+import { getPurchase } from "../../lib/purchasesApi";
+import { htmlDocument, printHtmlDocument } from "../../lib/printDoc";
+import { openExternalUrl } from "../../lib/skuLinks";
+import { PaperPreview } from "../../components/PaperPreview";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
+import { marginTone, marginToneColor } from "../../lib/marginTone";
 import {
   COST_CATEGORIES,
   addAccountingDoc,
@@ -24,6 +31,10 @@ import {
   exportPit36,
   fetchAccountingDashboard,
   fetchPit36,
+  fetchTaxReport,
+  addOtherIncome,
+  setVatStatus,
+  type TaxReport,
   fetchProfitability,
   getAccountingConfig,
   listAccountingCosts,
@@ -56,6 +67,7 @@ type Tab =
   | "profit"
   | "limit"
   | "pit"
+  | "tax"
   | "docs"
   | "settings";
 
@@ -104,6 +116,9 @@ export function AccountingPage() {
   );
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [csvDoc, setCsvDoc] = useState<{ title: string; html: string; body: string } | null>(null);
+  const [tax, setTax] = useState<TaxReport | null>(null);
+  const [otherIncome, setOtherIncome] = useState("0");
   const [dash, setDash] = useState<AccountingDashboard | null>(null);
   const [sales, setSales] = useState<AccountingSaleRow[]>([]);
   const [purchases, setPurchases] = useState<AccountingPurchaseRow[]>([]);
@@ -124,6 +139,7 @@ export function AccountingPage() {
   const [simRow, setSimRow] = useState<ProfitabilityRow | null>(null);
   const [costDraft, setCostDraft] = useState({
     incurredDate: new Date().toISOString().slice(0, 10),
+    paidDate: new Date().toISOString().slice(0, 10),
     category: "packaging",
     amount: "",
     vendor: "",
@@ -161,6 +177,7 @@ export function AccountingPage() {
       setLimits(lim);
       setDocs(docsRows);
       setPit(await fetchPit36(cfg.taxYear));
+      setTax(await fetchTaxReport(cfg.taxYear));
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -179,6 +196,26 @@ export function AccountingPage() {
       return next.size === cur.size ? cur : next;
     });
   }, [purchases]);
+
+  async function openCsvPreview(purchaseId: number, title: string) {
+    try {
+      const purchase = await getPurchase(purchaseId);
+      const images: Record<string, string> = {};
+      for (const item of purchase.items) {
+        const src = catalogSrc(item.productSku);
+        if (src) images[item.productSku] = src;
+      }
+      const body = csvImportDocumentBody(purchase, title, t, format, images);
+      setCsvDoc({
+        title,
+        html: htmlDocument(title, body),
+        body,
+      });
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
 
   async function confirmDeletePurchases(title: string, message: string, run: () => Promise<unknown>) {
     const ok = await confirm({ title, message, danger: true });
@@ -200,6 +237,7 @@ export function AccountingPage() {
     { id: "profit", key: "acc.tab.profit" },
     { id: "limit", key: "acc.tab.limit" },
     { id: "pit", key: "acc.tab.pit" },
+    { id: "tax", key: "acc.tab.tax" },
     { id: "docs", key: "acc.tab.docs" },
     { id: "settings", key: "acc.tab.settings" },
   ];
@@ -404,6 +442,8 @@ export function AccountingPage() {
                     <InfoHover text={t("acc.cashHint")} />
                   </span>
                 </th>
+                <th className="px-3 py-2">{t("acc.refund")}</th>
+                <th className="px-3 py-2">{t("field.saleKind")}</th>
                 <th className="px-3 py-2">{t("acc.status")}</th>
               </tr>
             </thead>
@@ -475,6 +515,38 @@ export function AccountingPage() {
                         }
                       }}
                     />
+                  </td>
+                  <td className="px-3 py-2">
+                    <input
+                      className="app-input w-24"
+                      maxLength={MONEY_INPUT_MAX_LEN}
+                      defaultValue={(row.refundGrosze / 100).toFixed(2).replace(".", ",")}
+                      onBlur={(e) => {
+                        try {
+                          void updateAccountingSale(row.id, {
+                            refundGrosze: toGrosze(parse, e.target.value),
+                          })
+                            .then(() => load())
+                            .catch((err) => setError(errorMessage(err)));
+                        } catch (err) {
+                          setError(errorMessage(err));
+                        }
+                      }}
+                    />
+                  </td>
+                  <td className="px-3 py-2">
+                    <select
+                      className="app-input"
+                      value={row.saleKind || "UNREGISTERED_ACTIVITY"}
+                      onChange={(e) => {
+                        void updateAccountingSale(row.id, { saleKind: e.target.value })
+                          .then(() => load())
+                          .catch((err) => setError(errorMessage(err)));
+                      }}
+                    >
+                      <option value="UNREGISTERED_ACTIVITY">{t("sale.kind.dn")}</option>
+                      <option value="PRIVATE_ASSET">{t("sale.kind.private")}</option>
+                    </select>
                   </td>
                   <td className="px-3 py-2">
                     <select
@@ -588,10 +660,32 @@ export function AccountingPage() {
                   <td className="px-3 py-2">{row.purchaseDate}</td>
                   <td className="px-3 py-2">{row.vendor ?? "—"}</td>
                   <td className="px-3 py-2">
-                    <DocSkuList lines={row.lines} fallbackSku={row.sku ?? "—"} fallbackName={row.setName ?? "—"} fallbackQty={row.qty} field="sku" />
+                    <DocSkuList
+                      lines={row.lines}
+                      fallbackSku={row.sku ?? "—"}
+                      fallbackName={row.setName ?? "—"}
+                      fallbackQty={row.qty}
+                      field="sku"
+                      onMore={
+                        row.purchaseId
+                          ? () => void openCsvPreview(row.purchaseId!, row.documentNumber || `CSV ${row.purchaseId}`)
+                          : undefined
+                      }
+                    />
                   </td>
                   <td className="px-3 py-2">
-                    <DocSkuList lines={row.lines} fallbackSku={row.sku ?? "—"} fallbackName={row.setName ?? "—"} fallbackQty={row.qty} field="name" />
+                    <DocSkuList
+                      lines={row.lines}
+                      fallbackSku={row.sku ?? "—"}
+                      fallbackName={row.setName ?? "—"}
+                      fallbackQty={row.qty}
+                      field="name"
+                      onMore={
+                        row.purchaseId
+                          ? () => void openCsvPreview(row.purchaseId!, row.documentNumber || `CSV ${row.purchaseId}`)
+                          : undefined
+                      }
+                    />
                   </td>
                   <td className="px-3 py-2">
                     <input
@@ -662,6 +756,7 @@ export function AccountingPage() {
               try {
                 void createAccountingCost({
                   incurredDate: costDraft.incurredDate,
+                  paidDate: costDraft.paidDate || null,
                   category: costDraft.category,
                   amountGrosze: toGrosze(parse, costDraft.amount),
                   currency: "PLN",
@@ -686,6 +781,13 @@ export function AccountingPage() {
               value={costDraft.incurredDate}
               onChange={(e) => setCostDraft((d) => ({ ...d, incurredDate: e.target.value }))}
               required
+            />
+            <input
+              type="date"
+              className="app-input"
+              value={costDraft.paidDate}
+              onChange={(e) => setCostDraft((d) => ({ ...d, paidDate: e.target.value }))}
+              aria-label={t("acc.paidDate")}
             />
             <select
               className="app-input"
@@ -729,6 +831,7 @@ export function AccountingPage() {
               <thead>
                 <tr className="app-muted border-b border-[var(--border)]">
                   <th className="px-3 py-2">{t("acc.date")}</th>
+                  <th className="px-3 py-2">{t("acc.paidDate")}</th>
                   <th className="px-3 py-2">{t("acc.category")}</th>
                   <th className="px-3 py-2">{t("acc.amount")}</th>
                   <th className="px-3 py-2">{t("acc.desc")}</th>
@@ -739,6 +842,7 @@ export function AccountingPage() {
                 {costs.map((row) => (
                   <tr key={row.id} className="border-b border-[var(--border)]">
                     <td className="px-3 py-2">{row.incurredDate}</td>
+                    <td className="px-3 py-2">{row.paidDate ?? "—"}</td>
                     <td className="px-3 py-2">{t(`acc.cat.${row.category}` as MessageKey)}</td>
                     <td className="px-3 py-2">{format(row.amountPlnGrosze)}</td>
                     <td className="px-3 py-2">{row.description ?? "—"}</td>
@@ -765,7 +869,10 @@ export function AccountingPage() {
 
       {tab === "profit" ? (
         <div className="flex flex-col gap-3">
-          <p className="app-muted text-sm">{t("acc.profitHint")}</p>
+          <p className="app-muted flex items-center gap-2 text-sm">
+            {t("acc.profitHint")}
+            <InfoHover text={t("acc.marginHint")} />
+          </p>
           <form
             className="app-card flex flex-wrap gap-2 p-3 text-sm"
             onSubmit={(e) => {
@@ -808,7 +915,11 @@ export function AccountingPage() {
               <p className="app-muted">
                 {t("acc.minPrice")}: {format(simRow.minPriceGrosze)} · {t("acc.opProfit")}:{" "}
                 {format(simRow.operatingProfitGrosze)} ·{" "}
-                {simRow.marginBps != null ? `${(simRow.marginBps / 100).toFixed(1)}%` : "—"}
+                {simRow.marginBps != null ? (
+                  <MarginMark bps={simRow.marginBps} />
+                ) : (
+                  "—"
+                )}
               </p>
             ) : null}
           </form>
@@ -869,7 +980,7 @@ export function AccountingPage() {
                     <td className="px-3 py-2">{format(row.minPriceGrosze)}</td>
                     <td className="px-3 py-2">{format(row.operatingProfitGrosze)}</td>
                     <td className="px-3 py-2">
-                      {row.marginBps != null ? `${(row.marginBps / 100).toFixed(1)}%` : "—"}
+                      {row.marginBps != null ? <MarginMark bps={row.marginBps} /> : "—"}
                     </td>
                     <td className="px-3 py-2">{format(aim)}</td>
                     <td className="px-3 py-2">{worth}</td>
@@ -885,6 +996,15 @@ export function AccountingPage() {
       {tab === "limit" ? (
         <div className="flex flex-col gap-3">
           {dash?.ceidgRequired ? <p className="app-error font-medium">{t("acc.ceidg")}</p> : null}
+          <p className="text-sm">
+            <button
+              type="button"
+              className="text-[var(--accent)] hover:underline"
+              onClick={() => void openExternalUrl("https://podatki.gov.pl/poradniki-i-informatory/dzialalnosc-nierejestrowana")}
+            >
+              {t("acc.limitGov")}
+            </button>
+          </p>
           <form
             className="app-card grid gap-2 p-3 text-sm sm:grid-cols-4"
             onSubmit={(e) => {
@@ -1002,6 +1122,97 @@ export function AccountingPage() {
             >
               XLSX
             </button>
+          </div>
+        </div>
+      ) : null}
+
+      {tab === "tax" && tax ? (
+        <div className="flex flex-col gap-3">
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="app-card p-3">
+              <p className="app-muted text-xs">{t("tax.quarterDue")}</p>
+              <p className="font-semibold">{format(tax.dnDueQuarterGrosze)} / {format(tax.dnLimitGrosze)}</p>
+            </div>
+            <div className="app-card p-3">
+              <p className="app-muted text-xs">{t("tax.yearReceived")}</p>
+              <p className="font-semibold">{format(tax.dnReceivedGrosze)}</p>
+            </div>
+            <div className="app-card p-3">
+              <p className="app-muted text-xs">{t("tax.yearIncome")}</p>
+              <p className="font-semibold">{format(tax.dnIncomeGrosze)}</p>
+            </div>
+          </div>
+          <p className="app-muted text-sm">{tax.pitScaleNote}</p>
+          <form
+            className="app-card flex flex-wrap items-end gap-2 p-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              try {
+                void addOtherIncome({
+                  incomeDate: new Date().toISOString().slice(0, 10),
+                  amountGrosze: toGrosze(parse, otherIncome),
+                })
+                  .then(() => load())
+                  .catch((err) => setError(errorMessage(err)));
+              } catch (err) {
+                setError(errorMessage(err));
+              }
+            }}
+          >
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="app-muted">{t("tax.otherIncome")}</span>
+              <input
+                className="app-input"
+                value={otherIncome}
+                onChange={(e) => setOtherIncome(limitMoneyDraft(e.target.value))}
+              />
+            </label>
+            <button type="submit" className="app-btn app-btn-primary">{t("common.save")}</button>
+            <p className="app-muted text-sm">{format(tax.otherIncomeGrosze)}</p>
+          </form>
+          <div className="app-card overflow-auto p-0">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="app-muted border-b border-[var(--border)]">
+                  <th className="px-3 py-2">{t("acc.date")}</th>
+                  <th className="px-3 py-2">{t("tax.bought")}</th>
+                  <th className="px-3 py-2">{t("acc.amount")}</th>
+                  <th className="px-3 py-2">{t("tax.cost")}</th>
+                  <th className="px-3 py-2">{t("tax.privatePit")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tax.privateRows.map((row) => (
+                  <tr key={`${row.saleId}-${row.saleDate}`} className="border-b border-[var(--border)]">
+                    <td className="px-3 py-2">{row.saleDate}</td>
+                    <td className="px-3 py-2">{row.purchaseDate ?? "—"}</td>
+                    <td className="px-3 py-2">{format(row.saleGrosze)}</td>
+                    <td className="px-3 py-2">{format(row.costGrosze)}</td>
+                    <td className="px-3 py-2">{row.taxable ? t("tax.yes") : t("tax.no")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="app-card grid gap-2 p-3 text-sm sm:grid-cols-3">
+            <label className="flex flex-col gap-1">
+              <span className="app-muted">{t("tax.vatStatus")}</span>
+              <select
+                className="app-input"
+                value={tax.vatStatus}
+                onChange={(e) => {
+                  void setVatStatus(e.target.value)
+                    .then(() => load())
+                    .catch((err) => setError(errorMessage(err)));
+                }}
+              >
+                <option value="exempt">{t("tax.vat.exempt")}</option>
+                <option value="active">{t("tax.vat.active")}</option>
+                <option value="review">{t("tax.vat.review")}</option>
+              </select>
+            </label>
+            <p>{t("tax.vatSales")}: {format(tax.vatSalesGrosze)}</p>
+            <p>{t("tax.vatLimit")}: {format(tax.vatLimitGrosze)}</p>
           </div>
         </div>
       ) : null}
@@ -1154,7 +1365,43 @@ export function AccountingPage() {
         </form>
       ) : null}
       {dialog}
+      {csvDoc ? (
+        <PaperPreview
+          title={csvDoc.title}
+          html={csvDoc.html}
+          printLabel={t("docs.print")}
+          onPrint={() => printHtmlDocument(csvDoc.title, csvDoc.body)}
+          onClose={() => setCsvDoc(null)}
+        />
+      ) : null}
     </div>
+  );
+}
+
+function MarginMark({ bps }: { bps: number }) {
+  const { t } = useI18n();
+  const tone = marginTone(bps);
+  const label =
+    tone === "low"
+      ? t("acc.marginLow")
+      : tone === "ok"
+        ? t("acc.marginOk")
+        : tone === "good"
+          ? t("acc.marginGood")
+          : tone === "great"
+            ? t("acc.marginGreat")
+            : t("acc.marginBest");
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span
+        className="h-2.5 w-2.5 shrink-0 rounded-full"
+        style={{ background: marginToneColor(tone) }}
+        title={label}
+      />
+      <span style={{ color: marginToneColor(tone) }}>
+        {(bps / 100).toFixed(1)}% · {label}
+      </span>
+    </span>
   );
 }
 
@@ -1164,12 +1411,14 @@ function DocSkuList({
   fallbackName,
   fallbackQty,
   field,
+  onMore,
 }: {
   lines: AccountingDocLine[] | undefined;
   fallbackSku: string;
   fallbackName: string;
   fallbackQty: number;
   field: "sku" | "name" | "qty";
+  onMore?: () => void;
 }) {
   const { t } = useI18n();
   const rows =
@@ -1177,6 +1426,15 @@ function DocSkuList({
       ? lines
       : [{ sku: fallbackSku, name: fallbackName, qty: fallbackQty }];
   const compact = compactDocLines(rows);
+  if (compact.extra > 0 && field !== "qty") {
+    return onMore ? (
+      <button type="button" className="text-[var(--accent)] hover:underline" onClick={onMore}>
+        {t("acc.moreLines", { n: rows.length })}
+      </button>
+    ) : (
+      <span className="app-muted">{t("acc.moreLines", { n: rows.length })}</span>
+    );
+  }
   if (field === "qty" && compact.extra > 0) {
     return <span>{fallbackQty}</span>;
   }
@@ -1193,9 +1451,6 @@ function DocSkuList({
           <span key={`${line.sku}-${line.name}`}>{line.qty}</span>
         ),
       )}
-      {compact.extra > 0 && field !== "qty" ? (
-        <span className="app-muted">{t("acc.moreLines", { n: compact.extra })}</span>
-      ) : null}
     </div>
   );
 }

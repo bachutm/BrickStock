@@ -392,6 +392,8 @@ fn sell_response(req: &Request, db_path: &Path, app: &AppHandle) -> Response {
         extra_items: Vec::new(),
         payment_method: None,
         shipping_method: None,
+        sale_kind: None,
+        shipping_charged_grosze: 0,
     };
     let validated = match validate_sale_input(&input) {
         Ok(value) => value,
@@ -1108,6 +1110,8 @@ mod tests {
         extra_items: Vec::new(),
                 payment_method: None,
                 shipping_method: None,
+                sale_kind: None,
+                shipping_charged_grosze: 0,
             };
             let validated = validate_sale_input(&input).unwrap();
             sales::create_sale(conn, &validated)?;

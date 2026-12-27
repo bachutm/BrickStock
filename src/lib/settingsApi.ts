@@ -267,6 +267,29 @@ export async function resetApplication(
   return invoke<void>("reset_application", { password, deleteBackups });
 }
 
+export type SalesChannels = {
+  decided: boolean;
+  channels: string[];
+  rejected: string[];
+};
+
+export const SALES_CHANNEL_PROPOSALS = [
+  "Allegro",
+  "OLX",
+  "ebay",
+  "Amazon",
+  "BrickLink",
+  "BrickOwl",
+] as const;
+
+export async function getSalesChannels(): Promise<SalesChannels> {
+  return invoke<SalesChannels>("get_sales_channels");
+}
+
+export async function setSalesChannels(input: SalesChannels): Promise<SalesChannels> {
+  return invoke<SalesChannels>("set_sales_channels", { input });
+}
+
 export async function getAppCurrency(): Promise<string> {
   return invoke<string>("get_app_currency");
 }

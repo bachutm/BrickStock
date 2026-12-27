@@ -723,17 +723,8 @@ fn approve_quantity_stocktake(conn: &Connection, id: i64) -> Result<StocktakeDet
             }
         }
     }
-    let code: String = tx.query_row(
-        "SELECT COALESCE(NULLIF(TRIM(code), ''), CAST(id AS TEXT)) FROM locations WHERE id = ?1",
-        [location_id],
-        |row| row.get(0),
-    )?;
-    let allocated = crate::db::allocate_doc_number(&tx, "INW", &crate::db::today_iso())?;
-    let number = allocated
-        .strip_prefix("INW ")
-        .and_then(|rest| rest.split_once('/'))
-        .map(|(n, year)| format!("INW {n}/{code}/{year}"))
-        .unwrap_or(allocated);
+    let number =
+        crate::db::allocate_doc_number_at(&tx, "INW", &crate::db::today_iso(), Some(location_id))?;
     tx.execute(
         "UPDATE stocktakes
          SET status = 'approved', doc_number = ?1, approved_at = datetime('now'), closed_at = datetime('now')
