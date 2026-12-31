@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { SortTh, useClientSort } from "../../components/SortTh";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { type MessageKey, useI18n } from "../../i18n";
@@ -10,6 +10,7 @@ import { InfoHover } from "../../components/InfoHover";
 import { PinnedSelect } from "../../components/PinnedSelect";
 import { StatusOk } from "../../components/StatusOk";
 import { ItemDetailModal } from "../stock/ItemDetailModal";
+import { itemDetailSlot } from "../../lib/modalSlot";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { groupMoves } from "../../lib/moveGroups";
 import { locationLabel } from "../../lib/locationLabel";
@@ -74,6 +75,8 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
   const [mmFilter, setMmFilter] = useState<"all" | "plus" | "minus">("all");
   const [logOpen, setLogOpen] = useState(false);
   const [selected, setSelected] = useState<InventoryItem | null>(null);
+  const closeSelected = useRef(() => setSelected(null));
+  closeSelected.current = () => setSelected(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -110,6 +113,10 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    return () => itemDetailSlot.release(closeSelected.current);
   }, []);
 
   useEffect(() => {
@@ -278,7 +285,9 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
 
   async function openLogItem(row: StockMovementRow) {
     try {
-      setSelected(await getInventoryItem(row.inventoryItemId));
+      const next = await getInventoryItem(row.inventoryItemId);
+      itemDetailSlot.take(closeSelected.current);
+      setSelected(next);
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -887,7 +896,10 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
       {selected ? (
         <ItemDetailModal
           item={selected}
-          onClose={() => setSelected(null)}
+          onClose={() => {
+            itemDetailSlot.release(closeSelected.current);
+            setSelected(null);
+          }}
           onChanged={(next) => {
             if (next) setSelected(next);
             void load();

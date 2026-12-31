@@ -25,6 +25,7 @@ const FX_INTERVAL_KEY: &str = "fx_interval_min";
 const SELLER_KEY: &str = "seller_profile";
 const BACKUP_KEEP_KEY: &str = "backup_keep";
 const SALES_CHANNELS_KEY: &str = "sales.channels";
+const PLATFORM_FEES_KEY: &str = "sales.platform_fees";
 pub const BACKUP_KEEP_DEFAULT: i64 = 5;
 pub const IMPORT_HASHES_KEY: &str = "import.file_hashes";
 pub const CATALOG_IMAGES_DIR_KEY: &str = "catalog_images_dir";
@@ -497,6 +498,255 @@ pub fn set_sales_channels(conn: &Connection, input: &SalesChannels) -> Result<Sa
     Ok(next)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformFee {
+    pub name: String,
+    pub commission_bps: i64,
+    pub fixed_fee_grosze: i64,
+    pub payment_bps: i64,
+    pub shipping_grosze: i64,
+    pub packaging_grosze: i64,
+    pub other_grosze: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformFees {
+    #[serde(default)]
+    pub seller_kind: String,
+    #[serde(default)]
+    pub fees: Vec<PlatformFee>,
+    #[serde(default)]
+    pub private_fees: Vec<PlatformFee>,
+    #[serde(default)]
+    pub company_fees: Vec<PlatformFee>,
+    #[serde(default)]
+    pub fees_version: i64,
+}
+
+fn seller_kind_of(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("company") {
+        "company".into()
+    } else {
+        "private".into()
+    }
+}
+
+fn default_platform_fee(name: &str, kind: &str) -> PlatformFee {
+    let company = kind == "company";
+    let key = name.trim().to_ascii_lowercase();
+    let (commission_bps, fixed_fee_grosze, payment_bps) = match key.as_str() {
+        "allegro" => (615, 49, 0),
+        "olx" => (650, 0, 0),
+        "ebay" if company => (1100, 190, 35),
+        "ebay" => (1100, 135, 43),
+        "amazon" if company => (1000, 0, 0),
+        "amazon" => (1000, 400, 0),
+        "bricklink" => (300, 0, 0),
+        "brickowl" => (265, 0, 0),
+        _ => (0, 0, 0),
+    };
+    PlatformFee {
+        name: name.trim().to_string(),
+        commission_bps,
+        fixed_fee_grosze,
+        payment_bps,
+        shipping_grosze: 0,
+        packaging_grosze: 0,
+        other_grosze: 0,
+    }
+}
+
+fn clamp_fee(mut fee: PlatformFee) -> Option<PlatformFee> {
+    let name = clean_channel_name(&fee.name)?;
+    fee.name = name;
+    fee.commission_bps = fee.commission_bps.clamp(0, 10_000);
+    fee.payment_bps = fee.payment_bps.clamp(0, 10_000);
+    fee.fixed_fee_grosze = fee.fixed_fee_grosze.max(0);
+    fee.shipping_grosze = fee.shipping_grosze.max(0);
+    fee.packaging_grosze = fee.packaging_grosze.max(0);
+    fee.other_grosze = fee.other_grosze.max(0);
+    Some(fee)
+}
+
+fn clamp_fee_list(rows: &[PlatformFee]) -> Vec<PlatformFee> {
+    let mut fees = Vec::new();
+    for row in rows {
+        if let Some(clean) = clamp_fee(row.clone()) {
+            if !fees
+                .iter()
+                .any(|item: &PlatformFee| item.name.eq_ignore_ascii_case(&clean.name))
+            {
+                fees.push(clean);
+            }
+        }
+    }
+    fees
+}
+
+fn fee_is_blank(fee: &PlatformFee) -> bool {
+    fee.commission_bps == 0
+        && fee.fixed_fee_grosze == 0
+        && fee.payment_bps == 0
+        && fee.shipping_grosze == 0
+        && fee.packaging_grosze == 0
+        && fee.other_grosze == 0
+}
+
+fn upgrade_fee_defaults(fees: &mut [PlatformFee], kind: &str, version: i64) {
+    if version >= 2 {
+        return;
+    }
+    for fee in fees {
+        if fee.name.eq_ignore_ascii_case("olx") && fee_is_blank(fee) {
+            *fee = default_platform_fee(&fee.name, kind);
+        }
+    }
+}
+
+fn merge_fee_list(saved: &[PlatformFee], names: &[String], kind: &str) -> Vec<PlatformFee> {
+    let mut fees = Vec::new();
+    for name in names {
+        if let Some(existing) = saved
+            .iter()
+            .find(|row| row.name.eq_ignore_ascii_case(name))
+        {
+            if let Some(clean) = clamp_fee(existing.clone()) {
+                fees.push(clean);
+            }
+        } else {
+            fees.push(default_platform_fee(name, kind));
+        }
+    }
+    fees
+}
+
+/// Paczkomaty InPost w Allegro Smart. Konto zwykłe ma tylko tę metodę.
+/// shortcut: konto firmowe liczy InPost, nie tańsze Allegro Delivery; gdy trzeba, wpisz inną kwotę w wysyłce.
+pub fn allegro_smart_inpost_grosze(sale_grosze: i64) -> i64 {
+    match sale_grosze.max(0) {
+        0..=2_999 => 0,
+        3_000..=4_499 => 159,
+        4_500..=6_499 => 319,
+        6_500..=9_999 => 519,
+        10_000..=14_999 => 789,
+        _ => 999,
+    }
+}
+
+pub fn platform_shipping_grosze(fee: &PlatformFee, sale_grosze: i64) -> i64 {
+    if fee.shipping_grosze > 0 {
+        return fee.shipping_grosze;
+    }
+    if fee.name.eq_ignore_ascii_case("allegro") {
+        return allegro_smart_inpost_grosze(sale_grosze);
+    }
+    0
+}
+
+pub fn fee_amounts(fee: &PlatformFee, sale_grosze: i64) -> (i64, i64) {
+    let sale = sale_grosze.max(0);
+    let commission = sale
+        .saturating_mul(fee.commission_bps)
+        .saturating_add(5_000)
+        / 10_000
+        + fee.fixed_fee_grosze;
+    let payment = sale.saturating_mul(fee.payment_bps).saturating_add(5_000) / 10_000;
+    (commission, payment)
+}
+
+pub fn get_platform_fees(conn: &Connection) -> Result<PlatformFees, DbError> {
+    let saved: PlatformFees = match get_setting(conn, PLATFORM_FEES_KEY)? {
+        Some(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+        None => PlatformFees::default(),
+    };
+    let channels = get_sales_channels(conn)?;
+    let mut names = vec![
+        "Allegro".to_string(),
+        "OLX".to_string(),
+        "ebay".to_string(),
+        "Amazon".to_string(),
+        "BrickLink".to_string(),
+        "BrickOwl".to_string(),
+        "prywatnie".to_string(),
+        "telefon".to_string(),
+    ];
+    for name in channels.channels {
+        if !names.iter().any(|item| item.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    let old_blob = saved.private_fees.is_empty()
+        && saved.company_fees.is_empty()
+        && !saved.fees.is_empty();
+    let kind = if saved.seller_kind.trim().is_empty() {
+        if old_blob {
+            "company".into()
+        } else {
+            "private".into()
+        }
+    } else {
+        seller_kind_of(&saved.seller_kind)
+    };
+    let private_src = if saved.private_fees.is_empty() && old_blob {
+        Vec::new()
+    } else {
+        saved.private_fees
+    };
+    let company_src = if saved.company_fees.is_empty() && old_blob {
+        saved.fees
+    } else {
+        saved.company_fees
+    };
+    let mut private_fees = merge_fee_list(&private_src, &names, "private");
+    let mut company_fees = merge_fee_list(&company_src, &names, "company");
+    upgrade_fee_defaults(&mut private_fees, "private", saved.fees_version);
+    upgrade_fee_defaults(&mut company_fees, "company", saved.fees_version);
+    let fees = if kind == "company" {
+        company_fees.clone()
+    } else {
+        private_fees.clone()
+    };
+    Ok(PlatformFees {
+        seller_kind: kind,
+        fees,
+        private_fees,
+        company_fees,
+        fees_version: saved.fees_version.max(2),
+    })
+}
+
+pub fn set_platform_fees(conn: &Connection, input: &PlatformFees) -> Result<PlatformFees, DbError> {
+    let kind = seller_kind_of(&input.seller_kind);
+    let mut private_fees = clamp_fee_list(&input.private_fees);
+    let mut company_fees = clamp_fee_list(&input.company_fees);
+    if private_fees.is_empty() && kind == "private" {
+        private_fees = clamp_fee_list(&input.fees);
+    }
+    if company_fees.is_empty() && kind == "company" {
+        company_fees = clamp_fee_list(&input.fees);
+    }
+    let raw = serde_json::to_string(&PlatformFees {
+        seller_kind: kind,
+        fees: Vec::new(),
+        private_fees,
+        company_fees,
+        fees_version: 2,
+    })
+    .map_err(|err| DbError::Business(err.to_string()))?;
+    set_setting(conn, PLATFORM_FEES_KEY, &raw)?;
+    get_platform_fees(conn)
+}
+
+pub fn find_platform_fee(conn: &Connection, name: &str) -> Result<Option<PlatformFee>, DbError> {
+    let fees = get_platform_fees(conn)?;
+    Ok(fees
+        .fees
+        .into_iter()
+        .find(|row| row.name.eq_ignore_ascii_case(name.trim())))
+}
+
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, DbError> {
     let value = conn
         .query_row(
@@ -950,6 +1200,99 @@ mod tests {
             )?;
             assert_eq!(saved.channels, vec!["Allegro".to_string(), "OLX".to_string()]);
             assert_eq!(get_sales_channels(conn)?.rejected, vec!["ebay".to_string()]);
+            let fees = get_platform_fees(conn)?;
+            let allegro = fees
+                .fees
+                .iter()
+                .find(|row| row.name == "Allegro")
+                .expect("Allegro");
+            assert_eq!(fees.seller_kind, "private");
+            assert_eq!(allegro.commission_bps, 615);
+            let olx_private = fees
+                .private_fees
+                .iter()
+                .find(|row| row.name == "OLX")
+                .expect("OLX private");
+            assert_eq!(olx_private.commission_bps, 650);
+            set_setting(
+                conn,
+                PLATFORM_FEES_KEY,
+                r#"{"sellerKind":"private","privateFees":[{"name":"OLX","commissionBps":0,"fixedFeeGrosze":0,"paymentBps":0,"shippingGrosze":0,"packagingGrosze":0,"otherGrosze":0}],"companyFees":[{"name":"OLX","commissionBps":650,"fixedFeeGrosze":0,"paymentBps":0,"shippingGrosze":0,"packagingGrosze":0,"otherGrosze":0}]}"#,
+            )?;
+            let upgraded = get_platform_fees(conn)?;
+            let olx_upgraded = upgraded
+                .private_fees
+                .iter()
+                .find(|row| row.name == "OLX")
+                .expect("OLX upgraded");
+            assert_eq!(olx_upgraded.commission_bps, 650);
+            let olx_company = fees
+                .company_fees
+                .iter()
+                .find(|row| row.name == "OLX")
+                .expect("OLX company");
+            assert_eq!(olx_company.commission_bps, 650);
+            let ebay_private = fees
+                .private_fees
+                .iter()
+                .find(|row| row.name == "ebay")
+                .expect("ebay private");
+            assert_eq!(ebay_private.fixed_fee_grosze, 135);
+            assert_eq!(ebay_private.payment_bps, 43);
+            let ebay_company = fees
+                .company_fees
+                .iter()
+                .find(|row| row.name == "ebay")
+                .expect("ebay company");
+            assert_eq!(ebay_company.fixed_fee_grosze, 190);
+            assert_eq!(ebay_company.payment_bps, 35);
+            let (commission, payment) = fee_amounts(allegro, 10_000);
+            assert_eq!(commission, 615 + 49);
+            assert_eq!(payment, 0);
+            assert_eq!(allegro_smart_inpost_grosze(2_999), 0);
+            assert_eq!(allegro_smart_inpost_grosze(3_000), 159);
+            assert_eq!(allegro_smart_inpost_grosze(10_000), 789);
+            assert_eq!(allegro_smart_inpost_grosze(15_000), 999);
+            assert_eq!(platform_shipping_grosze(allegro, 10_000), 789);
+            let saved_fees = set_platform_fees(
+                conn,
+                &PlatformFees {
+                    seller_kind: "private".into(),
+                    fees: vec![PlatformFee {
+                        name: "Allegro".into(),
+                        commission_bps: 500,
+                        fixed_fee_grosze: 0,
+                        payment_bps: 100,
+                        shipping_grosze: 200,
+                        packaging_grosze: 0,
+                        other_grosze: 0,
+                    }],
+                    ..PlatformFees::default()
+                },
+            )?;
+            let allegro = saved_fees
+                .fees
+                .iter()
+                .find(|row| row.name == "Allegro")
+                .expect("Allegro");
+            assert_eq!(allegro.commission_bps, 500);
+            assert_eq!(allegro.shipping_grosze, 200);
+            let company = set_platform_fees(
+                conn,
+                &PlatformFees {
+                    seller_kind: "company".into(),
+                    private_fees: saved_fees.private_fees,
+                    company_fees: saved_fees.company_fees,
+                    ..PlatformFees::default()
+                },
+            )?;
+            assert_eq!(company.seller_kind, "company");
+            let olx = company
+                .fees
+                .iter()
+                .find(|row| row.name == "OLX")
+                .expect("OLX");
+            assert_eq!(olx.commission_bps, 650);
             Ok(())
         })
         .unwrap();

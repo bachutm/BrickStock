@@ -135,12 +135,12 @@ export function ItemCodes({ instanceNumber, sku, name }: Props) {
         {barcode ? (
           <button
             type="button"
-            className="rounded-xl border border-[var(--border)] bg-white p-3 text-center text-black"
+            className="w-full max-w-full rounded-xl border border-[var(--border)] bg-white p-3 text-center text-black"
             onClick={() => setOpen("barcode")}
             aria-label={t("item.enlargeCode")}
           >
             <div
-              className="flex justify-center overflow-x-auto"
+              className="item-code-barcode flex max-w-full justify-center"
               dangerouslySetInnerHTML={{ __html: barcode }}
             />
             <span className="mt-1 block font-mono text-xs tracking-widest">{instanceNumber}</span>
@@ -181,7 +181,11 @@ export function ItemCodes({ instanceNumber, sku, name }: Props) {
                 <StatusOk tone="error" text={error} onClose={() => setError(null)} />
                 <StatusOk text={notice} onClose={() => setNotice(null)} />
                 <div
-                  className="item-code-preview-svg"
+                  className={
+                    open === "barcode"
+                      ? "item-code-preview-svg item-code-barcode"
+                      : "item-code-preview-svg"
+                  }
                   dangerouslySetInnerHTML={{ __html: previewSvg }}
                 />
                 <p className="app-muted text-center text-sm">

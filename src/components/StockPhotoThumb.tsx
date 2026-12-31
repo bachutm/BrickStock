@@ -6,6 +6,7 @@ import {
 } from "../lib/inventoryApi";
 import { catalogSrc } from "../lib/catalogSrc";
 import { fileSrc } from "../lib/fileSrc";
+import { stockThumbSrc } from "../lib/stockThumb";
 import { THUMB_PLACEHOLDER } from "../lib/thumbPlaceholder";
 
 type Props = {
@@ -13,6 +14,7 @@ type Props = {
   productSku?: string;
   productImagePath?: string | null;
   photoCount: number;
+  displayPhotoId?: number | null;
   onZoom?: (src: string) => void;
 };
 
@@ -21,6 +23,7 @@ export function StockPhotoThumb({
   productSku,
   productImagePath,
   photoCount,
+  displayPhotoId,
   onZoom,
 }: Props) {
   const protocolSrc = catalogSrc(productSku) ?? fileSrc(productImagePath);
@@ -29,13 +32,36 @@ export function StockPhotoThumb({
   const [loaded, setLoaded] = useState(false);
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [chosenSrc, setChosenSrc] = useState<string | null>(null);
+  const [catalogFailed, setCatalogFailed] = useState(false);
 
   useEffect(() => {
     setSkuSrc(catalogSrc(productSku) ?? fileSrc(productImagePath));
     setUserSrcs([]);
     setLoaded(false);
     setIndex(0);
-  }, [inventoryItemId, productImagePath, productSku, photoCount]);
+    setChosenSrc(null);
+    setCatalogFailed(false);
+  }, [inventoryItemId, productImagePath, productSku, photoCount, displayPhotoId]);
+
+  useEffect(() => {
+    if (!displayPhotoId) {
+      setChosenSrc(null);
+      return;
+    }
+    let alive = true;
+    void getInventoryPhoto(displayPhotoId)
+      .then((row) => {
+        if (!alive) return;
+        setChosenSrc(`data:${row.mimeType};base64,${row.dataBase64}`);
+      })
+      .catch(() => {
+        if (alive) setChosenSrc(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [displayPhotoId, inventoryItemId]);
 
   const loadCatalogFallback = useCallback(async (): Promise<string | null> => {
     if (!productSku) {
@@ -78,11 +104,17 @@ export function StockPhotoThumb({
     }
   }, [busy, inventoryItemId, loaded, photoCount, userSrcs]);
 
+  useEffect(() => {
+    if (photoCount < 1 || loaded) return;
+    void ensureUser();
+  }, [photoCount, loaded, ensureUser]);
+
   async function onClick(event: MouseEvent) {
     event.stopPropagation();
-    let catalog = skuSrc && skuSrc !== THUMB_PLACEHOLDER ? skuSrc : null;
+    let catalog = skuSrc && skuSrc !== THUMB_PLACEHOLDER && !catalogFailed ? skuSrc : null;
     if (!catalog && productSku) {
       catalog = await loadCatalogFallback();
+      if (catalog) setCatalogFailed(false);
     }
     let user = userSrcs;
     if (!loaded && photoCount > 0) {
@@ -92,23 +124,30 @@ export function StockPhotoThumb({
     if (catalog) slides.push(catalog);
     slides.push(...user);
     if (slides.length === 0) return;
-    const current = slides[Math.min(index, slides.length - 1)] ?? slides[0]!;
+    const current =
+      chosenSrc ?? slides[Math.min(index, slides.length - 1)] ?? slides[0]!;
     if (onZoom) {
       onZoom(current);
       if (slides.length > 1) {
+        setChosenSrc(null);
         setIndex((prev) => (prev + 1) % slides.length);
       }
       return;
     }
     if (slides.length > 1) {
+      setChosenSrc(null);
       setIndex((prev) => (prev + 1) % slides.length);
     }
   }
 
-  const slides: string[] = [];
-  if (skuSrc) slides.push(skuSrc);
-  slides.push(...userSrcs);
-  const current = slides[Math.min(index, Math.max(slides.length - 1, 0))] ?? THUMB_PLACEHOLDER;
+  const userSrc = userSrcs[Math.min(index, Math.max(userSrcs.length - 1, 0))] ?? null;
+  const current = stockThumbSrc({
+    chosenSrc,
+    catalogSrc: skuSrc && skuSrc !== THUMB_PLACEHOLDER ? skuSrc : null,
+    catalogFailed,
+    userSrc,
+    placeholder: THUMB_PLACEHOLDER,
+  });
 
   return (
     <button type="button" className="stock-thumb-btn" onClick={(e) => void onClick(e)}>
@@ -117,12 +156,26 @@ export function StockPhotoThumb({
         alt=""
         className="stock-thumb"
         onError={() => {
+          if (chosenSrc && current === chosenSrc) {
+            setChosenSrc(null);
+            return;
+          }
+          if (userSrc && current === userSrc) {
+            setUserSrcs((prev) => prev.filter((src) => src !== userSrc));
+            return;
+          }
+          setCatalogFailed(true);
           if (skuSrc === THUMB_PLACEHOLDER || skuSrc?.startsWith("data:")) {
-            setSkuSrc(THUMB_PLACEHOLDER);
+            setSkuSrc(null);
             return;
           }
           void loadCatalogFallback().then((src) => {
-            if (!src) setSkuSrc(THUMB_PLACEHOLDER);
+            if (!src) {
+              setSkuSrc(null);
+              setCatalogFailed(true);
+            } else {
+              setCatalogFailed(false);
+            }
           });
         }}
       />

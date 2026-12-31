@@ -39,6 +39,8 @@ import { csvImportDocumentBody, csvImportDocumentHtml, visibleCsvNotes } from ".
 import { printHtmlDocument } from "../../lib/printDoc";
 import { catalogSrc } from "../../lib/catalogSrc";
 import { PaperPreview } from "../../components/PaperPreview";
+import { FilePreview } from "../../components/FilePreview";
+import { fileSrc } from "../../lib/fileSrc";
 import {
   getSalesChannels,
   lookupCatalogPrice,
@@ -48,13 +50,50 @@ import {
 } from "../../lib/settingsApi";
 import {
   addAccountingDoc,
+  listAccountingDocs,
   listPurchaseDocMarks,
+  readAccountingDoc,
+  readPreviewPath,
+  type AccountingDocPreview,
+  type AccountingDocRow,
   type PurchaseDocMarks,
 } from "../../lib/accountingApi";
 import { PurchaseDocMark } from "../../components/PurchaseDocMark";
 import type { Location } from "../../types/location";
 import type { Product } from "../../types/product";
 import type { PurchaseDetail, PurchaseSummary } from "../../types/purchase";
+
+const PHOTO_EXTENSIONS = [
+  "jpg",
+  "jpeg",
+  "jfif",
+  "png",
+  "webp",
+  "gif",
+  "bmp",
+  "tif",
+  "tiff",
+  "svg",
+  "avif",
+  "ico",
+  "heic",
+  "heif",
+];
+const DOC_GRAPHIC_EXTENSIONS = ["pdf", ...PHOTO_EXTENSIONS];
+const DOC_TEXT_EXTENSIONS = [
+  "txt",
+  "csv",
+  "xml",
+  "html",
+  "htm",
+  "md",
+  "rtf",
+  "doc",
+  "docx",
+  "odt",
+  "xls",
+  "xlsx",
+];
 
 type ExtraLine = {
   sku: string;
@@ -180,6 +219,8 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
   const [purchaseDocPath, setPurchaseDocPath] = useState<string | null>(null);
   const [purchaseDocKind, setPurchaseDocKind] = useState<"invoice" | "receipt">("invoice");
   const [docMarks, setDocMarks] = useState<PurchaseDocMarks | null>(null);
+  const [savedDocs, setSavedDocs] = useState<AccountingDocRow[]>([]);
+  const [filePreview, setFilePreview] = useState<AccountingDocPreview | null>(null);
   const [editLocationName, setEditLocationName] = useState<string | null>(null);
   const [listTab, setListTab] = useState<"history" | "drafts">("history");
   const [drafts, setDrafts] = useState<SavedReceiptDraft[]>([]);
@@ -451,6 +492,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
     setFetchPhotos(true);
     setReceivedFree(false);
     setPurchaseDocPath(null);
+    setSavedDocs([]);
     setPurchaseDocKind("invoice");
     setPurchaseDate(todayIso());
     setEditingId(null);
@@ -462,7 +504,7 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
   async function onPickPhotos() {
     const selected = await open({
       multiple: true,
-      filters: [{ name: t("dialog.photos"), extensions: ["jpg", "jpeg", "png", "webp", "gif"] }],
+      filters: [{ name: t("dialog.photos"), extensions: PHOTO_EXTENSIONS }],
     });
     if (!selected) return;
     setPhotoPaths(Array.isArray(selected) ? selected : [selected]);
@@ -471,20 +513,49 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
   async function pickRowPhotos(index: number) {
     const selected = await open({
       multiple: true,
-      filters: [{ name: t("dialog.photos"), extensions: ["jpg", "jpeg", "png", "webp", "gif"] }],
+      filters: [{ name: t("dialog.photos"), extensions: PHOTO_EXTENSIONS }],
     });
     if (!selected) return;
     patchRow(index, { photoPaths: Array.isArray(selected) ? selected : [selected] });
+  }
+
+  async function previewPath(path: string) {
+    try {
+      setFilePreview(await readPreviewPath(path));
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  async function previewSavedDoc(id: number) {
+    try {
+      setFilePreview(await readAccountingDoc(id));
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  async function previewPurchaseDocs(purchaseId: number) {
+    try {
+      const docs = (await listAccountingDocs()).filter((row) => row.purchaseId === purchaseId);
+      if (!docs[0]) {
+        setError(t("item.purchaseDocsEmpty"));
+        return;
+      }
+      await previewSavedDoc(docs[0].id);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
   }
 
   async function onPickPurchaseDoc() {
     const selected = await open({
       multiple: false,
       filters: [
-        {
-          name: t("receipts.purchaseDoc"),
-          extensions: ["pdf", "jpg", "jpeg", "png", "webp"],
-        },
+        { name: t("dialog.graphics"), extensions: DOC_GRAPHIC_EXTENSIONS },
+        { name: t("dialog.texts"), extensions: DOC_TEXT_EXTENSIONS },
       ],
     });
     if (!selected || Array.isArray(selected)) return;
@@ -893,6 +964,11 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
       );
       setDetail(null);
       setFormOpen(true);
+      setSavedDocs(
+        (await listAccountingDocs().catch(() => [] as AccountingDocRow[])).filter(
+          (row) => row.purchaseId === id,
+        ),
+      );
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -1249,6 +1325,24 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
                                 ? t("receipts.photosPicked", { count: row.photoPaths.length })
                                 : t("receipts.photosShort")}
                             </button>
+                            {row.photoPaths.length ? (
+                              <div className="receipt-preview-thumbs">
+                                {row.photoPaths.map((path) => {
+                                  const src = fileSrc(path);
+                                  return (
+                                    <button
+                                      key={path}
+                                      type="button"
+                                      className="receipt-preview-thumb"
+                                      title={t("docs.preview")}
+                                      onClick={() => void previewPath(path)}
+                                    >
+                                      {src ? <img src={src} alt="" /> : path.split(/[/\\]/).pop()}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
                             {row.productType === "SET" ? (
                               <label className="receipt-mini-check" title={t("receipts.addMinifigs")}>
                                 <input
@@ -1465,7 +1559,36 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
                 <span className="app-muted text-xs">
                   {purchaseDocPath ? purchaseDocPath.split(/[/\\]/).pop() : t("receipts.purchaseDocNone")}
                 </span>
+                {purchaseDocPath ? (
+                  <button
+                    type="button"
+                    className="receipt-mini-btn"
+                    onClick={() => void previewPath(purchaseDocPath)}
+                  >
+                    {t("docs.preview")}
+                  </button>
+                ) : null}
               </div>
+              {purchaseDocPath && fileSrc(purchaseDocPath) && /\.(jpe?g|jfif|png|webp|gif|bmp|svg|avif|ico)$/i.test(purchaseDocPath) ? (
+                <button
+                  type="button"
+                  className="receipt-preview-thumb"
+                  title={t("docs.preview")}
+                  onClick={() => void previewPath(purchaseDocPath)}
+                >
+                  <img src={fileSrc(purchaseDocPath)!} alt="" />
+                </button>
+              ) : null}
+              {savedDocs.map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  className="receipt-mini-btn"
+                  onClick={() => void previewSavedDoc(row.id)}
+                >
+                  {t("docs.preview")}: {row.originalName ?? row.filePath}
+                </button>
+              ))}
             </Field>
             {editingId == null ? (
               <Field label={t("field.photos")}>
@@ -1479,6 +1602,24 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
                       : t("common.noPhotos")}
                   </span>
                 </div>
+                {photoPaths.length ? (
+                  <div className="receipt-preview-thumbs">
+                    {photoPaths.map((path) => {
+                      const src = fileSrc(path);
+                      return (
+                        <button
+                          key={path}
+                          type="button"
+                          className="receipt-preview-thumb"
+                          title={t("docs.preview")}
+                          onClick={() => void previewPath(path)}
+                        >
+                          {src ? <img src={src} alt="" /> : path.split(/[/\\]/).pop()}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </Field>
             ) : null}
             <Field label={t("field.notes")} className="receipt-field-span">
@@ -1657,6 +1798,8 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
         ) : null}
       </div>
 
+      {filePreview ? <FilePreview file={filePreview} onClose={() => setFilePreview(null)} /> : null}
+
       {detail ? (
         <PaperPreview
           title={receiptPrintInput(detail, t, format, docMarks).title}
@@ -1758,6 +1901,15 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
                     >
                       {t("receipts.preview")}
                     </button>
+                    {docMarks?.purchaseIds.includes(row.id) ? (
+                      <button
+                        type="button"
+                        className="text-[var(--accent)] hover:underline"
+                        onClick={() => void previewPurchaseDocs(row.id)}
+                      >
+                        {t("receipts.purchaseDoc")}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       className="text-[var(--accent)] hover:underline"

@@ -161,3 +161,16 @@ pub fn list_product_price_history(
 pub fn delete_inventory_photo(db: State<'_, Database>, id: i64) -> Result<(), CommandError> {
     Ok(inventory::delete_inventory_photo(&db, id)?)
 }
+
+#[tauri::command]
+pub fn set_inventory_display_photo(
+    db: State<'_, Database>,
+    inventory_item_id: i64,
+    photo_id: Option<i64>,
+) -> Result<InventoryItem, CommandError> {
+    Ok(inventory::set_inventory_display_photo(
+        &db,
+        inventory_item_id,
+        photo_id,
+    )?)
+}

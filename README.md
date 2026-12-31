@@ -36,10 +36,16 @@ Demo warehouse. Amounts in PLN. Click a thumbnail, or use next / back.
   <a href="docs/screenshots/04-wishlist.md"><img src="docs/screenshots/04-wishlist.png" alt="Wish list" width="140"></a>
   <a href="docs/screenshots/05-accounting.md"><img src="docs/screenshots/05-accounting.png" alt="Accounting" width="140"></a>
   <a href="docs/screenshots/06-valuation.md"><img src="docs/screenshots/06-valuation.png" alt="Valuation" width="140"></a>
+  <a href="docs/screenshots/07-receive.md"><img src="docs/screenshots/07-receive.png" alt="Receive" width="140"></a>
+  <a href="docs/screenshots/08-piece.md"><img src="docs/screenshots/08-piece.png" alt="Piece card" width="140"></a>
+  <a href="docs/screenshots/09-profitability.md"><img src="docs/screenshots/09-profitability.png" alt="Profitability" width="140"></a>
+  <a href="docs/screenshots/10-platforms.md"><img src="docs/screenshots/10-platforms.png" alt="Platforms" width="140"></a>
+  <a href="docs/screenshots/11-settings.md"><img src="docs/screenshots/11-settings.png" alt="Settings" width="140"></a>
+  <a href="docs/screenshots/12-login.md"><img src="docs/screenshots/12-login.png" alt="Login" width="140"></a>
 </p>
 
 <p align="center">
-  <a href="docs/screenshots/06-valuation.md">← Back</a>
+  <a href="docs/screenshots/12-login.md">← Back</a>
   ·
   <a href="docs/screenshots/01-dashboard.md">Open gallery</a>
   ·
@@ -67,13 +73,14 @@ Each set, minifigure or part is its **own copy**, with a number, a cost, a condi
 
 | | |
 | --- | --- |
-| **Shelf** | Copies, filters, photos, a code you can print |
-| **Purchases** | A receipt brings stock in. Edit it in one window |
+| **Shelf** | Copies, filters, photos, a code you can print. On the piece card you pick the picture |
+| **Purchases** | A receipt brings stock in. Photos, invoice and receipt stay visible, with a preview |
 | **Sales** | An issue slip, the customer, and the result of that sale |
 | **Wish list** | Tell it the price you want. It can watch BrickLink and BrickOwl |
 | **Shelves** | Home, plus a gift shelf that leaves the slip at zero |
 | **Customers** | Who bought, a rating, a ban. Those records are encrypted on disk |
 | **Money** | Profit on what you hold and on what you sold. Missing price stays blank, it is not written as zero |
+| **Platforms** | Fee tables and profitability by channel. Uncheck a platform to leave it out of the ranking |
 | **Books** | Optional, for Poland: a helper for the unregistered-business limit. Not a substitute for an accountant |
 
 The amounts in the file are in the currency you choose at the start (PLN is the usual one). You can **look** at another currency. The stored amounts do not change.
@@ -92,7 +99,7 @@ chmod +x BrickStock_*.AppImage
 
 3. The first launch asks for a nick, seller details, where the files go, a warehouse number and name, and an optional profile password.
 
-Linux only for now. No Windows or macOS build.
+Linux AppImage is the main build. A Windows installer is added to the same release when the Windows workflow finishes. No macOS build.
 
 ---
 
@@ -179,7 +186,7 @@ Money and copy numbers live in the `lego-domain` crate, with no I/O, so the UI a
 crates/domain/           minor units, SKU.NNN, the PL activity-limit math
 src/features/            screens
 src/lib/                 invoke wrappers, i18n, FX
-src-tauri/migrations/    one SQL file = one schema version (now 001–020)
+src-tauri/migrations/    one SQL file = one schema version (now 001–029)
 src-tauri/src/db/        SQLite
 src-tauri/src/services/  rules
 src-tauri/src/commands/  IPC

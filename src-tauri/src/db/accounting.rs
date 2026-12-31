@@ -253,6 +253,34 @@ pub struct ProfitabilityRow {
 pub struct PriceSimInput {
     pub sku: String,
     pub sale_price_grosze: i64,
+    #[serde(default)]
+    pub opts: ProfitabilityOpts,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfitabilityOpts {
+    pub platform: Option<String>,
+    pub price_source: Option<String>,
+    pub condition: Option<String>,
+    pub purchase_grosze: Option<i64>,
+    pub commission_grosze: Option<i64>,
+    pub shipping_grosze: Option<i64>,
+    pub packaging_grosze: Option<i64>,
+    pub other_grosze: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformChannelSummary {
+    pub channel: String,
+    pub sales_count: i64,
+    pub revenue_grosze: i64,
+    pub commission_grosze: i64,
+    pub shipping_grosze: i64,
+    pub packaging_grosze: i64,
+    pub other_grosze: i64,
+    pub result_grosze: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -288,6 +316,14 @@ pub struct AccountingDocRow {
     pub purchase_id: Option<i64>,
     pub cost_id: Option<i64>,
     pub inventory_item_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountingDocPreview {
+    pub file_name: String,
+    pub mime_type: String,
+    pub data_base64: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -621,6 +657,15 @@ fn insert_purchase_snapshot(conn: &Connection, purchase_id: i64) -> Result<(), D
         |row| row.get(0),
     )?;
     if dismissed > 0 {
+        return Ok(());
+    }
+    // Import samej listy życzeń zapisuje zakup bez pozycji. Snapshot wymaga qty > 0.
+    let item_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM purchase_items WHERE purchase_id = ?1",
+        [purchase_id],
+        |row| row.get(0),
+    )?;
+    if item_count == 0 {
         return Ok(());
     }
     conn.execute(
@@ -1712,6 +1757,87 @@ pub fn delete_cost(conn: &Connection, id: i64) -> Result<(), DbError> {
     audit(conn, "cost", id, "delete", None)
 }
 
+fn condition_sql(alias: &str) -> String {
+    format!(
+        "AND (?5 IS NULL OR (
+            (?5 = 'New' AND (
+                instr(lower(IFNULL({alias}.condition_label,'')), 'new') > 0
+                OR instr(lower(IFNULL({alias}.condition_label,'')), 'sealed') > 0
+                OR instr(IFNULL({alias}.condition_label,''), 'Nowy') > 0
+            ))
+            OR (?5 = 'Used' AND (
+                instr(lower(IFNULL({alias}.condition_label,'')), 'used') > 0
+                OR instr(lower(IFNULL({alias}.condition_label,'')), 'complete') > 0
+                OR instr(lower(IFNULL({alias}.condition_label,'')), 'incomplete') > 0
+                OR instr(IFNULL({alias}.condition_label,''), 'Używ') > 0
+            ))
+        ))"
+    )
+}
+
+fn apply_profit_opts(
+    conn: &Connection,
+    mut row: ProfitabilityRow,
+    opts: &ProfitabilityOpts,
+) -> Result<ProfitabilityRow, DbError> {
+    if let Some(purchase) = opts.purchase_grosze {
+        row.purchase_grosze = purchase.max(0);
+    }
+    if let Some(platform) = opts.platform.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        if let Some(fee) = crate::db::settings::find_platform_fee(conn, platform)? {
+            let (commission, payment) = crate::db::settings::fee_amounts(&fee, row.sale_grosze);
+            row.bl_commission_grosze = commission;
+            row.payment_fee_grosze = payment;
+            row.shipping_grosze = crate::db::settings::platform_shipping_grosze(&fee, row.sale_grosze);
+            row.packaging_grosze = fee.packaging_grosze;
+            row.other_grosze = fee.other_grosze;
+        }
+    }
+    if let Some(value) = opts.commission_grosze {
+        row.bl_commission_grosze = value.max(0);
+    }
+    if let Some(value) = opts.shipping_grosze {
+        row.shipping_grosze = value.max(0);
+    }
+    if let Some(value) = opts.packaging_grosze {
+        row.packaging_grosze = value.max(0);
+    }
+    if let Some(value) = opts.other_grosze {
+        row.other_grosze = value.max(0);
+    }
+    let ops = row
+        .bl_commission_grosze
+        .saturating_add(row.shipping_grosze)
+        .saturating_add(row.packaging_grosze)
+        .saturating_add(row.other_grosze)
+        .saturating_add(row.payment_fee_grosze);
+    row.min_price_grosze = min_viable_price_grosze(&[
+        row.purchase_grosze,
+        row.bl_commission_grosze,
+        row.shipping_grosze,
+        row.packaging_grosze,
+        row.other_grosze,
+        row.payment_fee_grosze,
+    ])
+    .unwrap_or(row.purchase_grosze);
+    row.gross_profit_grosze = row.sale_grosze.saturating_sub(row.purchase_grosze);
+    row.operating_profit_grosze = row
+        .sale_grosze
+        .saturating_sub(row.purchase_grosze)
+        .saturating_sub(ops);
+    row.margin_bps = margin_bps(
+        row.sale_grosze,
+        row.purchase_grosze
+            .saturating_add(row.bl_commission_grosze)
+            .saturating_add(row.shipping_grosze)
+            .saturating_add(row.packaging_grosze)
+            .saturating_add(row.other_grosze)
+            .saturating_add(row.payment_fee_grosze),
+    );
+    Ok(row)
+}
+
+#[cfg(test)]
 pub fn profitability(
     conn: &Connection,
     query: Option<&str>,
@@ -1719,47 +1845,97 @@ pub fn profitability(
     wanted_only: bool,
     location_id: Option<i64>,
 ) -> Result<Vec<ProfitabilityRow>, DbError> {
+    profitability_opts(
+        conn,
+        query,
+        include_wanted,
+        wanted_only,
+        location_id,
+        &ProfitabilityOpts::default(),
+    )
+}
+
+pub fn profitability_opts(
+    conn: &Connection,
+    query: Option<&str>,
+    include_wanted: bool,
+    wanted_only: bool,
+    location_id: Option<i64>,
+    opts: &ProfitabilityOpts,
+) -> Result<Vec<ProfitabilityRow>, DbError> {
     backfill(conn)?;
-    let sql = "
-        SELECT p.sku, p.name,
-               COALESCE(
-                   (SELECT SUM(i.purchase_price_grosze) / NULLIF(COUNT(*), 0)
-                    FROM inventory_items i
-                    WHERE i.product_id = p.id
-                      AND (?4 IS NULL OR i.location_id = ?4)),
-                   CASE WHEN p.wanted = 1 THEN p.wanted_price_grosze END,
-                   0
-               ),
-               COALESCE(
+    let cond_i = condition_sql("i");
+    let cond_i2 = condition_sql("i2");
+    let cond_i3 = condition_sql("i3");
+    let sale_expr = match opts.price_source.as_deref().unwrap_or("") {
+        "history" => format!(
+            "COALESCE((SELECT SUM(si.sale_price_grosze) / NULLIF(COUNT(*), 0) FROM sale_items si
+                    JOIN inventory_items i2 ON i2.id = si.inventory_item_id
+                    WHERE i2.product_id = p.id
+                      AND (?4 IS NULL OR i2.location_id = ?4)
+                      {cond_i2}), 0)"
+        ),
+        "bl" => "COALESCE(NULLIF(p.bl_price_grosze, 0), 0)".into(),
+        "bo" => "COALESCE(NULLIF(p.bo_price_grosze, 0), 0)".into(),
+        "stored" => format!(
+            "COALESCE((SELECT SUM(i3.market_value_grosze) / NULLIF(COUNT(*), 0)
+                    FROM inventory_items i3
+                    WHERE i3.product_id = p.id
+                      AND IFNULL(i3.market_value_grosze, 0) > 0
+                      AND (?4 IS NULL OR i3.location_id = ?4)
+                      {cond_i3}), 0)"
+        ),
+        _ => format!(
+            "COALESCE(
                    (SELECT SUM(si.sale_price_grosze) / NULLIF(COUNT(*), 0) FROM sale_items si
                     JOIN inventory_items i2 ON i2.id = si.inventory_item_id
                     WHERE i2.product_id = p.id
-                      AND (?4 IS NULL OR i2.location_id = ?4)),
+                      AND (?4 IS NULL OR i2.location_id = ?4)
+                      {cond_i2}),
                    NULLIF(p.bl_price_grosze, 0),
                    NULLIF(p.bo_price_grosze, 0),
                    (SELECT SUM(i3.market_value_grosze) / NULLIF(COUNT(*), 0)
                     FROM inventory_items i3
                     WHERE i3.product_id = p.id
                       AND IFNULL(i3.market_value_grosze, 0) > 0
-                      AND (?4 IS NULL OR i3.location_id = ?4)),
+                      AND (?4 IS NULL OR i3.location_id = ?4)
+                      {cond_i3}),
+                   0
+               )"
+        ),
+    };
+    let sql = format!(
+        "SELECT p.sku, p.name,
+               COALESCE(
+                   (SELECT SUM(i.purchase_price_grosze) / NULLIF(COUNT(*), 0)
+                    FROM inventory_items i
+                    WHERE i.product_id = p.id
+                      AND (?4 IS NULL OR i.location_id = ?4)
+                      {cond_i}),
+                   CASE WHEN p.wanted = 1 THEN p.wanted_price_grosze END,
                    0
                ),
+               {sale_expr},
                COALESCE((SELECT SUM(si.commission_grosze) / COUNT(*) FROM sale_items si
                          JOIN inventory_items i2 ON i2.id = si.inventory_item_id
                          WHERE i2.product_id = p.id
-                           AND (?4 IS NULL OR i2.location_id = ?4)), 0),
+                           AND (?4 IS NULL OR i2.location_id = ?4)
+                           {cond_i2}), 0),
                COALESCE((SELECT SUM(si.shipping_cost_grosze) / COUNT(*) FROM sale_items si
                          JOIN inventory_items i2 ON i2.id = si.inventory_item_id
                          WHERE i2.product_id = p.id
-                           AND (?4 IS NULL OR i2.location_id = ?4)), 0),
+                           AND (?4 IS NULL OR i2.location_id = ?4)
+                           {cond_i2}), 0),
                COALESCE((SELECT SUM(si.packaging_cost_grosze) / COUNT(*) FROM sale_items si
                          JOIN inventory_items i2 ON i2.id = si.inventory_item_id
                          WHERE i2.product_id = p.id
-                           AND (?4 IS NULL OR i2.location_id = ?4)), 0),
+                           AND (?4 IS NULL OR i2.location_id = ?4)
+                           {cond_i2}), 0),
                COALESCE((SELECT SUM(si.other_costs_grosze) / COUNT(*) FROM sale_items si
                          JOIN inventory_items i2 ON i2.id = si.inventory_item_id
                          WHERE i2.product_id = p.id
-                           AND (?4 IS NULL OR i2.location_id = ?4)), 0)
+                           AND (?4 IS NULL OR i2.location_id = ?4)
+                           {cond_i2}), 0)
         FROM products p
         WHERE (
             (?2 = 1 AND p.wanted = 1)
@@ -1768,17 +1944,23 @@ pub fn profitability(
                     SELECT 1 FROM inventory_items i
                     WHERE i.product_id = p.id
                       AND (?4 IS NULL OR i.location_id = ?4)
+                      {cond_i}
                 )
                 OR (?1 = 1 AND p.wanted = 1)
             ))
         )
         AND (?3 IS NULL OR p.sku LIKE ?3 OR p.name LIKE ?3)
-        ORDER BY p.sku LIMIT 200
-    ";
-    let mut stmt = conn.prepare(sql)?;
+        ORDER BY p.sku LIMIT 200"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let like = query.map(|q| format!("%{q}%"));
     let include = i64::from(include_wanted);
     let only = i64::from(wanted_only);
+    let condition = opts
+        .condition
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| *value == "New" || *value == "Used");
     let mapper = |row: &rusqlite::Row<'_>| -> rusqlite::Result<ProfitabilityRow> {
         let purchase: i64 = row.get(2)?;
         let sale: i64 = row.get(3)?;
@@ -1806,14 +1988,14 @@ pub fn profitability(
         })
     };
     let mut rows = Vec::new();
-    for row in stmt.query_map(params![include, only, like, location_id], mapper)? {
-        rows.push(row?);
+    for row in stmt.query_map(params![include, only, like, location_id, condition], mapper)? {
+        rows.push(apply_profit_opts(conn, row?, opts)?);
     }
     Ok(rows)
 }
 
 pub fn simulate_price(conn: &Connection, input: &PriceSimInput) -> Result<ProfitabilityRow, DbError> {
-    let mut rows = profitability(conn, Some(&input.sku), true, false, None)?;
+    let mut rows = profitability_opts(conn, Some(&input.sku), true, false, None, &input.opts)?;
     let mut row = rows
         .drain(..)
         .find(|r| r.sku.eq_ignore_ascii_case(input.sku.trim()))
@@ -1822,16 +2004,41 @@ pub fn simulate_price(conn: &Connection, input: &PriceSimInput) -> Result<Profit
         return Err(DbError::Business("Cena nie może być ujemna".into()));
     }
     row.sale_grosze = input.sale_price_grosze;
-    let ops = row
-        .bl_commission_grosze
-        .saturating_add(row.shipping_grosze)
-        .saturating_add(row.packaging_grosze)
-        .saturating_add(row.other_grosze)
-        .saturating_add(row.payment_fee_grosze);
-    row.gross_profit_grosze = row.sale_grosze.saturating_sub(row.purchase_grosze);
-    row.operating_profit_grosze = row.sale_grosze.saturating_sub(row.purchase_grosze).saturating_sub(ops);
-    row.margin_bps = margin_bps(row.sale_grosze, row.purchase_grosze);
-    Ok(row)
+    apply_profit_opts(conn, row, &input.opts)
+}
+
+pub fn platform_channel_summary(conn: &Connection) -> Result<Vec<PlatformChannelSummary>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT COALESCE(NULLIF(TRIM(s.channel), ''), 'bez kanału') AS channel,
+                COUNT(*) AS sales_count,
+                COALESCE(SUM(si.sale_price_grosze), 0) AS revenue,
+                COALESCE(SUM(si.commission_grosze), 0) AS commission,
+                COALESCE(SUM(si.shipping_cost_grosze), 0) AS shipping,
+                COALESCE(SUM(si.packaging_cost_grosze), 0) AS packaging,
+                COALESCE(SUM(si.other_costs_grosze), 0) AS other,
+                COALESCE(SUM(si.result_grosze), 0) AS result
+         FROM sales s
+         JOIN sale_items si ON si.sale_id = s.id
+         WHERE s.reversed_at IS NULL
+         GROUP BY channel
+         ORDER BY result DESC, channel ASC",
+    )?;
+    let mut rows = Vec::new();
+    for row in stmt.query_map([], |row| {
+        Ok(PlatformChannelSummary {
+            channel: row.get(0)?,
+            sales_count: row.get(1)?,
+            revenue_grosze: row.get(2)?,
+            commission_grosze: row.get(3)?,
+            shipping_grosze: row.get(4)?,
+            packaging_grosze: row.get(5)?,
+            other_grosze: row.get(6)?,
+            result_grosze: row.get(7)?,
+        })
+    })? {
+        rows.push(row?);
+    }
+    Ok(rows)
 }
 
 pub fn pit36(conn: &Connection, year: i32) -> Result<Pit36Report, DbError> {
@@ -2354,6 +2561,88 @@ pub fn delete_doc(conn: &Connection, id: i64) -> Result<(), DbError> {
     audit(conn, "doc", id, "delete", None)
 }
 
+const MAX_PREVIEW_BYTES: u64 = 20 * 1024 * 1024;
+
+pub fn read_doc(conn: &Connection, id: i64) -> Result<AccountingDocPreview, DbError> {
+    let row = get_doc(conn, id)?;
+    let raw = std::fs::read(&row.file_path).map_err(|_| DbError::Business("Nie znaleziono pliku załącznika".into()))?;
+    let plain = crate::db::secret::open_bytes(&raw)?;
+    let file_name = row.original_name.unwrap_or_else(|| "dokument".into());
+    preview_from_bytes(file_name, &plain)
+}
+
+pub fn read_preview_path(path: &str) -> Result<AccountingDocPreview, DbError> {
+    let source = PathBuf::from(path);
+    if !source.is_file() {
+        return Err(DbError::Business("Nie znaleziono pliku załącznika".into()));
+    }
+    let meta = std::fs::metadata(&source)?;
+    if meta.len() > MAX_PREVIEW_BYTES {
+        return Err(DbError::Business("Plik za duży do podglądu (max 20 MB)".into()));
+    }
+    let plain = std::fs::read(&source)?;
+    let file_name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("plik")
+        .to_string();
+    preview_from_bytes(file_name, &plain)
+}
+
+fn preview_from_bytes(file_name: String, bytes: &[u8]) -> Result<AccountingDocPreview, DbError> {
+    if bytes.len() as u64 > MAX_PREVIEW_BYTES {
+        return Err(DbError::Business("Plik za duży do podglądu (max 20 MB)".into()));
+    }
+    Ok(AccountingDocPreview {
+        mime_type: preview_mime(&file_name).into(),
+        data_base64: base64_encode(bytes),
+        file_name,
+    })
+}
+
+fn preview_mime(file_name: &str) -> &'static str {
+    let lower = file_name.to_ascii_lowercase();
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".jfif") {
+        "image/jpeg"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".bmp") {
+        "image/bmp"
+    } else if lower.ends_with(".tif") || lower.ends_with(".tiff") {
+        "image/tiff"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".avif") {
+        "image/avif"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
+    } else if lower.ends_with(".heic") || lower.ends_with(".heif") {
+        "image/heic"
+    } else if lower.ends_with(".pdf") {
+        "application/pdf"
+    } else if lower.ends_with(".txt")
+        || lower.ends_with(".csv")
+        || lower.ends_with(".xml")
+        || lower.ends_with(".html")
+        || lower.ends_with(".htm")
+        || lower.ends_with(".md")
+        || lower.ends_with(".rtf")
+    {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaxPrivateRow {
@@ -2594,6 +2883,25 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn dashboard_skips_wishlist_import_without_items() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO purchases (vendor, purchase_date, extra_costs_grosze, notes)
+                 VALUES (NULL, '1970-01-01', 0, 'Import CSV KlockoRadar')",
+                [],
+            )?;
+            let dash = dashboard(conn, "2026-01-01", "2026-12-31")?;
+            assert_eq!(dash.limit.year, 2026);
+            let snapshots: i64 =
+                conn.query_row("SELECT COUNT(*) FROM accounting_purchases", [], |row| row.get(0))?;
+            assert_eq!(snapshots, 0);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
@@ -3665,6 +3973,57 @@ mod tests {
     }
 
     #[test]
+    fn profitability_uses_platform_fees() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let stock_id = seed_product(conn);
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("Smyths".into()),
+                    purchase_date: "2026-01-10".into(),
+                    order_number: None,
+                    extra_costs_grosze: 0,
+                    notes: None,
+                    location_id: Some(1),
+                    condition_label: Some("New".into()),
+                    lines: vec![PurchaseLineInput {
+                        product_id: stock_id,
+                        quantity: 1,
+                        unit_costs_grosze: vec![20_000],
+                    }],
+                })
+                .unwrap(),
+            )?;
+            conn.execute(
+                "UPDATE products SET bl_price_grosze = 30_000 WHERE sku = '75301'",
+                [],
+            )?;
+            let rows = profitability_opts(
+                conn,
+                None,
+                false,
+                false,
+                None,
+                &ProfitabilityOpts {
+                    platform: Some("Allegro".into()),
+                    price_source: Some("bl".into()),
+                    ..ProfitabilityOpts::default()
+                },
+            )?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].sale_grosze, 30_000);
+            assert_eq!(rows[0].bl_commission_grosze, 1_845 + 49);
+            assert_eq!(rows[0].shipping_grosze, 999);
+            assert_eq!(rows[0].min_price_grosze, 20_000 + 1_845 + 49 + 999);
+            assert_eq!(rows[0].margin_bps, Some((30_000 - 20_000 - 1_845 - 49 - 999) * 10_000 / 30_000));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn tax_rules_cover_shipping_private_and_limit() {
         let db = Database::open_in_memory().unwrap();
         db.with_conn(|conn| {
@@ -4141,6 +4500,40 @@ mod tests {
                 },
             )?;
             assert_eq!(dashboard(conn, "2026-02-20", "2026-02-20")?.due_revenue_grosze, 0);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn read_doc_returns_original_invoice_bytes() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("paragon.txt");
+        std::fs::write(&source, b"paragon 12 zl").unwrap();
+        db.with_conn(|conn| {
+            let row = add_doc(
+                conn,
+                dir.path(),
+                &AccountingDocInput {
+                    doc_date: "2026-12-31".into(),
+                    doc_type: "Paragon".into(),
+                    amount_grosze: None,
+                    source_path: source.display().to_string(),
+                    sale_id: None,
+                    purchase_id: None,
+                    cost_id: None,
+                    inventory_item_id: None,
+                },
+            )?;
+            let preview = read_doc(conn, row.id)?;
+            assert_eq!(preview.file_name, "paragon.txt");
+            assert_eq!(preview.mime_type, "text/plain");
+            use base64::Engine;
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(preview.data_base64)
+                .unwrap();
+            assert_eq!(decoded, b"paragon 12 zl");
             Ok(())
         })
         .unwrap();

@@ -2184,7 +2184,7 @@ version = "0.1.0"
 
 [[package]]
 name = "lego-warehouse"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "aes-gcm",
  "argon2",

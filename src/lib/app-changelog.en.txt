@@ -1,3 +1,40 @@
+v0.1.8 — 2026-12-31
+
+New since 0.1.7:
+
+Dashboard
+- Wish list: item count and met-deal count. A click opens the list. Met filters deals.
+
+Wish list and valuation
+- BrickLink and BrickOwl labels sit in the middle of the Update button.
+
+Finance
+- Platforms tab: private-person and company rates. Commission, fees, shipping and packaging. Sales summary by channel.
+- A sale channel fills costs when those fields are still 0.
+- Allegro Smart InPost: shipping by order price, private person and company.
+- Profitability: best platform, plus in green, minus in red, zero uncolored.
+- Profitability: price from sales history, stored valuation, BrickLink or BrickOwl. Filter New or Used.
+- A platform icon opens the fee page. The screen shows private person or company.
+- OLX: 6.50% for private person and company. Profitability skips private and phone.
+- Profitability: uncheck a platform to leave it out of the ranking.
+- A wish-list-only import no longer blocks the finance dashboard.
+
+Settings
+- Data: select program files and delete the selection.
+- Sales, Shops: the shop list is in four columns.
+
+Receipt
+- Photos JPG, PNG and other image files. Invoice and receipt: images, PDF and text files.
+- Invoice, receipt and photos are visible in the app. Preview opens the file.
+
+Stock and piece card
+- Under History, More..., download minifigs, boxes and instructions from a set.
+- A downloaded box and instruction get their own number when the catalog gives them the same SKU.
+- The piece preview shows the product type. The pencil changes the name.
+- On the piece card you choose which picture is shown.
+- The barcode fits the card width and the enlarge window.
+- A picture you add by hand shows in the list and the preview when there is no catalog picture.
+
 v0.1.7 — 2026-12-31
 
 New since 0.1.6:

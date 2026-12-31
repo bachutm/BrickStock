@@ -174,6 +174,18 @@ export async function lookupSetMinifigs(sku: string): Promise<SetMinifig[]> {
   return invoke<SetMinifig[]>("lookup_set_minifigs", { sku });
 }
 
+export type SetContentItem = {
+  sku: string;
+  name: string;
+  quantity: number;
+  productType: string;
+  rebrickableSku?: string | null;
+};
+
+export async function lookupSetContents(sku: string): Promise<SetContentItem[]> {
+  return invoke<SetContentItem[]>("lookup_set_contents", { sku });
+}
+
 export type SetMinifigJob = {
   sku: string;
   quantity: number;
@@ -336,6 +348,66 @@ export async function getSalesChannels(): Promise<SalesChannels> {
 
 export async function setSalesChannels(input: SalesChannels): Promise<SalesChannels> {
   return invoke<SalesChannels>("set_sales_channels", { input });
+}
+
+export type PlatformFee = {
+  name: string;
+  commissionBps: number;
+  fixedFeeGrosze: number;
+  paymentBps: number;
+  shippingGrosze: number;
+  packagingGrosze: number;
+  otherGrosze: number;
+};
+
+export type SellerKind = "private" | "company";
+
+export type PlatformFees = {
+  sellerKind: SellerKind;
+  fees: PlatformFee[];
+  privateFees: PlatformFee[];
+  companyFees: PlatformFee[];
+};
+
+export async function getPlatformFees(): Promise<PlatformFees> {
+  return invoke<PlatformFees>("get_platform_fees");
+}
+
+export async function setPlatformFees(input: PlatformFees): Promise<PlatformFees> {
+  return invoke<PlatformFees>("set_platform_fees", { input });
+}
+
+export function feeAmounts(fee: PlatformFee, saleGrosze: number): {
+  commissionGrosze: number;
+  paymentGrosze: number;
+} {
+  const sale = Math.max(0, saleGrosze);
+  return {
+    commissionGrosze: Math.round((sale * fee.commissionBps) / 10_000) + fee.fixedFeeGrosze,
+    paymentGrosze: Math.round((sale * fee.paymentBps) / 10_000),
+  };
+}
+
+const ALLEGRO_SMART_INPOST = [159, 319, 519, 789, 999] as const;
+
+export function allegroSmartInpostGrosze(saleGrosze: number): number {
+  const sale = Math.max(0, saleGrosze);
+  if (sale < 3_000) return 0;
+  if (sale < 4_500) return 159;
+  if (sale < 6_500) return 319;
+  if (sale < 10_000) return 519;
+  if (sale < 15_000) return 789;
+  return 999;
+}
+
+export function platformShippingGrosze(fee: PlatformFee, saleGrosze: number): number {
+  if (fee.shippingGrosze > 0) return fee.shippingGrosze;
+  if (fee.name.toLowerCase() === "allegro") return allegroSmartInpostGrosze(saleGrosze);
+  return 0;
+}
+
+export function isAllegroSmartShipping(grosze: number): boolean {
+  return grosze === 0 || (ALLEGRO_SMART_INPOST as readonly number[]).includes(grosze);
 }
 
 export async function getAppCurrency(): Promise<string> {

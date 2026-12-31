@@ -2,11 +2,11 @@ use crate::commands::CommandError;
 use crate::db::Database;
 use crate::services::external_api::{
     self, CatalogLookupResult, CatalogPriceGuides, ConnectionTestResult, FxQuote, MinifigAddResult,
-    SetMinifig, SetMinifigJob,
+    SetContentItem, SetMinifig, SetMinifigJob,
 };
 use crate::services::settings::{
     self, BrickLinkAccount, BrickOwlAccount, ConnectedAccountsStatus, KlockoradarAccount,
-    RebrickableAccount, SalesChannels, SellerProfile,
+    PlatformFees, RebrickableAccount, SalesChannels, SellerProfile,
 };
 use crate::commands::profiles::ProfileRuntime;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -392,6 +392,19 @@ pub fn set_sales_channels(
     Ok(settings::set_sales_channels(&db, input)?)
 }
 
+#[tauri::command]
+pub fn get_platform_fees(db: State<'_, Database>) -> Result<PlatformFees, CommandError> {
+    Ok(settings::get_platform_fees(&db)?)
+}
+
+#[tauri::command]
+pub fn set_platform_fees(
+    db: State<'_, Database>,
+    input: PlatformFees,
+) -> Result<PlatformFees, CommandError> {
+    Ok(settings::set_platform_fees(&db, input)?)
+}
+
 fn join_api<T, E: std::fmt::Display>(
     result: Result<Result<T, CommandError>, E>,
 ) -> Result<T, CommandError> {
@@ -498,6 +511,18 @@ pub async fn lookup_set_minifigs(
     crate::commands::spawn_cmd(move || {
         let db = app.state::<Database>();
         external_api::lookup_set_minifigs(&db, &sku)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn lookup_set_contents(
+    app: AppHandle,
+    sku: String,
+) -> Result<Vec<SetContentItem>, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        external_api::lookup_set_contents(&db, &sku)
     })
     .await
 }

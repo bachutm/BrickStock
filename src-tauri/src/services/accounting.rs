@@ -3,7 +3,8 @@ use crate::db::{
         self, AccountingConfig, AccountingConfigPatch, AccountingCostInput, AccountingCostRow,
         AccountingDashboard, AccountingDocInput, AccountingDocRow, PurchaseDocMarks, AccountingPurchasePatch,
         AccountingPurchaseRow, AccountingSalePatch, AccountingSaleRow, AccountingAuditRow,
-        ActivityLimit, ActivityLimitInput, Pit36Report, PriceSimInput, ProfitabilityRow, TaxReport,
+        ActivityLimit, ActivityLimitInput, Pit36Report, PlatformChannelSummary, PriceSimInput,
+        ProfitabilityOpts, ProfitabilityRow, TaxReport,
     },
     Database, DbError,
 };
@@ -157,16 +158,24 @@ pub fn profitability(
     include_wanted: bool,
     wanted_only: bool,
     location_id: Option<i64>,
+    opts: ProfitabilityOpts,
 ) -> Result<Vec<ProfitabilityRow>, AccountingServiceError> {
     Ok(db.with_conn(|conn| {
-        accounting::profitability(
+        accounting::profitability_opts(
             conn,
             query.as_deref(),
             include_wanted,
             wanted_only,
             location_id,
+            &opts,
         )
     })?)
+}
+
+pub fn platform_channel_summary(
+    db: &Database,
+) -> Result<Vec<PlatformChannelSummary>, AccountingServiceError> {
+    Ok(db.with_conn(accounting::platform_channel_summary)?)
 }
 
 pub fn simulate_price(
@@ -221,6 +230,19 @@ pub fn add_doc(
 
 pub fn delete_doc(db: &Database, id: i64) -> Result<(), AccountingServiceError> {
     Ok(db.with_conn(|conn| accounting::delete_doc(conn, id))?)
+}
+
+pub fn read_doc(
+    db: &Database,
+    id: i64,
+) -> Result<crate::db::accounting::AccountingDocPreview, AccountingServiceError> {
+    Ok(db.with_conn(|conn| accounting::read_doc(conn, id))?)
+}
+
+pub fn read_preview_path(
+    path: String,
+) -> Result<crate::db::accounting::AccountingDocPreview, AccountingServiceError> {
+    Ok(accounting::read_preview_path(&path)?)
 }
 
 pub fn tax_report(db: &Database, year: i32) -> Result<TaxReport, AccountingServiceError> {

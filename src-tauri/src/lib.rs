@@ -24,6 +24,7 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
             std::fs::create_dir_all(&data_dir)?;
+            trim_webkit_cache(&data_dir);
             let config_dir = app.path().app_config_dir().map_err(|err| err.to_string())?;
             std::fs::create_dir_all(&config_dir)?;
             // Baza otwiera się dopiero po wyborze profilu. Tu tylko katalogi.
@@ -91,6 +92,7 @@ pub fn run() {
             phone::stop_phone_bridge,
             phone::reset_phone_bridge,
             commands::inventory::delete_inventory_photo,
+            commands::inventory::set_inventory_display_photo,
             commands::inventory::list_item_price_history,
             commands::inventory::list_product_price_history,
             commands::purchases::list_purchases,
@@ -167,6 +169,7 @@ pub fn run() {
             commands::accounting::update_accounting_cost,
             commands::accounting::delete_accounting_cost,
             commands::accounting::accounting_profitability,
+            commands::accounting::platform_channel_summary,
             commands::accounting::simulate_accounting_price,
             commands::accounting::pit36_report,
             commands::accounting::export_pit36,
@@ -176,6 +179,8 @@ pub fn run() {
             commands::accounting::list_purchase_doc_marks,
             commands::accounting::add_accounting_doc,
             commands::accounting::delete_accounting_doc,
+            commands::accounting::read_accounting_doc,
+            commands::accounting::read_preview_path,
             commands::accounting::list_accounting_audit,
             commands::accounting::tax_report,
             commands::accounting::add_other_income,
@@ -232,12 +237,15 @@ pub fn run() {
             commands::settings::set_seller_profile,
             commands::settings::get_sales_channels,
             commands::settings::set_sales_channels,
+            commands::settings::get_platform_fees,
+            commands::settings::set_platform_fees,
             commands::settings::fetch_catalog_photos_for_skus,
             commands::settings::fetch_import_minifig_skus,
             commands::settings::lookup_catalog_sku,
             commands::settings::lookup_catalog_price,
             commands::settings::lookup_catalog_price_guides,
             commands::settings::lookup_set_minifigs,
+            commands::settings::lookup_set_contents,
             commands::settings::add_minifigs_from_sets,
             commands::settings::refresh_wanted_prices,
             commands::settings::refresh_wanted_prices_brickowl,
@@ -256,4 +264,29 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("błąd startu aplikacji");
+}
+
+const WEBKIT_CACHE_LIMIT_BYTES: u64 = 150 * 1024 * 1024;
+
+fn trim_webkit_cache(data_dir: &std::path::Path) {
+    let cache = data_dir.join("WebKitCache");
+    if dir_size(&cache) > WEBKIT_CACHE_LIMIT_BYTES {
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+}
+
+fn dir_size(path: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            total = total.saturating_add(dir_size(&path));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
 }

@@ -48,7 +48,7 @@ Sprawdzone 2026-12-27. Nic nie resetowano. Żywej bazy nie otwierano.
 | Gałąź | `main`, śledzi `origin/main` |
 | HEAD | `362de07adf0a67b51fcbc7978761e0d8ea6aed30` |
 | Data commita | 2026-12-27 10:33:24 +0100 |
-| Wydanie | 0.1.7 |
+| Wydanie | 0.1.8 |
 | Migracje na `origin/main` i na dysku | `001`–`029`, ostatnia `029_item_docs`. Katalog migracji nie jest zmieniony lokalnie. |
 | Ostatni numer po pełnej migracji | 29 |
 | Profile kolekcji | Na `origin/main`. Są `db/profiles.rs` i `ProfileGate`. |

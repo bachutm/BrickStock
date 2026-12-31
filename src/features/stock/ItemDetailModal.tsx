@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { SkuLink } from "../../components/SkuLink";
 import { PurchaseDocMark } from "../../components/PurchaseDocMark";
+import { FilePreview, type FilePreviewData } from "../../components/FilePreview";
 import { StatusOk } from "../../components/StatusOk";
 import { type MessageKey, useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
@@ -18,6 +19,7 @@ import {
   listInventory,
   listInventoryPhotos,
   readCatalogImage,
+  setInventoryDisplayPhoto,
   updateInventoryItem,
   type CatalogImage,
 } from "../../lib/inventoryApi";
@@ -25,12 +27,16 @@ import { getPurchase } from "../../lib/purchasesApi";
 import {
   fetchCatalogPhotosForSkus,
   lookupCatalogPriceGuides,
+  lookupSetContents,
   type CatalogPriceSource,
 } from "../../lib/settingsApi";
+import { createReceipt } from "../../lib/receiptsApi";
+import { notifyDataChanged } from "../../lib/dataEvents";
 import {
   addAccountingDoc,
   deleteAccountingDoc,
   listAccountingDocs,
+  readAccountingDoc,
   type AccountingDocRow,
 } from "../../lib/accountingApi";
 import { fileSrc } from "../../lib/fileSrc";
@@ -38,6 +44,8 @@ import { THUMB_PLACEHOLDER } from "../../lib/thumbPlaceholder";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
 import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
+import { listProducts, updateProduct } from "../../lib/productsApi";
+import { customProductTypeName, productTypeLabelKey } from "../../types/product";
 import { useMoney } from "../../lib/CurrencyProvider";
 import type { Location } from "../../types/location";
 import { ItemCodes } from "../../components/ItemCodes";
@@ -76,6 +84,7 @@ export function ItemDetailModal({
   const [fromSetQty, setFromSetQty] = useState<number | null>(null);
   const [fromReceipt, setFromReceipt] = useState<string | null>(null);
   const [previewIdx, setPreviewIdx] = useState(0);
+  const [filePreview, setFilePreview] = useState<FilePreviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -91,10 +100,15 @@ export function ItemDetailModal({
   const [locationId, setLocationId] = useState("");
   const [status, setStatus] = useState<InventoryStatus>("IN_STOCK");
   const [notes, setNotes] = useState("");
+  const [productName, setProductName] = useState("");
   const [receivedFree, setReceivedFree] = useState(false);
   const [photosOpen, setPhotosOpen] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [wantFigs, setWantFigs] = useState(true);
+  const [wantBoxes, setWantBoxes] = useState(true);
+  const [wantInstructions, setWantInstructions] = useState(true);
   const [guidesOpen, setGuidesOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [guides, setGuides] = useState<CatalogPriceSource[] | null>(null);
@@ -172,6 +186,7 @@ export function ItemDetailModal({
     setPhotosOpen(false);
     setDocsOpen(false);
     setHistoryOpen(false);
+    setMoreOpen(false);
   }, [item]);
 
   useEffect(() => {
@@ -213,6 +228,7 @@ export function ItemDetailModal({
     setLocationId(current.locationId ? String(current.locationId) : "");
     setStatus(current.status === "RESERVED" ? "RESERVED" : "IN_STOCK");
     setNotes(current.notes ?? "");
+    setProductName(current.productName);
     setReceivedFree(Boolean(current.receivedFree));
     setEditing(true);
     setNotice(null);
@@ -233,9 +249,35 @@ export function ItemDetailModal({
       setError(t(marketValue as MessageKey));
       return;
     }
+    const nextName = productName.trim();
+    if (!nextName) {
+      setError(t("err.nameRequired"));
+      return;
+    }
     setBusy(true);
     try {
-      const saved = await updateInventoryItem(current.id, {
+      if (nextName !== current.productName) {
+        const products = await listProducts({ query: current.productSku });
+        const product = products.find((row) => row.id === current.productId);
+        if (!product) {
+          throw new Error("Nie znaleziono produktu");
+        }
+        await updateProduct(product.id, {
+          sku: product.sku,
+          name: nextName,
+          productType: product.productType,
+          series: product.series,
+          releaseYear: product.releaseYear,
+          pieceCount: product.pieceCount,
+          imagePath: product.imagePath,
+          description: product.description,
+          notes: product.notes,
+          wanted: product.wanted,
+          wantedPriceGrosze: product.wantedPriceGrosze,
+          wantedQty: product.wantedQty,
+        });
+      }
+      await updateInventoryItem(current.id, {
         purchasePriceGrosze: price,
         purchaseDate: purchaseDate || null,
         purchaseSource: purchaseSource.trim() || null,
@@ -246,6 +288,7 @@ export function ItemDetailModal({
         notes: notes.trim() || null,
         receivedFree,
       });
+      const saved = await getInventoryItem(current.id);
       setCurrent(saved);
       setEditing(false);
       setNotice(t("item.saved", { instance: saved.instanceNumber }));
@@ -304,6 +347,76 @@ export function ItemDetailModal({
     }
   }
 
+  async function onFetchSetContents() {
+    if (current.productType !== "SET" || current.status !== "IN_STOCK") return;
+    if (!wantFigs && !wantBoxes && !wantInstructions) {
+      setError(t("item.fetchSetPartsPick"));
+      return;
+    }
+    if (current.locationId == null) {
+      setError(t("err.noWarehouseMenu"));
+      return;
+    }
+    setBusy(true);
+    try {
+      const note = `Z zestawu ${current.productSku}`;
+      const contents = (await lookupSetContents(current.productSku)).filter((row) => {
+        if (row.productType === "FIGURE") return wantFigs;
+        if (row.productType === "BOX") return wantBoxes;
+        if (row.productType === "INSTRUCTION") return wantInstructions;
+        return false;
+      });
+      let added = 0;
+      for (const row of contents) {
+        const existing = await listInventory({ query: row.sku, status: "IN_STOCK" });
+        if (existing.some((item) => (item.notes ?? "").includes(note) && item.productSku === row.sku && item.productType === row.productType)) {
+          continue;
+        }
+        const created = await createReceipt({
+          sku: row.sku,
+          name: row.name,
+          productType: row.productType,
+          quantity: row.quantity,
+          unitCostGrosze: 0,
+          locationId: current.locationId,
+          purchaseDate: current.purchaseDate ?? new Date().toISOString().slice(0, 10),
+          vendor: current.purchaseSource,
+          notes: note,
+          conditionLabel: current.conditionLabel,
+          description: row.rebrickableSku ?? null,
+          receivedFree: true,
+        });
+        added += created.items.length;
+      }
+      if (added === 0) {
+        setNotice(t("item.fetchSetPartsNone", { sku: current.productSku }));
+      } else {
+        setNotice(t("item.fetchSetPartsOk", { count: added, sku: current.productSku }));
+      }
+      setError(null);
+      notifyDataChanged();
+      onChanged?.();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onChoosePhoto(photoId: number | null) {
+    setBusy(true);
+    try {
+      const saved = await setInventoryDisplayPhoto(current.id, photoId);
+      setCurrent(saved);
+      onChanged?.(saved);
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onDeletePhoto(id: number) {
     const ok = await confirm({
       title: t("confirm.deletePhotoTitle"),
@@ -315,8 +428,10 @@ export function ItemDetailModal({
     setBusy(true);
     try {
       await deleteInventoryPhoto(id);
+      const saved = await getInventoryItem(current.id);
+      setCurrent(saved);
       await load();
-      onChanged?.();
+      onChanged?.(saved);
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -335,6 +450,7 @@ export function ItemDetailModal({
       }}
     >
       {dialog}
+      {filePreview ? <FilePreview file={filePreview} onClose={() => setFilePreview(null)} /> : null}
       <div
         role="dialog"
         aria-modal="true"
@@ -359,15 +475,108 @@ export function ItemDetailModal({
 
         <div className="item-detail-body">
         <div className="item-detail-visual">
-          <img
-            className="item-detail-photo"
-            alt=""
-            src={
-              skuImage
-                ? `data:${skuImage.mimeType};base64,${skuImage.dataBase64}`
-                : (fileSrc(current.productImagePath) ?? THUMB_PLACEHOLDER)
-            }
-          />
+          <button
+            type="button"
+            className="item-detail-photo-btn"
+            title={t("docs.preview")}
+            onClick={() => {
+              const chosen =
+                current.displayPhotoId != null ? previews[current.displayPhotoId] : null;
+              if (chosen) {
+                setFilePreview({
+                  fileName: chosen.fileName,
+                  mimeType: chosen.mimeType,
+                  dataBase64: chosen.dataBase64,
+                });
+                return;
+              }
+              if (skuImage) {
+                setFilePreview({
+                  fileName: `${current.productSku}`,
+                  mimeType: skuImage.mimeType,
+                  dataBase64: skuImage.dataBase64,
+                });
+                return;
+              }
+              const first = photos[0] ? previews[photos[0].id] : null;
+              if (first) {
+                setFilePreview({
+                  fileName: first.fileName,
+                  mimeType: first.mimeType,
+                  dataBase64: first.dataBase64,
+                });
+              }
+            }}
+          >
+            <img
+              className="item-detail-photo"
+              alt=""
+              src={(() => {
+                const chosen =
+                  current.displayPhotoId != null ? previews[current.displayPhotoId] : null;
+                if (chosen) return `data:${chosen.mimeType};base64,${chosen.dataBase64}`;
+                if (skuImage) return `data:${skuImage.mimeType};base64,${skuImage.dataBase64}`;
+                const catalogFile = fileSrc(current.productImagePath);
+                if (catalogFile) return catalogFile;
+                const first = photos[0] ? previews[photos[0].id] : null;
+                if (first) return `data:${first.mimeType};base64,${first.dataBase64}`;
+                return THUMB_PLACEHOLDER;
+              })()}
+              onError={(event) => {
+                const first = photos[0] ? previews[photos[0].id] : null;
+                const next = first
+                  ? `data:${first.mimeType};base64,${first.dataBase64}`
+                  : THUMB_PLACEHOLDER;
+                if (event.currentTarget.src !== next) event.currentTarget.src = next;
+              }}
+            />
+          </button>
+          {(() => {
+            const catalogSrc = skuImage
+              ? `data:${skuImage.mimeType};base64,${skuImage.dataBase64}`
+              : fileSrc(current.productImagePath);
+            const picks = photos.filter((photo) => previews[photo.id]);
+            if (!catalogSrc && picks.length < 2) return null;
+            if (catalogSrc && picks.length === 0) return null;
+            const catalogOn = current.displayPhotoId == null;
+            return (
+              <div className="item-detail-photo-picks">
+                {catalogSrc ? (
+                  <button
+                    type="button"
+                    className="item-detail-photo-pick"
+                    aria-pressed={catalogOn}
+                    aria-label={t("item.skuPhoto")}
+                    title={t("item.showPhoto")}
+                    disabled={busy}
+                    onClick={() => void onChoosePhoto(null)}
+                  >
+                    <img src={catalogSrc} alt="" />
+                  </button>
+                ) : null}
+                {picks.map((photo) => {
+                  const preview = previews[photo.id]!;
+                  return (
+                    <button
+                      key={photo.id}
+                      type="button"
+                      className="item-detail-photo-pick"
+                      aria-pressed={current.displayPhotoId === photo.id}
+                      aria-label={photo.fileName}
+                      title={t("item.showPhoto")}
+                      disabled={busy}
+                      onClick={() => void onChoosePhoto(photo.id)}
+                    >
+                      <img
+                        src={`data:${preview.mimeType};base64,${preview.dataBase64}`}
+                        alt=""
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
           <ItemCodes
             instanceNumber={current.instanceNumber}
             sku={current.productSku}
@@ -414,6 +623,7 @@ export function ItemDetailModal({
           </div>
           <p className="app-muted text-sm">
             {t("field.sku")}: <SkuLink sku={current.productSku} productType={current.productType} />
+            {` · ${productTypeText(current.productType, t)}`}
             {current.productSeries ? ` · ${current.productSeries}` : ""}
             {current.productReleaseYear ? ` · ${current.productReleaseYear}` : ""}
             {current.productPieceCount != null ? ` · ${current.productPieceCount}` : ""}
@@ -421,6 +631,15 @@ export function ItemDetailModal({
 
           {editing ? (
             <form onSubmit={(event) => void onSaveEdit(event)} className="grid gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-sm sm:col-span-2">
+                <span className="app-muted">{t("field.name")}</span>
+                <input
+                  className="app-input"
+                  value={productName}
+                  maxLength={200}
+                  onChange={(e) => setProductName(e.target.value)}
+                />
+              </label>
               <label className="flex flex-col gap-1 text-sm">
                 <span className="app-muted">{t("field.instance")}</span>
                 <input className="app-input" value={current.instanceNumber || "—"} disabled />
@@ -696,11 +915,24 @@ export function ItemDetailModal({
                         className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-2)]"
                       >
                         {preview ? (
-                          <img
-                            src={`data:${preview.mimeType};base64,${preview.dataBase64}`}
-                            alt={photo.fileName}
-                            className="h-36 w-full object-cover"
-                          />
+                          <button
+                            type="button"
+                            className="block w-full"
+                            title={t("docs.preview")}
+                            onClick={() =>
+                              setFilePreview({
+                                fileName: photo.fileName,
+                                mimeType: preview.mimeType,
+                                dataBase64: preview.dataBase64,
+                              })
+                            }
+                          >
+                            <img
+                              src={`data:${preview.mimeType};base64,${preview.dataBase64}`}
+                              alt={photo.fileName}
+                              className="h-36 w-full object-cover"
+                            />
+                          </button>
                         ) : (
                           <div className="app-muted flex h-36 items-center justify-center text-sm">
                             …
@@ -770,6 +1002,17 @@ export function ItemDetailModal({
                     <span className="truncate">{row.originalName ?? row.filePath}</span>
                     <button
                       type="button"
+                      className="text-[var(--accent)] hover:underline"
+                      onClick={() => {
+                        void readAccountingDoc(row.id)
+                          .then(setFilePreview)
+                          .catch((err) => setError(errorMessage(err)));
+                      }}
+                    >
+                      {t("docs.preview")}
+                    </button>
+                    <button
+                      type="button"
                       className="text-[var(--danger)] hover:underline"
                       onClick={() => {
                         void deleteAccountingDoc(row.id)
@@ -821,12 +1064,56 @@ export function ItemDetailModal({
               </ul>
             )}
           </FoldSection>
+
+          {current.productType === "SET" && current.status === "IN_STOCK" ? (
+            <FoldSection
+              title={t("item.more")}
+              open={moreOpen}
+              onToggle={() => setMoreOpen((value) => !value)}
+            >
+              <div className="flex flex-col gap-2 text-sm">
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={wantFigs} onChange={(event) => setWantFigs(event.target.checked)} />
+                  {t("item.fetchMinifigs")}
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={wantBoxes} onChange={(event) => setWantBoxes(event.target.checked)} />
+                  {t("item.fetchBoxes")}
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={wantInstructions}
+                    onChange={(event) => setWantInstructions(event.target.checked)}
+                  />
+                  {t("item.fetchInstructions")}
+                </label>
+                <button
+                  type="button"
+                  className="app-btn app-btn-secondary self-start"
+                  disabled={busy}
+                  onClick={() => void onFetchSetContents()}
+                >
+                  {t("item.fetchSetParts")}
+                </button>
+              </div>
+            </FoldSection>
+          ) : null}
         </div>
         </div>
       </div>
     </div>,
     document.body,
   );
+}
+
+function productTypeText(
+  type: string,
+  t: (key: MessageKey) => string,
+): string {
+  const key = productTypeLabelKey(type);
+  if (key) return t(key);
+  return customProductTypeName(type) ?? type;
 }
 
 function FoldSection({

@@ -1,9 +1,10 @@
 use crate::commands::CommandError;
 use crate::db::accounting::{
     AccountingConfig, AccountingConfigPatch, AccountingCostInput, AccountingCostRow,
-    AccountingDashboard, AccountingDocInput, AccountingDocRow, PurchaseDocMarks, AccountingPurchasePatch,
+    AccountingDashboard, AccountingDocInput, AccountingDocPreview, AccountingDocRow, PurchaseDocMarks, AccountingPurchasePatch,
     AccountingPurchaseRow, AccountingSalePatch, AccountingSaleRow, AccountingAuditRow,
-    ActivityLimit, ActivityLimitInput, Pit36Report, PriceSimInput, ProfitabilityRow, TaxReport,
+    ActivityLimit, ActivityLimitInput, Pit36Report, PlatformChannelSummary, PriceSimInput,
+    ProfitabilityOpts, ProfitabilityRow, TaxReport,
 };
 use crate::db::Database;
 use crate::services::accounting;
@@ -134,6 +135,7 @@ pub fn accounting_profitability(
     include_wanted: Option<bool>,
     wanted_only: Option<bool>,
     location_id: Option<i64>,
+    opts: Option<ProfitabilityOpts>,
 ) -> Result<Vec<ProfitabilityRow>, CommandError> {
     Ok(accounting::profitability(
         &db,
@@ -141,7 +143,15 @@ pub fn accounting_profitability(
         include_wanted.unwrap_or(false),
         wanted_only.unwrap_or(false),
         location_id,
+        opts.unwrap_or_default(),
     )?)
+}
+
+#[tauri::command]
+pub fn platform_channel_summary(
+    db: State<'_, Database>,
+) -> Result<Vec<PlatformChannelSummary>, CommandError> {
+    Ok(accounting::platform_channel_summary(&db)?)
 }
 
 #[tauri::command]
@@ -206,6 +216,19 @@ pub fn add_accounting_doc(
 #[tauri::command]
 pub fn delete_accounting_doc(db: State<'_, Database>, id: i64) -> Result<(), CommandError> {
     Ok(accounting::delete_doc(&db, id)?)
+}
+
+#[tauri::command]
+pub fn read_accounting_doc(
+    db: State<'_, Database>,
+    id: i64,
+) -> Result<AccountingDocPreview, CommandError> {
+    Ok(accounting::read_doc(&db, id)?)
+}
+
+#[tauri::command]
+pub fn read_preview_path(path: String) -> Result<AccountingDocPreview, CommandError> {
+    Ok(accounting::read_preview_path(path)?)
 }
 
 #[tauri::command]

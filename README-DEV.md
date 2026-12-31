@@ -15,7 +15,7 @@ Money and copy numbers live in the `lego-domain` crate, with no I/O, so the UI a
 crates/domain/           minor units, SKU.NNN, the PL activity-limit math
 src/features/            screens
 src/lib/                 invoke wrappers, i18n, FX
-src-tauri/migrations/    one SQL file = one schema version (now 001–020)
+src-tauri/migrations/    one SQL file = one schema version (now 001–029)
 src-tauri/src/db/        SQLite
 src-tauri/src/services/  rules
 src-tauri/src/commands/  IPC
@@ -111,7 +111,7 @@ sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev \
 
 i18n strings are `src/i18n/messages/{pl,en,de}.ts`. A new key has to exist in all three. Instance QR payload is `LW:{number}:{SKU}`. Code 39 is printed from the instance number. `DONATE_URL` in `src/lib/appMeta.ts` is the Buy Me a Coffee link.
 
-Intentional limits: Linux AppImage only, no live sync of a BrickLink or BrickOwl store, the books module is the Polish unregistered-business helper, and one SKU stops at 999 copies.
+Intentional limits: Linux AppImage is the publish path in `update.sh`; Windows is a separate workflow on the same tag. No live sync of a BrickLink or BrickOwl store, the books module is the Polish unregistered-business helper, and one SKU stops at 999 copies.
 
 </details>
 

@@ -20,9 +20,11 @@ import { StocktakePage } from "./features/stocktake/StocktakePage";
 import { ValuationPage } from "./features/valuation/ValuationPage";
 import { WishlistPage } from "./features/wishlist/WishlistPage";
 import { StatusOk } from "./components/StatusOk";
+import { WarehousePreviewHost } from "./components/WarehousePreviewHost";
 import { errorMessage } from "./lib/api";
 import { formatClock, formatDate, halfYearPassed } from "./lib/date";
 import { openVatSaleInstances, type VatSaleBucket } from "./lib/vatSaleFocus";
+import { openWishlistDeals } from "./lib/wishlistDealFocus";
 import { locationLabel } from "./lib/locationLabel";
 import { listLocations } from "./lib/locationsApi";
 import type { Location } from "./types/location";
@@ -184,6 +186,7 @@ function WarehouseApp({
   const [dashBare, setDashBare] = useState(false);
   const [statsError, setStatsError] = useState<string | null>(null);
   const [priceAlerts, setPriceAlerts] = useState<Product[]>([]);
+  const [wishlistCount, setWishlistCount] = useState(0);
   const [priceRefreshing, setPriceRefreshing] = useState(false);
   const [priceProgress, setPriceProgress] = useState<ApiProgress | null>(null);
   const [fetchQueue, setFetchQueue] = useState<FetchQueueState>({
@@ -599,6 +602,7 @@ function WarehouseApp({
       try {
         const wanted = await listWishlist();
         if (!alive) return;
+        setWishlistCount(wanted.length);
         setPriceAlerts(wanted.filter(isWantedDeal));
       } catch {
         // keep cached alerts
@@ -664,6 +668,7 @@ function WarehouseApp({
     async function loadAlerts() {
       const wanted = await listWishlist();
       if (!alive) return;
+      setWishlistCount(wanted.length);
       setPriceAlerts(wanted.filter(isWantedDeal));
     }
     async function priceProvidersBlocked(): Promise<boolean> {
@@ -1131,9 +1136,13 @@ function WarehouseApp({
                   statsError={statsError}
                   onClearStatsError={() => setStatsError(null)}
                   priceAlerts={priceAlerts}
+                  wishlistCount={wishlistCount}
                   priceRefreshing={priceRefreshing}
                   windowsHidden={dashBare}
-                  onOpenWishlist={() => openTab("wishlist")}
+                  onOpenWishlist={(dealOnly) => {
+                    openWishlistDeals({ dealOnly });
+                    openTab("wishlist");
+                  }}
                   onOpenStock={() => openTab("stock")}
                 />
               ) : id === "receipts" ? (
@@ -1237,6 +1246,7 @@ function WarehouseApp({
         />
       ) : null}
       {dialog}
+      <WarehousePreviewHost />
     </div>
   );
 }
@@ -1275,6 +1285,7 @@ function Dashboard({
   statsError,
   onClearStatsError,
   priceAlerts,
+  wishlistCount,
   priceRefreshing,
   windowsHidden,
   onOpenWishlist,
@@ -1284,9 +1295,10 @@ function Dashboard({
   statsError: string | null;
   onClearStatsError: () => void;
   priceAlerts: Product[];
+  wishlistCount: number;
   priceRefreshing: boolean;
   windowsHidden: boolean;
-  onOpenWishlist: () => void;
+  onOpenWishlist: (dealOnly: boolean) => void;
   onOpenStock: () => void;
 }) {
   const { t } = useI18n();
@@ -1545,12 +1557,23 @@ function Dashboard({
       <section className="deal-group">
         <div className="deal-group-head">
           <h3>{t("dash.priceAlerts")}</h3>
-          <p className="app-muted mt-1 text-sm">{t("dash.priceAlertsHint")}</p>
+          <div className="mt-2 flex gap-4">
+            <button type="button" className="text-left" onClick={() => onOpenWishlist(false)}>
+              <span className="app-muted block text-xs">{t("dash.wishlistCount")}</span>
+              <span className="text-2xl font-semibold tracking-tight">{wishlistCount}</span>
+            </button>
+            <button type="button" className="text-left" onClick={() => onOpenWishlist(true)}>
+              <span className="app-muted block text-xs">{t("dash.wishlistDeals")}</span>
+              <span
+                className="text-2xl font-semibold tracking-tight"
+                style={{ color: "var(--ok)" }}
+              >
+                {priceAlerts.length}
+              </span>
+            </button>
+          </div>
           {priceRefreshing ? (
             <p className="app-muted mt-2 text-sm">{t("dash.priceRefresh")}</p>
-          ) : null}
-          {priceAlerts.length === 0 && !priceRefreshing ? (
-            <p className="app-muted mt-2 pb-4 text-sm">{t("dash.priceAlertsEmpty")}</p>
           ) : null}
         </div>
         {priceAlerts.length > 0 ? (
@@ -1558,7 +1581,7 @@ function Dashboard({
             {priceAlerts.map((row) => {
               return (
                 <li key={row.id}>
-                  <button type="button" className="deal-row" onClick={onOpenWishlist}>
+                  <button type="button" className="deal-row" onClick={() => onOpenWishlist(true)}>
                     <span className="deal-row-icon" aria-hidden>
                       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2">
                         <path d="M12 5v10" />

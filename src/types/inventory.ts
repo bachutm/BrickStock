@@ -20,6 +20,7 @@ export type InventoryItem = {
   allocatedExtraGrosze: number;
   photoCount: number;
   firstPhotoId?: number | null;
+  displayPhotoId?: number | null;
   productImagePath?: string | null;
   createdAt: string;
   updatedAt: string;

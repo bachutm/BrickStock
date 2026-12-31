@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type Dispatch,
   type SetStateAction,
@@ -17,6 +18,7 @@ import { loadPriceStamps } from "../../lib/priceFetchStamp";
 import { pageSlice } from "../../lib/useFitPage";
 import { type MessageKey, useI18n } from "../../i18n";
 import { ItemDetailModal } from "../stock/ItemDetailModal";
+import { itemDetailSlot } from "../../lib/modalSlot";
 import { errorMessage } from "../../lib/api";
 import { useDataReload } from "../../lib/dataEvents";
 import { listInventory } from "../../lib/inventoryApi";
@@ -58,6 +60,8 @@ export function ValuationPage() {
     })),
   );
   const [selected, setSelected] = useState<InventoryItem | null>(null);
+  const closeSelected = useRef(() => setSelected(null));
+  closeSelected.current = () => setSelected(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -99,6 +103,10 @@ export function ValuationPage() {
       setLoading(false);
     }
   }, [query, locationFilter, productTypeFilter, conditionFilter]);
+
+  useEffect(() => {
+    return () => itemDetailSlot.release(closeSelected.current);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -331,7 +339,10 @@ export function ValuationPage() {
             setDrafts={setDrafts}
             savingId={savingId}
             onSave={save}
-            onSelect={setSelected}
+            onSelect={(item) => {
+              itemDetailSlot.take(closeSelected.current);
+              setSelected(item);
+            }}
             pageSize={groupPageSize}
             resetKey={groupResetKey}
           />
@@ -343,7 +354,10 @@ export function ValuationPage() {
             setDrafts={setDrafts}
             savingId={savingId}
             onSave={save}
-            onSelect={setSelected}
+            onSelect={(item) => {
+              itemDetailSlot.take(closeSelected.current);
+              setSelected(item);
+            }}
             pageSize={groupPageSize}
             resetKey={groupResetKey}
           />
@@ -353,7 +367,10 @@ export function ValuationPage() {
       {selected ? (
         <ItemDetailModal
           item={selected}
-          onClose={() => setSelected(null)}
+          onClose={() => {
+            itemDetailSlot.release(closeSelected.current);
+            setSelected(null);
+          }}
           onChanged={(next) => {
             if (next) setSelected(next);
             void load();

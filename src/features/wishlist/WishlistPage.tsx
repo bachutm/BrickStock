@@ -32,6 +32,10 @@ import {
 } from "../../lib/settingsApi";
 import { loadWantedBlUsed, loadWantedBoUsed } from "../../lib/wantedPrefs";
 import {
+  subscribeWishlistDealFocus,
+  takeWishlistDealFocus,
+} from "../../lib/wishlistDealFocus";
+import {
   createProduct,
   deleteProduct,
   listProducts,
@@ -146,6 +150,16 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
     void load();
   }, [load]);
   useDataReload(load);
+
+  useEffect(() => {
+    const apply = () => {
+      const focus = takeWishlistDealFocus();
+      if (!focus) return;
+      setPriceFilter(focus.dealOnly ? "deal" : "");
+    };
+    apply();
+    return subscribeWishlistDealFocus(apply);
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

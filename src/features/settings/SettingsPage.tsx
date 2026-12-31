@@ -167,6 +167,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
   const [dataRoot, setDataRoot] = useState("");
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [appFiles, setAppFiles] = useState<AppFile[]>([]);
+  const [selectedAppFiles, setSelectedAppFiles] = useState<string[]>([]);
   const [selectedBackups, setSelectedBackups] = useState<string[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [importWarehouse, setImportWarehouse] = useState<{ id: number; name: string } | null>(
@@ -1590,14 +1591,14 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       <div className="md:col-span-3">
       <SettingsFold title={t("settings.channels")}>
         <p className="app-muted text-sm">{t("settings.channelsHint")}</p>
-        <div className="mt-3 flex flex-col gap-2">
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
           {SALES_CHANNEL_PROPOSALS.filter(
             (name) =>
               !salesChannels.channels.some((row) => row.toLowerCase() === name.toLowerCase()) &&
               !salesChannels.rejected.some((row) => row.toLowerCase() === name.toLowerCase()),
           ).map((name) => (
-            <div key={name} className="flex items-center justify-between gap-2 text-sm">
-              <span>{name}</span>
+            <div key={name} className="flex min-w-0 items-center justify-between gap-2 text-sm">
+              <span className="truncate">{name}</span>
               <div className="flex gap-1">
                 <button
                   type="button"
@@ -1643,8 +1644,8 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
             </div>
           ))}
           {salesChannels.channels.map((name) => (
-            <div key={name} className="flex items-center justify-between gap-2 text-sm">
-              <span>{name}</span>
+            <div key={name} className="flex min-w-0 items-center justify-between gap-2 text-sm">
+              <span className="truncate">{name}</span>
               <button
                 type="button"
                 className="app-btn app-btn-secondary px-2"
@@ -2530,9 +2531,79 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
             onChange={(e) => setAppFilesPassword(e.target.value)}
           />
         </label>
+        <div className="mt-3 flex flex-wrap gap-2">
         <button
           type="button"
-          className="app-btn app-btn-danger mt-3"
+          className="app-btn app-btn-secondary"
+          disabled={busy || appFiles.length === 0}
+          onClick={() => {
+            const paths = appFiles.map((file) => file.path);
+            const allOn =
+              paths.length > 0 && paths.every((path) => selectedAppFiles.includes(path));
+            setSelectedAppFiles(allOn ? [] : paths);
+          }}
+        >
+          {appFiles.length > 0 && selectedAppFiles.length === appFiles.length
+            ? t("settings.clearSelection")
+            : t("settings.selectAll")}
+        </button>
+        <button
+          type="button"
+          className="app-btn app-btn-danger"
+          disabled={
+            busy ||
+            selectedAppFiles.length === 0 ||
+            !passwordConfigured ||
+            appFilesPassword.trim().length < 8
+          }
+          onClick={() => {
+            void (async () => {
+              if (!passwordConfigured) {
+                setError(t("settings.passwordNeeded"));
+                return;
+              }
+              const picked = appFiles.filter((file) => selectedAppFiles.includes(file.path));
+              if (picked.length === 0) return;
+              const ok = await confirm({
+                title: t("settings.deleteSelected"),
+                message: t("settings.deleteSelectedAppFilesMsg", { count: picked.length }),
+                confirmLabel: t("common.delete"),
+                danger: true,
+              });
+              if (!ok) return;
+              setBusy(true);
+              try {
+                for (const file of picked) {
+                  await deleteAppFile(file.path, appFilesPassword);
+                }
+                if (
+                  picked.some(
+                    (file) =>
+                      file.path === paths?.dbPath ||
+                      file.name === "account.key" ||
+                      file.name === "profiles.json",
+                  )
+                ) {
+                  window.location.reload();
+                  return;
+                }
+                setSelectedAppFiles([]);
+                await load();
+              } catch (err) {
+                setError(errorMessage(err));
+                await load();
+              } finally {
+                setBusy(false);
+              }
+            })();
+          }}
+        >
+          {t("settings.deleteSelected")}
+          {selectedAppFiles.length > 0 ? ` (${selectedAppFiles.length})` : ""}
+        </button>
+        <button
+          type="button"
+          className="app-btn app-btn-danger"
           disabled={busy || !passwordConfigured || appFilesPassword.trim().length < 8}
           onClick={() => {
             void (async () => {
@@ -2561,10 +2632,26 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
         >
           {t("settings.deleteAllAppFiles")}
         </button>
+        </div>
         <ul className="mt-3 flex flex-col gap-2">
           {appFiles.map((file) => (
             <li key={file.path} className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <span className="break-all">{file.path}</span>
+              <label className="flex min-w-0 flex-1 items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={selectedAppFiles.includes(file.path)}
+                  disabled={busy}
+                  aria-label={file.name}
+                  onChange={() =>
+                    setSelectedAppFiles((current) =>
+                      current.includes(file.path)
+                        ? current.filter((path) => path !== file.path)
+                        : [...current, file.path],
+                    )
+                  }
+                />
+                <span className="break-all">{file.path}</span>
+              </label>
               <button
                 type="button"
                 className="app-btn app-btn-danger"

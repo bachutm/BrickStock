@@ -314,25 +314,54 @@ export async function deleteAccountingCost(id: number): Promise<void> {
   return invoke("delete_accounting_cost", { id });
 }
 
+export type ProfitabilityOpts = {
+  platform?: string | null;
+  priceSource?: string | null;
+  condition?: string | null;
+  purchaseGrosze?: number | null;
+  commissionGrosze?: number | null;
+  shippingGrosze?: number | null;
+  packagingGrosze?: number | null;
+  otherGrosze?: number | null;
+};
+
+export type PlatformChannelSummary = {
+  channel: string;
+  salesCount: number;
+  revenueGrosze: number;
+  commissionGrosze: number;
+  shippingGrosze: number;
+  packagingGrosze: number;
+  otherGrosze: number;
+  resultGrosze: number;
+};
+
 export async function fetchProfitability(
   query?: string,
   includeWanted = false,
   wantedOnly = false,
   locationId?: number | null,
+  opts?: ProfitabilityOpts,
 ): Promise<ProfitabilityRow[]> {
   return invoke("accounting_profitability", {
     query: query || null,
     includeWanted,
     wantedOnly,
     locationId: locationId ?? null,
+    opts: opts ?? null,
   });
+}
+
+export async function fetchPlatformChannelSummary(): Promise<PlatformChannelSummary[]> {
+  return invoke("platform_channel_summary");
 }
 
 export async function simulateAccountingPrice(
   sku: string,
   salePriceGrosze: number,
+  opts?: ProfitabilityOpts,
 ): Promise<ProfitabilityRow> {
-  return invoke("simulate_accounting_price", { input: { sku, salePriceGrosze } });
+  return invoke("simulate_accounting_price", { input: { sku, salePriceGrosze, opts: opts ?? {} } });
 }
 
 export async function fetchPit36(year: number): Promise<Pit36Report> {
@@ -413,6 +442,20 @@ export async function addAccountingDoc(input: {
 
 export async function deleteAccountingDoc(id: number): Promise<void> {
   return invoke("delete_accounting_doc", { id });
+}
+
+export type AccountingDocPreview = {
+  fileName: string;
+  mimeType: string;
+  dataBase64: string;
+};
+
+export async function readAccountingDoc(id: number): Promise<AccountingDocPreview> {
+  return invoke("read_accounting_doc", { id });
+}
+
+export async function readPreviewPath(path: string): Promise<AccountingDocPreview> {
+  return invoke("read_preview_path", { path });
 }
 
 export async function setBackupsDir(path: string | null): Promise<string> {

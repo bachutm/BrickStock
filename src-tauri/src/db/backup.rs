@@ -408,6 +408,7 @@ impl Database {
         if keep > 0 {
             self.prune_local_backups(keep as usize)?;
         }
+        self.sweep_orphan_backup_docs()?;
         Ok(info)
     }
 
@@ -434,7 +435,29 @@ impl Database {
         }
         items.sort_by(|a, b| b.modified_unix.cmp(&a.modified_unix));
         for item in items.into_iter().skip(keep) {
-            let _ = std::fs::remove_file(&item.path);
+            let path = PathBuf::from(&item.path);
+            let _ = std::fs::remove_file(&path);
+            let docs = docs_sidecar(&path);
+            if docs.is_dir() {
+                let _ = std::fs::remove_dir_all(&docs);
+            }
+        }
+        self.sweep_orphan_backup_docs()?;
+        Ok(())
+    }
+
+    fn sweep_orphan_backup_docs(&self) -> Result<(), DbError> {
+        let dir = self.resolved_backups_dir()?;
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !path.is_dir() || !name.ends_with("-docs") {
+                continue;
+            }
+            let sqlite = dir.join(format!("{}.sqlite", name.trim_end_matches("-docs")));
+            if !sqlite.is_file() {
+                let _ = std::fs::remove_dir_all(&path);
+            }
         }
         Ok(())
     }
@@ -499,7 +522,8 @@ impl Database {
                 if std::fs::remove_file(&path).is_ok() {
                     removed += 1;
                 }
-            } else if path.is_dir() && name.starts_with("before-profiles-") {
+            } else if path.is_dir() && (name.starts_with("before-profiles-") || name.ends_with("-docs"))
+            {
                 if std::fs::remove_dir_all(&path).is_ok() {
                     removed += 1;
                 }
@@ -1112,12 +1136,17 @@ mod tests {
         let auto_new = backups.join("auto-warehouse-2.sqlite");
         std::fs::write(&manual, b"manual").unwrap();
         std::fs::write(&auto_old, b"old").unwrap();
+        std::fs::create_dir_all(backups.join("auto-warehouse-1-docs")).unwrap();
+        std::fs::write(backups.join("auto-warehouse-1-docs").join("fv.lw1"), b"doc").unwrap();
+        std::fs::create_dir_all(backups.join("auto-warehouse-orphan-docs")).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
         std::fs::write(&auto_new, b"new").unwrap();
         db.prune_local_backups(1).unwrap();
         assert!(manual.is_file());
         assert!(auto_new.is_file());
         assert!(!auto_old.is_file());
+        assert!(!backups.join("auto-warehouse-1-docs").exists());
+        assert!(!backups.join("auto-warehouse-orphan-docs").exists());
     }
 
     #[test]

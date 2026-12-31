@@ -26,6 +26,7 @@ pub struct InventoryItem {
     pub allocated_extra_grosze: i64,
     pub photo_count: i64,
     pub first_photo_id: Option<i64>,
+    pub display_photo_id: Option<i64>,
     pub product_image_path: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -430,7 +431,40 @@ pub fn delete_item(conn: &Connection, id: i64) -> Result<DeleteOutcome, DbError>
     conn.execute("DELETE FROM inventory_photos WHERE inventory_item_id = ?1", [id])?;
     conn.execute("DELETE FROM price_history WHERE inventory_item_id = ?1", [id])?;
     conn.execute("DELETE FROM inventory_items WHERE id = ?1", [id])?;
+    crate::db::settings::delete_setting(conn, &display_photo_key(id))?;
     Ok(DeleteOutcome::Deleted)
+}
+
+// shortcut: wybór grafiki siedzi w app_settings, kolumna inventory_items.display_photo_id gdy schemat 30
+fn display_photo_key(item_id: i64) -> String {
+    format!("inventory.display_photo.{item_id}")
+}
+
+pub fn set_display_photo(
+    conn: &Connection,
+    inventory_item_id: i64,
+    photo_id: Option<i64>,
+) -> Result<(), DbError> {
+    if get_item(conn, inventory_item_id)?.is_none() {
+        return Err(DbError::Business("Nie znaleziono egzemplarza".into()));
+    }
+    let key = display_photo_key(inventory_item_id);
+    let Some(photo_id) = photo_id.filter(|id| *id > 0) else {
+        crate::db::settings::delete_setting(conn, &key)?;
+        return Ok(());
+    };
+    let owner: Option<i64> = conn
+        .query_row(
+            "SELECT inventory_item_id FROM inventory_photos WHERE id = ?1",
+            [photo_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if owner != Some(inventory_item_id) {
+        return Err(DbError::Business("Nie znaleziono zdjęcia".into()));
+    }
+    crate::db::settings::set_setting(conn, &key, &photo_id.to_string())?;
+    Ok(())
 }
 
 const MAX_PHOTO_BYTES: usize = 8 * 1024 * 1024;
@@ -547,7 +581,9 @@ pub fn add_photo_from_bytes(
     }
 
     let mime_type = mime_from_name_and_bytes(file_name, bytes)
-        .ok_or_else(|| DbError::Business("Dozwolone: JPG, PNG, WEBP, GIF".into()))?;
+        .ok_or_else(|| {
+            DbError::Business("Dozwolone pliki graficzne: JPG, PNG, WEBP, GIF, BMP, TIFF, SVG, AVIF, ICO, HEIC".into())
+        })?;
     let file_name = file_name.to_string();
 
     conn.execute(
@@ -1020,6 +1056,27 @@ fn mime_from_name_and_bytes(file_name: &str, bytes: &[u8]) -> Option<&'static st
     if lower.ends_with(".gif") || looks_gif(bytes) {
         return Some("image/gif");
     }
+    if lower.ends_with(".bmp") || looks_bmp(bytes) {
+        return Some("image/bmp");
+    }
+    if lower.ends_with(".tif") || lower.ends_with(".tiff") || looks_tiff(bytes) {
+        return Some("image/tiff");
+    }
+    if lower.ends_with(".svg") || looks_svg(bytes) {
+        return Some("image/svg+xml");
+    }
+    if lower.ends_with(".avif") || looks_avif(bytes) {
+        return Some("image/avif");
+    }
+    if lower.ends_with(".ico") || looks_ico(bytes) {
+        return Some("image/x-icon");
+    }
+    if lower.ends_with(".heic") || lower.ends_with(".heif") || looks_heic(bytes) {
+        return Some("image/heic");
+    }
+    if lower.ends_with(".jfif") {
+        return Some("image/jpeg");
+    }
     None
 }
 
@@ -1037,6 +1094,33 @@ fn looks_gif(bytes: &[u8]) -> bool {
 
 fn looks_webp(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP"
+}
+
+fn looks_bmp(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"BM")
+}
+
+fn looks_tiff(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*")
+}
+
+fn looks_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(256)]).to_ascii_lowercase();
+    head.contains("<svg")
+}
+
+fn looks_avif(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
+}
+
+fn looks_ico(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0, 0, 1, 0])
+}
+
+fn looks_heic(bytes: &[u8]) -> bool {
+    bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && matches!(&bytes[8..12], b"heic" | b"heif" | b"mif1" | b"msf1")
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
@@ -1186,7 +1270,15 @@ fn select_sql(where_clause: &str) -> String {
                 i.received_free,
                 (SELECT pi.purchase_id FROM purchase_items pi WHERE pi.inventory_item_id = i.id LIMIT 1),
                 p.release_year,
-                p.piece_count
+                p.piece_count,
+                (SELECT CAST(s.value AS INTEGER)
+                 FROM app_settings s
+                 WHERE s.key = 'inventory.display_photo.' || i.id
+                   AND EXISTS (
+                     SELECT 1 FROM inventory_photos ip
+                     WHERE ip.id = CAST(s.value AS INTEGER)
+                       AND ip.inventory_item_id = i.id
+                   ))
          FROM inventory_items i
          JOIN products p ON p.id = i.product_id
          LEFT JOIN locations l ON l.id = i.location_id
@@ -1228,6 +1320,7 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InventoryItem> {
         allocated_extra_grosze: row.get(16)?,
         photo_count: row.get(17)?,
         first_photo_id: row.get(18)?,
+        display_photo_id: row.get(30)?,
         product_image_path: row.get(19)?,
         created_at: row.get(20)?,
         updated_at: row.get(21)?,
@@ -1517,6 +1610,22 @@ mod tests {
     }
 
     #[test]
+    fn photo_accepts_bmp_and_rejects_text() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let product_id = seed_product(conn, "75301");
+            let number = allocate_instance_number(conn, product_id)?;
+            let id = insert_item(conn, &create_input(product_id), &number)?;
+            let bmp = add_photo_from_bytes(conn, id, "box.bmp", b"BM\0\0")?;
+            assert_eq!(bmp.mime_type, "image/bmp");
+            let err = add_photo_from_bytes(conn, id, "note.txt", b"paragon").unwrap_err();
+            assert!(err.to_string().contains("graficzne"));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn catalog_copy_is_not_counted_as_item_photo() {
         let db = Database::open_in_memory().unwrap();
         db.with_conn(|conn| {
@@ -1545,6 +1654,27 @@ mod tests {
             let photos = list_photos(conn, id)?;
             assert_eq!(photos.len(), 1);
             assert_eq!(photos[0].file_name, "extra.jpg");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn display_photo_choice_roundtrip() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let product_id = seed_product(conn, "75301");
+            let number = allocate_instance_number(conn, product_id)?;
+            let id = insert_item(conn, &create_input(product_id), &number)?;
+            let photo = add_photo_from_bytes(conn, id, "box.jpg", &[0xFF, 0xD8, 0xFF, 0x00])?;
+            assert_eq!(get_item(conn, id)?.unwrap().display_photo_id, None);
+            set_display_photo(conn, id, Some(photo.id))?;
+            assert_eq!(get_item(conn, id)?.unwrap().display_photo_id, Some(photo.id));
+            set_display_photo(conn, id, None)?;
+            assert_eq!(get_item(conn, id)?.unwrap().display_photo_id, None);
+            set_display_photo(conn, id, Some(photo.id))?;
+            delete_photo(conn, photo.id)?;
+            assert_eq!(get_item(conn, id)?.unwrap().display_photo_id, None);
             Ok(())
         })
         .unwrap();

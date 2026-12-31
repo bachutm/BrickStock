@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "rea
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { openSkuInBrowser } from "../lib/skuLinks";
-import { ProductWarehouseModal } from "./ProductWarehouseModal";
+import { openWarehousePreview } from "../lib/warehousePreview";
 
 type Props = {
   sku: string;
@@ -30,11 +30,10 @@ export function SkuLink({
   const { t } = useI18n();
   const titleId = useId();
   const [askOpen, setAskOpen] = useState(false);
-  const [warehouseOpen, setWarehouseOpen] = useState(false);
 
   function showInWarehouse() {
     setAskOpen(false);
-    setWarehouseOpen(true);
+    openWarehousePreview(sku);
   }
 
   function stopRow(event: MouseEvent) {
@@ -122,7 +121,6 @@ export function SkuLink({
             document.body,
           )
         : null}
-      {warehouseOpen ? <ProductWarehouseModal sku={sku} onClose={() => setWarehouseOpen(false)} /> : null}
     </>
   );
 }

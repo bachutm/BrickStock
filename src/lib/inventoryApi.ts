@@ -122,3 +122,13 @@ export async function addInventoryPhoto(
 export async function deleteInventoryPhoto(id: number): Promise<void> {
   return invoke<void>("delete_inventory_photo", { id });
 }
+
+export async function setInventoryDisplayPhoto(
+  inventoryItemId: number,
+  photoId: number | null,
+): Promise<InventoryItem> {
+  return invoke<InventoryItem>("set_inventory_display_photo", {
+    inventoryItemId,
+    photoId,
+  });
+}

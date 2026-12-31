@@ -1,9 +1,10 @@
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ItemDetailModal } from "../features/stock/ItemDetailModal";
 import { getInventoryItem } from "../lib/inventoryApi";
+import { itemDetailSlot } from "../lib/modalSlot";
+import { openWarehousePreview } from "../lib/warehousePreview";
 import type { InventoryItem } from "../types/inventory";
-import { ProductWarehouseModal } from "./ProductWarehouseModal";
 
 export function NameWarehouseLink({
   inventoryItemId,
@@ -17,7 +18,12 @@ export function NameWarehouseLink({
   className?: string;
 }) {
   const [item, setItem] = useState<InventoryItem | null>(null);
-  const [skuOpen, setSkuOpen] = useState(false);
+  const closeItem = useRef(() => setItem(null));
+  closeItem.current = () => setItem(null);
+
+  useEffect(() => {
+    return () => itemDetailSlot.release(closeItem.current);
+  }, []);
 
   function stopRow(event: MouseEvent) {
     event.preventDefault();
@@ -26,11 +32,13 @@ export function NameWarehouseLink({
 
   async function openPreview() {
     if (sku?.trim()) {
-      setSkuOpen(true);
+      openWarehousePreview(sku);
       return;
     }
     if (!inventoryItemId) return;
-    setItem(await getInventoryItem(inventoryItemId));
+    const next = await getInventoryItem(inventoryItemId);
+    itemDetailSlot.take(closeItem.current);
+    setItem(next);
   }
 
   return (
@@ -47,9 +55,17 @@ export function NameWarehouseLink({
         {children}
       </button>
       {item
-        ? createPortal(<ItemDetailModal item={item} onClose={() => setItem(null)} />, document.body)
+        ? createPortal(
+            <ItemDetailModal
+              item={item}
+              onClose={() => {
+                itemDetailSlot.release(closeItem.current);
+                setItem(null);
+              }}
+            />,
+            document.body,
+          )
         : null}
-      {skuOpen && sku ? <ProductWarehouseModal sku={sku} onClose={() => setSkuOpen(false)} /> : null}
     </>
   );
 }

@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { listInventory, readCatalogImage, type CatalogImage } from "../lib/inventoryApi";
+import { itemDetailSlot } from "../lib/modalSlot";
 import { statusLabelKey, type InventoryItem } from "../types/inventory";
 import { ItemDetailModal } from "../features/stock/ItemDetailModal";
-import { InstanceAppLink } from "./InstanceAppLink";
 
 export function ProductWarehouseModal({
   sku,
@@ -17,6 +17,12 @@ export function ProductWarehouseModal({
   const [rows, setRows] = useState<InventoryItem[]>([]);
   const [image, setImage] = useState<CatalogImage | null>(null);
   const [picked, setPicked] = useState<InventoryItem | null>(null);
+  const closePicked = useRef(() => setPicked(null));
+  closePicked.current = () => setPicked(null);
+
+  useEffect(() => {
+    return () => itemDetailSlot.release(closePicked.current);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -84,13 +90,12 @@ export function ProductWarehouseModal({
                       <tr
                         key={row.id}
                         className="cursor-pointer hover:bg-[var(--surface-2)]"
-                        onClick={() => setPicked(row)}
+                        onClick={() => {
+                          itemDetailSlot.take(closePicked.current);
+                          setPicked(row);
+                        }}
                       >
-                        <td>
-                          <InstanceAppLink inventoryItemId={row.id}>
-                            {row.instanceNumber || "—"}
-                          </InstanceAppLink>
-                        </td>
+                        <td>{row.instanceNumber || "—"}</td>
                         <td>{row.locationName ?? "—"}</td>
                         <td>{t(statusLabelKey(row.status))}</td>
                       </tr>
@@ -105,7 +110,15 @@ export function ProductWarehouseModal({
           </div>
         </div>
       </div>
-      {picked ? <ItemDetailModal item={picked} onClose={() => setPicked(null)} /> : null}
+      {picked ? (
+        <ItemDetailModal
+          item={picked}
+          onClose={() => {
+            itemDetailSlot.release(closePicked.current);
+            setPicked(null);
+          }}
+        />
+      ) : null}
     </>,
     document.body,
   );

@@ -9,7 +9,7 @@ import { StatusOk } from "../../components/StatusOk";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { useI18n, type MessageKey } from "../../i18n";
 import { errorMessage } from "../../lib/api";
-import { useDataReload } from "../../lib/dataEvents";
+import { notifyDataChanged, useDataReload } from "../../lib/dataEvents";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { compactDocLines } from "../../lib/docSkuList";
 import { csvImportDocumentBody } from "../../lib/csvImportDoc";
@@ -21,8 +21,8 @@ import type { Location } from "../../types/location";
 import { htmlDocument, printHtmlDocument } from "../../lib/printDoc";
 import { openExternalUrl } from "../../lib/skuLinks";
 import { PaperPreview } from "../../components/PaperPreview";
+import { FilePreview } from "../../components/FilePreview";
 import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
-import { marginTone, marginToneColor } from "../../lib/marginTone";
 import {
   COST_CATEGORIES,
   addAccountingDoc,
@@ -40,9 +40,12 @@ import {
   setVatStatus,
   type TaxReport,
   fetchProfitability,
+  fetchPlatformChannelSummary,
   getAccountingConfig,
   listAccountingCosts,
   listAccountingDocs,
+  readAccountingDoc,
+  type AccountingDocPreview,
   listAccountingPurchases,
   listAccountingSales,
   listActivityLimits,
@@ -60,8 +63,16 @@ import {
   type AccountingSaleRow,
   type ActivityLimit,
   type Pit36Report,
+  type PlatformChannelSummary,
+  type ProfitabilityOpts,
   type ProfitabilityRow,
 } from "../../lib/accountingApi";
+import {
+  getPlatformFees,
+  setPlatformFees,
+  type PlatformFee,
+  type SellerKind,
+} from "../../lib/settingsApi";
 
 type Tab =
   | "dash"
@@ -69,6 +80,7 @@ type Tab =
   | "purchases"
   | "costs"
   | "profit"
+  | "platforms"
   | "limit"
   | "pit"
   | "tax"
@@ -109,7 +121,7 @@ function periodRange(kind: Period, customFrom: string, customTo: string): [strin
 
 export function AccountingPage() {
   const { t } = useI18n();
-  const { format, parse } = useMoney();
+  const { format, parse, field } = useMoney();
   const [tab, setTab] = useState<Tab>("dash");
   const [hideCeidg, setHideCeidg] = useState(false);
   const [hideAlert, setHideAlert] = useState(false);
@@ -135,16 +147,27 @@ export function AccountingPage() {
   const [limits, setLimits] = useState<ActivityLimit[]>([]);
   const [pit, setPit] = useState<Pit36Report | null>(null);
   const [docs, setDocs] = useState<AccountingDocRow[]>([]);
+  const [filePreview, setFilePreview] = useState<AccountingDocPreview | null>(null);
   const [newDocType, setNewDocType] = useState("other");
   const [config, setConfig] = useState<AccountingConfig | null>(null);
   const [query, setQuery] = useState("");
   const [profitScope, setProfitScope] = useState<"stock" | "stockWanted" | "wanted">("stock");
   const [profitLocationId, setProfitLocationId] = useState("");
+  const [priceSource, setPriceSource] = useState("");
+  const [profitCondition, setProfitCondition] = useState("");
+  const [excludedPlatforms, setExcludedPlatforms] = useState<Set<string>>(() => new Set());
+  const [rowPrice, setRowPrice] = useState<Record<string, string>>({});
+  const [ranked, setRanked] = useState<Record<string, { platform: string; profit: number }>>({});
+  const [sellerKind, setSellerKind] = useState<SellerKind>("private");
+  const [privateFees, setPrivateFees] = useState<PlatformFee[]>([]);
+  const [companyFees, setCompanyFees] = useState<PlatformFee[]>([]);
+  const platformFees = sellerKind === "company" ? companyFees : privateFees;
+  const setActiveFees = (next: PlatformFee[]) => {
+    if (sellerKind === "company") setCompanyFees(next);
+    else setPrivateFees(next);
+  };
+  const [channelSummary, setChannelSummary] = useState<PlatformChannelSummary[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
-  const [simSku, setSimSku] = useState("");
-  const [simPrice, setSimPrice] = useState("");
-  const [targetProfit, setTargetProfit] = useState("");
-  const [simRow, setSimRow] = useState<ProfitabilityRow | null>(null);
   const [costDraft, setCostDraft] = useState({
     incurredDate: new Date().toISOString().slice(0, 10),
     paidDate: new Date().toISOString().slice(0, 10),
@@ -164,7 +187,11 @@ export function AccountingPage() {
     try {
       const cfg = await getAccountingConfig();
       setConfig(cfg);
-      const [d, s, p, c, pr, lim, docsRows, locationRows] = await Promise.all([
+      const opts: ProfitabilityOpts = {
+        priceSource: priceSource || null,
+        condition: profitCondition || null,
+      };
+      const [d, s, p, c, pr, lim, docsRows, locationRows, feeRows, summaryRows] = await Promise.all([
         fetchAccountingDashboard(from, to),
         listAccountingSales({ fromDate: from, toDate: to, query: query || undefined, limit: 200 }),
         listAccountingPurchases({ fromDate: from, toDate: to, query: query || undefined, limit: 200 }),
@@ -174,10 +201,13 @@ export function AccountingPage() {
           profitScope === "stockWanted",
           profitScope === "wanted",
           profitScope === "wanted" || !profitLocationId ? null : Number(profitLocationId),
+          opts,
         ),
         listActivityLimits(),
         listAccountingDocs(),
         listLocations(),
+        getPlatformFees(),
+        fetchPlatformChannelSummary(),
       ]);
       setDash(d);
       setSales(s);
@@ -187,17 +217,85 @@ export function AccountingPage() {
       setLimits(lim);
       setDocs(docsRows);
       setLocations(locationRows);
+      setSellerKind(feeRows.sellerKind === "company" ? "company" : "private");
+      setPrivateFees(feeRows.privateFees?.length ? feeRows.privateFees : feeRows.fees);
+      setCompanyFees(feeRows.companyFees?.length ? feeRows.companyFees : feeRows.fees);
+      setChannelSummary(summaryRows);
       setPit(await fetchPit36(cfg.taxYear));
       setTax(await fetchTaxReport(cfg.taxYear));
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [from, to, query, profitScope, profitLocationId]);
+  }, [
+    from,
+    to,
+    query,
+    profitScope,
+    profitLocationId,
+    priceSource,
+    profitCondition,
+  ]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (tab !== "profit") return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      async function rank() {
+        const next: Record<string, { platform: string; profit: number }> = {};
+        for (const row of profit) {
+          const typed = rowPrice[row.sku];
+          const parsed = typed != null && typed.trim() ? parse(typed) : row.saleGrosze;
+          const sale = typeof parsed === "number" ? parsed : 0;
+          if (sale <= 0 || platformFees.length === 0) continue;
+          let bestPlatform = "";
+          let bestProfit = Number.NEGATIVE_INFINITY;
+          for (const fee of platformFees) {
+            const channel = fee.name.trim().toLowerCase();
+            if (channel === "prywatnie" || channel === "telefon") continue;
+            if (excludedPlatforms.has(channel)) continue;
+            const sim = await simulateAccountingPrice(row.sku, sale, {
+              platform: fee.name,
+              priceSource: priceSource || null,
+              condition: profitCondition || null,
+            });
+            if (sim.operatingProfitGrosze > bestProfit) {
+              bestProfit = sim.operatingProfitGrosze;
+              bestPlatform = fee.name;
+            }
+          }
+          if (bestPlatform) next[row.sku] = { platform: bestPlatform, profit: bestProfit };
+        }
+        if (!cancelled) setRanked(next);
+      }
+      void rank().catch((err) => setError(errorMessage(err)));
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab, profit, platformFees, rowPrice, priceSource, profitCondition, excludedPlatforms, parse]);
+
+  function saveSeller(kind: SellerKind) {
+    const fees = kind === "company" ? companyFees : privateFees;
+    void setPlatformFees({
+      sellerKind: kind,
+      fees,
+      privateFees,
+      companyFees,
+    })
+      .then((next) => {
+        setSellerKind(next.sellerKind === "company" ? "company" : "private");
+        setPrivateFees(next.privateFees);
+        setCompanyFees(next.companyFees);
+        notifyDataChanged();
+      })
+      .catch((err) => setError(errorMessage(err)));
+  }
   useDataReload(load);
 
   useEffect(() => {
@@ -246,6 +344,7 @@ export function AccountingPage() {
     { id: "purchases", key: "acc.tab.purchases" },
     { id: "costs", key: "acc.tab.costs" },
     { id: "profit", key: "acc.tab.profit" },
+    { id: "platforms", key: "acc.tab.platforms" },
     { id: "limit", key: "acc.tab.limit" },
     { id: "pit", key: "acc.tab.pit" },
     { id: "tax", key: "acc.tab.tax" },
@@ -923,60 +1022,22 @@ export function AccountingPage() {
 
       {tab === "profit" ? (
         <div className="flex flex-col gap-3">
-          <p className="app-muted flex items-center gap-2 text-sm">
-            {t("acc.tab.profit")}
-            <InfoHover text={`${t("acc.profitHint")} ${t("acc.marginHint")}`} />
-          </p>
-          <form
-            className="app-card flex flex-wrap gap-2 p-3 text-sm"
-            onSubmit={(e) => {
-              e.preventDefault();
-              try {
-                void simulateAccountingPrice(simSku, toGrosze(parse, simPrice))
-                  .then(setSimRow)
-                  .catch((err) => setError(errorMessage(err)));
-              } catch (err) {
-                setError(errorMessage(err));
-              }
-            }}
-          >
-            <input
-              className="app-input"
-              placeholder="SKU"
-              value={simSku}
-              onChange={(e) => setSimSku(e.target.value)}
-              required
-            />
-            <input
-              className="app-input"
-              placeholder={t("acc.simPrice")}
-              maxLength={MONEY_INPUT_MAX_LEN}
-              value={simPrice}
-              onChange={(e) => setSimPrice(limitMoneyDraft(e.target.value))}
-              required
-            />
-            <button type="submit" className="app-btn app-btn-primary">
-              {t("acc.simulate")}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={`app-btn ${sellerKind === "private" ? "app-btn-primary" : "app-btn-secondary"}`}
+              onClick={() => saveSeller("private")}
+            >
+              {t("acc.sellerPrivate")}
             </button>
-            <input
-              className="app-input"
-              placeholder={t("acc.targetProfit")}
-              maxLength={MONEY_INPUT_MAX_LEN}
-              value={targetProfit}
-              onChange={(e) => setTargetProfit(limitMoneyDraft(e.target.value))}
-            />
-            {simRow ? (
-              <p className="app-muted">
-                {t("acc.minPrice")}: {format(simRow.minPriceGrosze)} · {t("acc.opProfit")}:{" "}
-                {format(simRow.operatingProfitGrosze)} ·{" "}
-                {simRow.marginBps != null ? (
-                  <MarginMark bps={simRow.marginBps} />
-                ) : (
-                  "—"
-                )}
-              </p>
-            ) : null}
-          </form>
+            <button
+              type="button"
+              className={`app-btn ${sellerKind === "company" ? "app-btn-primary" : "app-btn-secondary"}`}
+              onClick={() => saveSeller("company")}
+            >
+              {t("acc.sellerCompany")}
+            </button>
+          </div>
           <div className="flex flex-wrap items-end gap-3">
             <input
               className="app-input max-w-xs"
@@ -1010,6 +1071,57 @@ export function AccountingPage() {
                 ]}
               />
             ) : null}
+            <PinnedSelect
+              label={t("acc.priceSource")}
+              value={priceSource}
+              onChange={setPriceSource}
+              options={[
+                { value: "", label: t("acc.priceSource.auto") },
+                { value: "history", label: t("acc.priceSource.history") },
+                { value: "stored", label: t("acc.priceSource.stored") },
+                { value: "bl", label: t("acc.priceSource.bl") },
+                { value: "bo", label: t("acc.priceSource.bo") },
+              ]}
+            />
+            <PinnedSelect
+              label={t("acc.condition")}
+              value={profitCondition}
+              onChange={setProfitCondition}
+              options={[
+                { value: "", label: t("acc.conditionAll") },
+                { value: "New", label: t("status.new") },
+                { value: "Used", label: t("status.used") },
+              ]}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <span className="app-muted">{t("acc.profitPlatforms")}</span>
+            {platformFees
+              .filter((fee) => {
+                const channel = fee.name.trim().toLowerCase();
+                return channel !== "prywatnie" && channel !== "telefon";
+              })
+              .map((fee) => {
+                const channel = fee.name.trim().toLowerCase();
+                const included = !excludedPlatforms.has(channel);
+                return (
+                  <label key={fee.name} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={included}
+                      onChange={() =>
+                        setExcludedPlatforms((current) => {
+                          const next = new Set(current);
+                          if (next.has(channel)) next.delete(channel);
+                          else next.add(channel);
+                          return next;
+                        })
+                      }
+                    />
+                    {fee.name}
+                  </label>
+                );
+              })}
           </div>
           <div className="app-card overflow-auto p-0">
             <table className="w-full min-w-[50rem] text-left text-sm">
@@ -1019,60 +1131,231 @@ export function AccountingPage() {
                   <th className="px-3 py-2">{t("acc.set")}</th>
                   <th className="px-3 py-2">{t("acc.buy")}</th>
                   <th className="px-3 py-2">{t("acc.sell")}</th>
-                  <th className="px-3 py-2">
-                    <span className="inline-flex items-center gap-1">
-                      {t("acc.minPrice")}
-                      <InfoHover text={t("acc.minPriceHint")} />
-                    </span>
-                  </th>
+                  <th className="px-3 py-2">{t("acc.bestPlatform")}</th>
                   <th className="px-3 py-2">{t("acc.opProfit")}</th>
-                  <th className="px-3 py-2">
-                    <span className="inline-flex items-center gap-1">
-                      {t("acc.margin")}
-                      <InfoHover text={t("acc.marginHint")} />
-                    </span>
-                  </th>
-                  <th className="px-3 py-2">
-                    <span className="inline-flex items-center gap-1">
-                      {t("acc.aimPrice")}
-                      <InfoHover text={t("acc.aimPriceHint")} />
-                    </span>
-                  </th>
-                  <th className="px-3 py-2">
-                    <span className="inline-flex items-center gap-1">
-                      {t("acc.worth")}
-                      <InfoHover text={t("acc.worthHint")} />
-                    </span>
-                  </th>
+                  <th className="px-3 py-2">{t("acc.result")}</th>
                 </tr>
               </thead>
               <tbody>
                 {profit.map((row) => {
-                  const parsedTarget = targetProfit.trim() ? parse(targetProfit) : 0;
-                  const target = typeof parsedTarget === "number" ? parsedTarget : 0;
-                  const aim = row.minPriceGrosze + Math.max(0, target);
+                  const rank = ranked[row.sku];
+                  const priceText =
+                    rowPrice[row.sku] ??
+                    (row.saleGrosze > 0 ? (row.saleGrosze / 100).toFixed(2).replace(".", ",") : "");
+                  const profitGrosze = rank?.profit;
+                  const tone =
+                    profitGrosze == null
+                      ? undefined
+                      : profitGrosze > 0
+                        ? "var(--ok)"
+                        : profitGrosze < 0
+                          ? "var(--danger)"
+                          : undefined;
                   const worth =
-                    row.saleGrosze <= 0
-                      ? t("acc.worthNone")
-                      : row.operatingProfitGrosze > 0
-                        ? t("acc.worthYes")
-                        : t("acc.worthNo");
+                    profitGrosze == null
+                      ? priceText.trim()
+                        ? "—"
+                        : t("acc.worthNone")
+                      : profitGrosze > 0
+                        ? t("acc.resultPlus")
+                        : profitGrosze < 0
+                          ? t("acc.resultMinus")
+                          : t("acc.resultZero");
                   return (
-                  <tr key={row.sku} className="border-b border-[var(--border)]">
-                    <td className="px-3 py-2">{row.sku}</td>
-                    <td className="px-3 py-2">{row.name}</td>
-                    <td className="px-3 py-2">{format(row.purchaseGrosze)}</td>
-                    <td className="px-3 py-2">{format(row.saleGrosze)}</td>
-                    <td className="px-3 py-2">{format(row.minPriceGrosze)}</td>
-                    <td className="px-3 py-2">{format(row.operatingProfitGrosze)}</td>
-                    <td className="px-3 py-2">
-                      {row.marginBps != null ? <MarginMark bps={row.marginBps} /> : "—"}
-                    </td>
-                    <td className="px-3 py-2">{format(aim)}</td>
-                    <td className="px-3 py-2">{worth}</td>
-                  </tr>
+                    <tr key={row.sku} className="border-b border-[var(--border)]">
+                      <td className="px-3 py-2">{row.sku}</td>
+                      <td className="px-3 py-2">{row.name}</td>
+                      <td className="px-3 py-2">{format(row.purchaseGrosze)}</td>
+                      <td className="px-3 py-2">
+                        <input
+                          className="app-input"
+                          value={priceText}
+                          maxLength={MONEY_INPUT_MAX_LEN}
+                          aria-label={t("acc.simPrice")}
+                          onChange={(e) =>
+                            setRowPrice((current) => ({
+                              ...current,
+                              [row.sku]: limitMoneyDraft(e.target.value),
+                            }))
+                          }
+                        />
+                      </td>
+                      <td className="px-3 py-2">
+                        {rank ? <PlatformFeeLink name={rank.platform} label={t("acc.feeLink")} /> : "—"}
+                      </td>
+                      <td className="px-3 py-2" style={tone ? { color: tone } : undefined}>
+                        {profitGrosze == null ? "—" : format(profitGrosze)}
+                      </td>
+                      <td className="px-3 py-2" style={tone ? { color: tone } : undefined}>
+                        {worth}
+                      </td>
+                    </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+
+      {tab === "platforms" ? (
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={`app-btn ${sellerKind === "private" ? "app-btn-primary" : "app-btn-secondary"}`}
+              onClick={() => saveSeller("private")}
+            >
+              {t("acc.sellerPrivate")}
+            </button>
+            <button
+              type="button"
+              className={`app-btn ${sellerKind === "company" ? "app-btn-primary" : "app-btn-secondary"}`}
+              onClick={() => saveSeller("company")}
+            >
+              {t("acc.sellerCompany")}
+            </button>
+          </div>
+          <p className="app-muted text-sm">{t("acc.smartHint")}</p>
+          <p className="app-muted text-sm">{t("acc.olxHint")}</p>
+          <form
+            className="app-card overflow-auto p-0"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void setPlatformFees({
+                sellerKind,
+                fees: platformFees,
+                privateFees,
+                companyFees,
+              })
+                .then((next) => {
+                  setSellerKind(next.sellerKind === "company" ? "company" : "private");
+                  setPrivateFees(next.privateFees);
+                  setCompanyFees(next.companyFees);
+                  setMessage(t("acc.feeSaved"));
+                  notifyDataChanged();
+                })
+                .catch((err) => setError(errorMessage(err)));
+            }}
+          >
+            <table className="w-full min-w-[50rem] text-left text-sm">
+              <thead>
+                <tr className="app-muted border-b border-[var(--border)]">
+                  <th className="px-3 py-2">{t("acc.platform")}</th>
+                  <th className="px-3 py-2">{t("acc.feeCommission")}</th>
+                  <th className="px-3 py-2">{t("acc.feeFixed")}</th>
+                  <th className="px-3 py-2">{t("acc.feePayment")}</th>
+                  <th className="px-3 py-2">{field("field.shipping")}</th>
+                  <th className="px-3 py-2">{field("field.packaging")}</th>
+                  <th className="px-3 py-2">{field("field.otherCosts")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {platformFees.map((fee, index) => (
+                  <tr key={fee.name} className="border-b border-[var(--border)]">
+                    <td className="px-3 py-2">
+                      <PlatformFeeLink name={fee.name} label={t("acc.feeLink")} />
+                    </td>
+                    <td className="px-3 py-2">
+                      <input
+                        className="app-input"
+                        value={(fee.commissionBps / 100).toFixed(2).replace(".", ",")}
+                        onChange={(e) => {
+                          const pct = Number(e.target.value.replace(",", "."));
+                          const next = [...platformFees];
+                          next[index] = {
+                            ...fee,
+                            commissionBps: Number.isFinite(pct) ? Math.round(pct * 100) : 0,
+                          };
+                          setActiveFees(next);
+                        }}
+                      />
+                    </td>
+                    <td className="px-3 py-2">
+                      <input
+                        className="app-input"
+                        value={(fee.fixedFeeGrosze / 100).toFixed(2).replace(".", ",")}
+                        onChange={(e) => {
+                          try {
+                            const next = [...platformFees];
+                            next[index] = { ...fee, fixedFeeGrosze: toGrosze(parse, e.target.value) };
+                            setActiveFees(next);
+                          } catch {
+                            /* keep typing */
+                          }
+                        }}
+                      />
+                    </td>
+                    <td className="px-3 py-2">
+                      <input
+                        className="app-input"
+                        value={(fee.paymentBps / 100).toFixed(2).replace(".", ",")}
+                        onChange={(e) => {
+                          const pct = Number(e.target.value.replace(",", "."));
+                          const next = [...platformFees];
+                          next[index] = {
+                            ...fee,
+                            paymentBps: Number.isFinite(pct) ? Math.round(pct * 100) : 0,
+                          };
+                          setActiveFees(next);
+                        }}
+                      />
+                    </td>
+                    {(["shippingGrosze", "packagingGrosze", "otherGrosze"] as const).map((key) => (
+                      <td key={key} className="px-3 py-2">
+                        <input
+                          className="app-input"
+                          value={(fee[key] / 100).toFixed(2).replace(".", ",")}
+                          onChange={(e) => {
+                            try {
+                              const next = [...platformFees];
+                              next[index] = { ...fee, [key]: toGrosze(parse, e.target.value) };
+                              setActiveFees(next);
+                            } catch {
+                              /* keep typing */
+                            }
+                          }}
+                        />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="p-3">
+              <button type="submit" className="app-btn app-btn-primary">
+                {t("common.save")}
+              </button>
+            </div>
+          </form>
+          <div className="app-card overflow-auto p-0">
+            <h3 className="px-3 py-2 font-semibold">{t("acc.channelSummary")}</h3>
+            <table className="w-full min-w-[50rem] text-left text-sm">
+              <thead>
+                <tr className="app-muted border-b border-[var(--border)]">
+                  <th className="px-3 py-2">{t("field.channel")}</th>
+                  <th className="px-3 py-2">{t("acc.salesCount")}</th>
+                  <th className="px-3 py-2">{t("acc.amount")}</th>
+                  <th className="px-3 py-2">{field("field.commission")}</th>
+                  <th className="px-3 py-2">{field("field.shipping")}</th>
+                  <th className="px-3 py-2">{field("field.packaging")}</th>
+                  <th className="px-3 py-2">{field("field.otherCosts")}</th>
+                  <th className="px-3 py-2">{t("acc.warehouseProfit")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {channelSummary.map((row) => (
+                  <tr key={row.channel} className="border-b border-[var(--border)]">
+                    <td className="px-3 py-2">{row.channel}</td>
+                    <td className="px-3 py-2">{row.salesCount}</td>
+                    <td className="px-3 py-2">{format(row.revenueGrosze)}</td>
+                    <td className="px-3 py-2">{format(row.commissionGrosze)}</td>
+                    <td className="px-3 py-2">{format(row.shippingGrosze)}</td>
+                    <td className="px-3 py-2">{format(row.packagingGrosze)}</td>
+                    <td className="px-3 py-2">{format(row.otherGrosze)}</td>
+                    <td className="px-3 py-2">{format(row.resultGrosze)}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -1386,6 +1669,17 @@ export function AccountingPage() {
                     <td className="px-3 py-2">
                       <button
                         type="button"
+                        className="app-btn app-btn-secondary"
+                        onClick={() => {
+                          void readAccountingDoc(row.id)
+                            .then(setFilePreview)
+                            .catch((err) => setError(errorMessage(err)));
+                        }}
+                      >
+                        {t("docs.preview")}
+                      </button>
+                      <button
+                        type="button"
                         className="app-btn app-btn-danger"
                         onClick={() => {
                           void deleteAccountingDoc(row.id)
@@ -1486,6 +1780,7 @@ export function AccountingPage() {
           onClose={() => setCsvDoc(null)}
         />
       ) : null}
+      {filePreview ? <FilePreview file={filePreview} onClose={() => setFilePreview(null)} /> : null}
     </div>
   );
 }
@@ -1510,29 +1805,36 @@ function AccMetric({
   );
 }
 
-function MarginMark({ bps }: { bps: number }) {
-  const { t } = useI18n();
-  const tone = marginTone(bps);
-  const label =
-    tone === "low"
-      ? t("acc.marginLow")
-      : tone === "ok"
-        ? t("acc.marginOk")
-        : tone === "good"
-          ? t("acc.marginGood")
-          : tone === "great"
-            ? t("acc.marginGreat")
-            : t("acc.marginBest");
+const PLATFORM_FEE_URL: Record<string, string> = {
+  allegro: "https://help.allegro.com/pl/fees/pl",
+  olx: "https://pomoc.olx.pl/olxplhelp/s/article/Cennik-w-kategorii-Dla-Dzieci",
+  ebay: "https://www.ebay.pl/strefasprzedawcy/jak-zaczac-sprzedawac/oplaty",
+  amazon: "https://sell.amazon.pl/oplaty",
+  bricklink: "https://www.bricklink.com/help.asp?helpID=38",
+  brickowl: "https://www.brickowl.com/help/store-fees",
+};
+
+function PlatformFeeLink({ name, label }: { name: string; label: string }) {
+  const url = PLATFORM_FEE_URL[name.trim().toLowerCase()];
   return (
     <span className="inline-flex items-center gap-2">
-      <span
-        className="h-2.5 w-2.5 shrink-0 rounded-full"
-        style={{ background: marginToneColor(tone) }}
-        title={label}
-      />
-      <span style={{ color: marginToneColor(tone) }}>
-        {(bps / 100).toFixed(1)}% · {label}
-      </span>
+      {url ? (
+        <button
+          type="button"
+          className="app-icon-btn"
+          aria-label={`${label}: ${name}`}
+          title={`${label}: ${name}`}
+          onClick={() => void openExternalUrl(url)}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M14 3h7v7h-2V6.41l-9.29 9.3-1.42-1.42 9.3-9.29H14V3zM5 5h6v2H7v10h10v-4h2v6H5V5z"
+            />
+          </svg>
+        </button>
+      ) : null}
+      <span>{name}</span>
     </span>
   );
 }

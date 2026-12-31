@@ -7,7 +7,7 @@ static RESET_GATE: Mutex<(u8, Option<Instant>)> = Mutex::new((0, None));
 
 pub use settings::{
     BrickLinkAccount, BrickOwlAccount, ConnectedAccountsStatus, KlockoradarAccount,
-    RebrickableAccount, SalesChannels, SellerProfile,
+    PlatformFees, RebrickableAccount, SalesChannels, SellerProfile,
 };
 
 #[derive(Debug, Error)]
@@ -269,4 +269,15 @@ pub fn set_sales_channels(
     input: SalesChannels,
 ) -> Result<SalesChannels, SettingsServiceError> {
     Ok(db.with_conn(|conn| settings::set_sales_channels(conn, &input))?)
+}
+
+pub fn get_platform_fees(db: &Database) -> Result<PlatformFees, SettingsServiceError> {
+    Ok(db.with_conn(settings::get_platform_fees)?)
+}
+
+pub fn set_platform_fees(
+    db: &Database,
+    input: PlatformFees,
+) -> Result<PlatformFees, SettingsServiceError> {
+    Ok(db.with_conn(|conn| settings::set_platform_fees(conn, &input))?)
 }

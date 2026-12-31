@@ -21,7 +21,17 @@ import {
   saveSaleDraft,
   type PlannedSale,
 } from "../../lib/saleDraft";
-import { EMPTY_SELLER, getSalesChannels, getSellerProfile, type SellerProfile } from "../../lib/settingsApi";
+import {
+  EMPTY_SELLER,
+  feeAmounts,
+  isAllegroSmartShipping,
+  platformShippingGrosze,
+  getPlatformFees,
+  getSalesChannels,
+  getSellerProfile,
+  type PlatformFee,
+  type SellerProfile,
+} from "../../lib/settingsApi";
 import { AddressFields } from "../../components/AddressFields";
 import { InstanceAppLink } from "../../components/InstanceAppLink";
 import { NameWarehouseLink } from "../../components/NameWarehouseLink";
@@ -104,6 +114,36 @@ const emptyDraft = (): Draft => ({
 
 function moneyText(grosze: number): string {
   return (grosze / 100).toFixed(2).replace(".", ",");
+}
+
+function applyPlatformFees(
+  draft: Draft,
+  fees: PlatformFee[],
+  parse: (input: string) => number | string,
+): Draft {
+  const fee = fees.find((row) => row.name.toLowerCase() === draft.channel.trim().toLowerCase());
+  if (!fee) return draft;
+  const sale = parse(draft.salePrice.trim() || "0");
+  if (typeof sale !== "number") return draft;
+  const amounts = feeAmounts(fee, sale);
+  const zero = (value: string) => {
+    const parsed = parse(value.trim() || "0");
+    return parsed === 0;
+  };
+  const shippingNow = parse(draft.shipping.trim() || "0");
+  const allegro = fee.name.toLowerCase() === "allegro";
+  const refillShipping =
+    zero(draft.shipping) ||
+    (allegro && typeof shippingNow === "number" && isAllegroSmartShipping(shippingNow));
+  return {
+    ...draft,
+    commission: zero(draft.commission)
+      ? moneyText(amounts.commissionGrosze + amounts.paymentGrosze)
+      : draft.commission,
+    shipping: refillShipping ? moneyText(platformShippingGrosze(fee, sale)) : draft.shipping,
+    packaging: zero(draft.packaging) ? moneyText(fee.packagingGrosze) : draft.packaging,
+    other: zero(draft.other) ? moneyText(fee.otherGrosze) : draft.other,
+  };
 }
 
 function draftFromSale(sale: SaleSummary, customer: CustomerView | null): Draft {
@@ -229,6 +269,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   const [docFilter, setDocFilter] = useState("");
   const [seller, setSeller] = useState<SellerProfile>(EMPTY_SELLER);
   const [saleChannels, setSaleChannels] = useState<string[]>([]);
+  const [platformFees, setPlatformFees] = useState<PlatformFee[]>([]);
 
   const selected = useMemo(
     () => sellable.find((item) => String(item.id) === draft.inventoryItemId) ?? null,
@@ -273,13 +314,14 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [inStock, saleRows, customerRows, locationRows, sellerRow, channelRow] = await Promise.all([
+      const [inStock, saleRows, customerRows, locationRows, sellerRow, channelRow, feeRow] = await Promise.all([
         listInventory({ status: "IN_STOCK" }),
         listSales(500),
         listCustomers(),
         listLocations(),
         getSellerProfile(),
         getSalesChannels(),
+        getPlatformFees(),
       ]);
       setSellable(
         [...inStock].sort((a, b) => a.instanceNumber.localeCompare(b.instanceNumber)),
@@ -290,6 +332,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
       setSales(saleRows);
       setSeller(sellerRow);
       setSaleChannels(channelRow.channels);
+      setPlatformFees(feeRow.fees);
       setCustomers(customerRows);
       setDraft((current) => {
         if (!current.customerId) return current;
@@ -788,7 +831,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
                       const next = limitMoneyDraft(event.target.value);
                       setDraft((current) =>
                         main
-                          ? { ...current, salePrice: next }
+                          ? applyPlatformFees({ ...current, salePrice: next }, platformFees, parse)
                           : {
                               ...current,
                               extraPrices: { ...current.extraPrices, [id]: next },
@@ -878,7 +921,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
                       const next = limitMoneyDraft(event.target.value);
                       setDraft((current) =>
                         main
-                          ? { ...current, salePrice: next }
+                          ? applyPlatformFees({ ...current, salePrice: next }, platformFees, parse)
                           : {
                               ...current,
                               extraPrices: { ...current.extraPrices, [id]: next },
@@ -1044,7 +1087,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             <select
               className="app-input"
               value={draft.channel}
-              onChange={(e) => setDraft({ ...draft, channel: e.target.value })}
+              onChange={(e) => setDraft(applyPlatformFees({ ...draft, channel: e.target.value }, platformFees, parse))}
             >
               <option value="">{t("common.none")}</option>
               {saleChannels.map((name) => (
@@ -1060,7 +1103,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             <input
               className="app-input"
               value={draft.channel}
-              onChange={(e) => setDraft({ ...draft, channel: e.target.value })}
+              onChange={(e) => setDraft(applyPlatformFees({ ...draft, channel: e.target.value }, platformFees, parse))}
               placeholder={t("sales.channelPlaceholder")}
             />
           )}

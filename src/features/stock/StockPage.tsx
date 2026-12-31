@@ -41,6 +41,7 @@ import {
 import { pageSlice, useFitPage } from "../../lib/useFitPage";
 import { StockPhotoThumb } from "../../components/StockPhotoThumb";
 import { ItemDetailModal } from "./ItemDetailModal";
+import { itemDetailSlot } from "../../lib/modalSlot";
 import { PurchaseDocMark } from "../../components/PurchaseDocMark";
 import {
   itemHasPurchaseDoc,
@@ -73,6 +74,8 @@ export function StockPage() {
   const [sortBy, setSortBy] = useState("instance_number");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [selected, setSelected] = useState<InventoryItem | null>(null);
+  const closeSelected = useRef(() => setSelected(null));
+  closeSelected.current = () => setSelected(null);
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
   const [columns, setColumns] = useState<StockColumnPrefs>(() => loadStockColumns());
   const promoView = locations.some(
@@ -370,6 +373,10 @@ export function StockPage() {
   }, [query, locationFilter, productTypeFilter, seriesFilter, conditionFilter, photosFilter, priceFilter, statusFilter, freeFilter, sortBy, sortDir]);
 
   useEffect(() => {
+    return () => itemDetailSlot.release(closeSelected.current);
+  }, []);
+
+  useEffect(() => {
     if (!selected) return;
     const next = items.find((row) => row.id === selected.id);
     if (next && next !== selected) setSelected(next);
@@ -501,7 +508,10 @@ export function StockPage() {
                 <tr
                   key={item.id}
                   className="cursor-pointer hover:bg-[var(--surface-2)]"
-                  onClick={() => setSelected(item)}
+                  onClick={() => {
+                    itemDetailSlot.take(closeSelected.current);
+                    setSelected(item);
+                  }}
                 >
                   {colOrder.map((id) => (
                     <td key={id} className={id === "number" ? "font-medium" : undefined}>
@@ -520,7 +530,10 @@ export function StockPage() {
         <ItemDetailModal
           item={selected}
           allowPhotos
-          onClose={() => setSelected(null)}
+          onClose={() => {
+            itemDetailSlot.release(closeSelected.current);
+            setSelected(null);
+          }}
           onChanged={(next) => {
             if (next) setSelected(next);
             void load();
@@ -674,6 +687,7 @@ function stockCell(
             productSku={item.productSku}
             productImagePath={item.productImagePath}
             photoCount={item.photoCount}
+            displayPhotoId={item.displayPhotoId}
             onZoom={onZoom}
           />
           {item.photoCount + (item.productImagePath ? 1 : 0)}

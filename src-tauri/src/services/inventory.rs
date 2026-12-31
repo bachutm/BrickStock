@@ -163,6 +163,15 @@ pub fn delete_inventory_photo(db: &Database, id: i64) -> Result<(), InventorySer
     }
 }
 
+pub fn set_inventory_display_photo(
+    db: &Database,
+    inventory_item_id: i64,
+    photo_id: Option<i64>,
+) -> Result<InventoryItem, InventoryServiceError> {
+    db.with_conn(|conn| inventory::set_display_photo(conn, inventory_item_id, photo_id))?;
+    get_inventory_item(db, inventory_item_id)
+}
+
 fn ensure_product_and_allocate(
     conn: &rusqlite::Connection,
     product_id: i64,

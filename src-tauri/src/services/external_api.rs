@@ -766,6 +766,17 @@ pub struct SetMinifig {
     pub rebrickable_sku: Option<String>,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetContentItem {
+    pub sku: String,
+    pub name: String,
+    pub quantity: i32,
+    pub product_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rebrickable_sku: Option<String>,
+}
+
 pub fn lookup_set_minifigs(
     db: &Database,
     sku: &str,
@@ -815,6 +826,98 @@ pub fn lookup_set_minifigs(
         enrich_minifigs_rebrickable_skus(db, &rb.api_key, &mut figs);
     }
     Ok(figs)
+}
+
+pub fn lookup_set_contents(
+    db: &Database,
+    sku: &str,
+) -> Result<Vec<SetContentItem>, ExternalApiError> {
+    let sku = sku.trim();
+    if sku.is_empty() {
+        return Err(ExternalApiError::Business("SKU jest wymagane".into()));
+    }
+    let bricklink = db.with_conn(settings::get_bricklink_account)?;
+    let brickowl = db.with_conn(settings::get_brickowl_account)?;
+    let rebrickable = db.with_conn(settings::get_rebrickable_account)?;
+    if bricklink.is_none() && brickowl.is_none() && rebrickable.is_none() {
+        return Err(ExternalApiError::Business(
+            "Połącz BrickLink, BrickOwl albo Rebrickable".into(),
+        ));
+    }
+    let mut items = Vec::new();
+    if let Some(account) = bricklink.as_ref() {
+        for no in bricklink_item_nos(sku, "SET") {
+            note_request(db, crate::db::api_quota::ApiProvider::BrickLink)?;
+            match fetch_bricklink_set_contents(account, &no) {
+                Ok(Some(found)) if !found.is_empty() => {
+                    items = found;
+                    break;
+                }
+                Ok(_) => continue,
+                Err(_) => continue,
+            }
+        }
+    }
+    if items.is_empty() {
+        if let Some(account) = brickowl.as_ref() {
+            note_request(db, crate::db::api_quota::ApiProvider::BrickOwl)?;
+            items = fetch_brickowl_set_contents(&account.api_key, sku).unwrap_or_default();
+        }
+    }
+    if !items.iter().any(|item| item.product_type == "FIGURE") {
+        if let Some(rb) = rebrickable.as_ref() {
+            note_request(db, crate::db::api_quota::ApiProvider::Rebrickable)?;
+            for fig in fetch_rebrickable_set_minifigs(&rb.api_key, sku).unwrap_or_default() {
+                items.push(SetContentItem {
+                    sku: fig.sku,
+                    name: fig.name,
+                    quantity: fig.quantity,
+                    product_type: "FIGURE".into(),
+                    rebrickable_sku: fig.rebrickable_sku,
+                });
+            }
+        }
+    }
+    if let Some(rb) = rebrickable.as_ref() {
+        let mut figs: Vec<SetMinifig> = items
+            .iter()
+            .filter(|item| item.product_type == "FIGURE")
+            .map(|item| SetMinifig {
+                sku: item.sku.clone(),
+                name: item.name.clone(),
+                quantity: item.quantity,
+                rebrickable_sku: item.rebrickable_sku.clone(),
+            })
+            .collect();
+        enrich_minifigs_rebrickable_skus(db, &rb.api_key, &mut figs);
+        for fig in figs {
+            if let Some(item) = items.iter_mut().find(|item| item.sku == fig.sku && item.product_type == "FIGURE") {
+                item.rebrickable_sku = fig.rebrickable_sku;
+            }
+        }
+    }
+    items.sort_by(|a, b| a.product_type.cmp(&b.product_type).then(a.sku.cmp(&b.sku)));
+    uniquify_set_content_skus(sku, &mut items);
+    Ok(items)
+}
+
+fn uniquify_set_content_skus(set_sku: &str, items: &mut [SetContentItem]) {
+    let mut used: HashSet<String> = HashSet::new();
+    used.insert(set_sku.trim().to_ascii_lowercase());
+    for item in items.iter_mut() {
+        if item.product_type != "BOX" && item.product_type != "INSTRUCTION" {
+            used.insert(item.sku.to_ascii_lowercase());
+            continue;
+        }
+        let base = item.sku.clone();
+        let mut sku = base.clone();
+        if used.contains(&sku.to_ascii_lowercase()) {
+            let suffix = if item.product_type == "BOX" { "box" } else { "instr" };
+            sku = format!("{base}-{suffix}");
+        }
+        used.insert(sku.to_ascii_lowercase());
+        item.sku = sku;
+    }
 }
 
 fn note_request(
@@ -991,7 +1094,62 @@ fn fetch_bricklink_set_minifigs(
     Ok(Some(parse_bricklink_subset_minifigs(&body)))
 }
 
+fn fetch_bricklink_set_contents(
+    account: &settings::BrickLinkAccount,
+    no: &str,
+) -> Result<Option<Vec<SetContentItem>>, ExternalApiError> {
+    let url = format!("https://api.bricklink.com/api/store/v1/items/SET/{no}/subsets");
+    let extra = [
+        ("break_minifigs", "false"),
+        ("box", "true"),
+        ("instruction", "true"),
+    ];
+    let auth = bricklink_authorization_header(
+        "GET",
+        &url,
+        &extra,
+        &account.consumer_key,
+        &account.consumer_secret,
+        &account.token,
+        &account.token_secret,
+    )?;
+    let client = http_client(20)?;
+    let response = client
+        .get(&url)
+        .query(&extra)
+        .header("Authorization", auth)
+        .header("Accept", "application/json")
+        .send()?;
+    let status = response.status();
+    if status.as_u16() == 404 {
+        return Ok(None);
+    }
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Err(ExternalApiError::Business(format!(
+            "BrickLink subsets HTTP {status}"
+        )));
+    }
+    if !status.is_success() {
+        return Ok(None);
+    }
+    let body = response.text().unwrap_or_default();
+    Ok(Some(parse_bricklink_subset_contents(&body)))
+}
+
 fn parse_bricklink_subset_minifigs(body: &str) -> Vec<SetMinifig> {
+    parse_bricklink_subset_contents(body)
+        .into_iter()
+        .filter(|item| item.product_type == "FIGURE")
+        .map(|item| SetMinifig {
+            sku: item.sku,
+            name: item.name,
+            quantity: item.quantity,
+            rebrickable_sku: item.rebrickable_sku,
+        })
+        .collect()
+}
+
+fn parse_bricklink_subset_contents(body: &str) -> Vec<SetContentItem> {
     #[derive(Deserialize)]
     struct BlItem {
         no: Option<String>,
@@ -1016,7 +1174,7 @@ fn parse_bricklink_subset_minifigs(body: &str) -> Vec<SetMinifig> {
         data: Option<Vec<BlMatch>>,
     }
     let parsed: BlData = serde_json::from_str(body).unwrap_or(BlData { data: None });
-    let mut qty: HashMap<String, (String, i32)> = HashMap::new();
+    let mut qty: HashMap<String, (String, String, i32, String)> = HashMap::new();
     for m in parsed.data.unwrap_or_default() {
         for entry in m.entries.unwrap_or_default() {
             if entry.is_alternate.unwrap_or(false) || entry.is_substitute.unwrap_or(false) {
@@ -1025,34 +1183,39 @@ fn parse_bricklink_subset_minifigs(body: &str) -> Vec<SetMinifig> {
             let Some(item) = entry.item else {
                 continue;
             };
-            if item
+            let product_type = match item
                 .item_type
                 .as_deref()
                 .unwrap_or("")
                 .to_ascii_uppercase()
-                != "MINIFIG"
+                .as_str()
             {
-                continue;
-            }
+                "MINIFIG" => "FIGURE",
+                "INSTRUCTION" => "INSTRUCTION",
+                "ORIGINAL_BOX" | "BOX" => "BOX",
+                _ => continue,
+            };
             let Some(no) = item.no.filter(|v| !v.trim().is_empty()) else {
                 continue;
             };
             let name = item
                 .name
+                .map(|v| decode_basic_html(&v))
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(|| no.clone());
             let n = entry.quantity.unwrap_or(1).max(1) + entry.extra_quantity.unwrap_or(0).max(0);
-            qty.entry(no)
-                .and_modify(|(_, q)| *q += n)
-                .or_insert((name, n));
+            qty.entry(format!("{product_type}:{no}"))
+                .and_modify(|(_, _, q, _)| *q += n)
+                .or_insert((no, name, n, product_type.to_string()));
         }
     }
-    let mut out: Vec<SetMinifig> = qty
+    let mut out: Vec<SetContentItem> = qty
         .into_iter()
-        .map(|(sku, (name, quantity))| SetMinifig {
+        .map(|(_, (sku, name, quantity, product_type))| SetContentItem {
             sku,
             name,
             quantity,
+            product_type,
             rebrickable_sku: None,
         })
         .collect();
@@ -1796,7 +1959,7 @@ where
 fn brickowl_client() -> Result<reqwest::blocking::Client, ExternalApiError> {
     Ok(reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("BrickStock/0.1.7")
+        .user_agent("BrickStock/0.1.8")
         .build()?)
 }
 
@@ -1846,6 +2009,95 @@ fn fetch_brickowl_set_minifigs(
     }
     let body = response.text().unwrap_or_default();
     Ok(parse_brickowl_inventory_minifigs(&body))
+}
+
+fn fetch_brickowl_set_contents(
+    api_key: &str,
+    sku: &str,
+) -> Result<Vec<SetContentItem>, ExternalApiError> {
+    let client = brickowl_client()?;
+    let auth = format!("Bearer {}", api_key.trim());
+    let Some(boid) = brickowl_resolve_boid(&client, &auth, sku, "SET")? else {
+        return Ok(Vec::new());
+    };
+    pace_external_api();
+    let response = client
+        .get("https://api.brickowl.com/v1/catalog/inventory")
+        .header("Authorization", &auth)
+        .query(&[("boid", boid.as_str())])
+        .send()?;
+    if !response.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let body = response.text().unwrap_or_default();
+    Ok(parse_brickowl_inventory_contents(&body))
+}
+
+fn parse_brickowl_inventory_contents(body: &str) -> Vec<SetContentItem> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let items = value
+        .as_array()
+        .cloned()
+        .or_else(|| {
+            value
+                .get("inventory")
+                .or_else(|| value.get("items"))
+                .and_then(|v| v.as_array())
+                .cloned()
+        })
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for item in items {
+        let Some(product_type) = brickowl_content_type(&item) else {
+            continue;
+        };
+        let quantity = brickowl_item_qty(&item).unwrap_or(1).max(1);
+        let boid = item
+            .get("boid")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let sku = brickowl_item_bl_sku(&item).unwrap_or_else(|| boid.clone());
+        if sku.is_empty() {
+            continue;
+        }
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(sku.as_str())
+            .to_string();
+        out.push(SetContentItem {
+            sku,
+            name,
+            quantity,
+            product_type: product_type.into(),
+            rebrickable_sku: None,
+        });
+    }
+    out
+}
+
+fn brickowl_content_type(item: &serde_json::Value) -> Option<&'static str> {
+    let ty = item
+        .get("type")
+        .or_else(|| item.get("item_type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ty.contains("minifig") {
+        Some("FIGURE")
+    } else if ty.contains("instruction") {
+        Some("INSTRUCTION")
+    } else if ty.contains("box") || ty.contains("packaging") {
+        Some("BOX")
+    } else {
+        None
+    }
 }
 
 fn parse_brickowl_inventory_minifigs(body: &str) -> Vec<SetMinifig> {
@@ -2555,6 +2807,44 @@ fn parse_frankfurter(body: &str, from: &str, to: &str) -> Result<FxQuote, Extern
     })
 }
 
+fn decode_basic_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        if let Some(end) = rest.find(';') {
+            let ent = &rest[1..end];
+            let decoded = if let Some(num) = ent.strip_prefix('#') {
+                let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                    u32::from_str_radix(hex, 16).ok()
+                } else {
+                    num.parse().ok()
+                };
+                code.and_then(char::from_u32)
+            } else {
+                match ent {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    _ => None,
+                }
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &rest[end + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = &rest[1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn truncate(s: &str, max: usize) -> String {
     let trimmed = s.trim().replace('\n', " ");
     if trimmed.chars().count() <= max {
@@ -2596,6 +2886,65 @@ mod tests {
         assert_eq!(figs[0].sku, "sw0001");
         assert_eq!(figs[0].name, "Trooper");
         assert_eq!(figs[0].quantity, 2);
+        let contents = parse_bricklink_subset_contents(
+            r#"{
+              "data": [
+                {
+                  "entries": [
+                    {"item": {"no": "sw0001", "name": "Trooper", "type": "MINIFIG"}, "quantity": 2},
+                    {"item": {"no": "75478", "name": "Box &#40;Jan 1&#41;", "type": "ORIGINAL_BOX"}, "quantity": 1},
+                    {"item": {"no": "654321", "name": "BI", "type": "INSTRUCTION"}, "quantity": 1},
+                    {"item": {"no": "3001", "name": "Brick", "type": "PART"}, "quantity": 4}
+                  ]
+                }
+              ]
+            }"#,
+        );
+        assert_eq!(contents.len(), 3);
+        assert!(contents.iter().any(|item| item.product_type == "BOX" && item.sku == "75478" && item.name == "Box (Jan 1)"));
+        assert!(contents.iter().any(|item| item.product_type == "INSTRUCTION"));
+    }
+
+    #[test]
+    fn uniquify_box_and_instruction_skus() {
+        let mut items = vec![
+            SetContentItem {
+                sku: "75478-1".into(),
+                name: "Box".into(),
+                quantity: 1,
+                product_type: "BOX".into(),
+                rebrickable_sku: None,
+            },
+            SetContentItem {
+                sku: "75478-1".into(),
+                name: "Instr".into(),
+                quantity: 1,
+                product_type: "INSTRUCTION".into(),
+                rebrickable_sku: None,
+            },
+        ];
+        uniquify_set_content_skus("75478", &mut items);
+        assert_eq!(items[0].sku, "75478-1");
+        assert_eq!(items[1].sku, "75478-1-instr");
+        let mut collide = vec![
+            SetContentItem {
+                sku: "75478-1".into(),
+                name: "Box".into(),
+                quantity: 1,
+                product_type: "BOX".into(),
+                rebrickable_sku: None,
+            },
+            SetContentItem {
+                sku: "75478-1".into(),
+                name: "Instr".into(),
+                quantity: 1,
+                product_type: "INSTRUCTION".into(),
+                rebrickable_sku: None,
+            },
+        ];
+        uniquify_set_content_skus("75478-1", &mut collide);
+        assert_eq!(collide[0].sku, "75478-1-box");
+        assert_eq!(collide[1].sku, "75478-1-instr");
     }
 
     #[test]

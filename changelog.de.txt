@@ -1,3 +1,40 @@
+v0.1.8 — 2026-12-31
+
+Neu seit 0.1.7:
+
+Übersicht
+- Wunschliste: Anzahl der Einträge und erfüllter Angebote. Ein Klick öffnet die Liste. Erfüllt filtert Angebote.
+
+Wunschliste und Bewertung
+- BrickLink- und BrickOwl-Beschriftungen sitzen mittig zum Knopf Aktualisieren.
+
+Finanzen
+- Reiter Plattformen: Sätze für Privatperson und Firma. Provision, Gebühren, Versand und Verpackung. Verkaufsübersicht nach Kanal.
+- Ein Verkaufskanal füllt Kosten, wenn die Felder noch 0 sind.
+- Allegro Smart InPost: Versand nach Bestellpreis, Privatperson und Firma.
+- Rentabilität: beste Plattform, plus grün, minus rot, null ohne Farbe.
+- Rentabilität: Preis aus Verkaufshistorie, gespeicherter Bewertung, BrickLink oder BrickOwl. Filter Neu oder Gebraucht.
+- Ein Plattformsymbol öffnet die Gebührenseite. Sichtbar ist Privatperson oder Firma.
+- OLX: 6,50% für Privatperson und Firma. Rentabilität lässt privat und Telefon aus.
+- Rentabilität: eine Plattform abwählen, damit sie nicht in der Rangliste zählt.
+- Ein Import nur der Wunschliste blockiert die Finanzübersicht nicht mehr.
+
+Einstellungen
+- Daten: Programmdateien auswählen und die Auswahl löschen.
+- Verkauf, Läden: die Ladenliste steht in vier Spalten.
+
+Wareneingang
+- Fotos JPG, PNG und andere Bilddateien. Rechnung und Beleg: Bilder, PDF und Textdateien.
+- Rechnung, Beleg und Fotos sind in der App sichtbar. Die Vorschau öffnet die Datei.
+
+Bestand und Stückkarte
+- Unter Verlauf, Mehr..., Minifiguren, Kartons und Anleitungen aus dem Set laden.
+- Geladener Karton und Anleitung bekommen eine eigene Nummer, wenn der Katalog dieselbe SKU gibt.
+- Die Stückvorschau zeigt den Produkttyp. Der Stift ändert den Namen.
+- Auf der Stückkarte wählst du, welches Bild sichtbar ist.
+- Der Strichcode passt in die Breite der Karte und des großen Fensters.
+- Ein selbst hinzugefügtes Bild steht in der Liste und in der Vorschau, wenn kein Katalogbild da ist.
+
 v0.1.7 — 2026-12-31
 
 Neu seit 0.1.6:

@@ -1,3 +1,40 @@
+v0.1.8 — 2026-12-31
+
+Co doszło od 0.1.7:
+
+Pulpit
+- Lista życzeń: liczba pozycji i liczba spełnionych okazji. Klik otwiera listę. Spełnione filtruje okazje.
+
+Lista życzeń i wycena
+- Etykiety BrickLink i BrickOwl są na środku względem przycisku Aktualizuj.
+
+Finanse
+- Zakładka Platformy: stawki osoby prywatnej i firmy. Prowizja, opłaty, wysyłka i opakowanie. Podsumowanie sprzedaży według kanału.
+- Przy sprzedaży kanał podpowiada koszty, gdy pola są jeszcze 0.
+- Allegro Smart InPost: wysyłka według ceny zamówienia, osoba prywatna i firma.
+- Rentowność: najlepsza platforma, wynik plus na zielono, minus na czerwono, zero bez koloru.
+- Rentowność: źródło ceny z historii, zapisanej wyceny, BrickLink albo BrickOwl. Filtr stanu Nowy albo Używany.
+- Przy platformie ikona otwiera stronę opłat. Widać, czy liczysz jako osoba prywatna, czy firma.
+- OLX: 6,50% dla osoby prywatnej i firmy. Rentowność pomija prywatnie i telefon.
+- Rentowność: odznacz platformę, żeby nie liczyła się w rankingu.
+- Import samej listy życzeń nie blokuje pulpitu finansów.
+
+Ustawienia
+- Dane: zaznaczanie plików programu i usuwanie zaznaczonych.
+- Sprzedaż, Sklepy: lista sklepów w czterech kolumnach.
+
+Przyjęcie
+- Zdjęcia JPG, PNG i inne pliki graficzne. Faktura i paragon: grafika, PDF i pliki tekstowe.
+- Faktura, paragon i zdjęcia są widoczne w aplikacji. Podgląd otwiera plik.
+
+Stan i karta sztuki
+- Pod Historią, Więcej..., można pobrać minifigurki, pudełka i instrukcje z zestawu.
+- Pobrane pudełko i instrukcja dostają osobny numer, gdy katalog daje im ten sam SKU.
+- Podgląd egzemplarza pokazuje typ produktu. Ołówek zmienia nazwę.
+- Na karcie sztuki wybierasz, która grafika ma być widoczna.
+- Kod kreskowy mieści się w szerokości karty i okna powiększenia.
+- Ręcznie dodana grafika widać na liście i w podglądzie, gdy nie ma grafiki katalogu.
+
 v0.1.7 — 2026-12-31
 
 Co doszło od 0.1.6:
