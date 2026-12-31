@@ -98,7 +98,7 @@ export function movementTypeLabelKey(
   }
 }
 
-export function isPriceAdjustment(row: {
+export function isValuationMove(row: {
   movementType: string;
   referenceType: string | null;
   note: string | null;
@@ -106,7 +106,18 @@ export function isPriceAdjustment(row: {
   if (row.movementType !== "ADJUSTMENT") return false;
   if (row.referenceType === "market_value") return true;
   const note = row.note ?? "";
-  return /wycena|market_value|BrickLink|BrickOwl|cen/i.test(note);
+  return /wycena|market_value|BrickLink|BrickOwl/i.test(note);
+}
+
+export function isPriceAdjustment(row: {
+  movementType: string;
+  referenceType: string | null;
+  note: string | null;
+}): boolean {
+  if (row.movementType !== "ADJUSTMENT") return false;
+  if (isValuationMove(row)) return false;
+  const note = row.note ?? "";
+  return /korekta cenowa|price.?adjust/i.test(note);
 }
 
 export function isOrdinaryAdjustment(row: {
@@ -117,6 +128,7 @@ export function isOrdinaryAdjustment(row: {
   return (
     row.movementType === "ADJUSTMENT" &&
     row.referenceType !== "stocktake" &&
+    !isValuationMove(row) &&
     !isPriceAdjustment(row)
   );
 }

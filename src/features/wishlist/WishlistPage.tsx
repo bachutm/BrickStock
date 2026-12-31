@@ -11,7 +11,7 @@ import { customProductTypeName } from "../../lib/productTypes";
 import { rebrickableSkuFromDescription } from "../../lib/skuLinks";
 import { type MessageKey, useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
-import { notifyDataChanged, useDataReload } from "../../lib/dataEvents";
+import { useDataReload } from "../../lib/dataEvents";
 import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
@@ -19,26 +19,18 @@ import { MONEY_INPUT_MAX_LEN, limitMoneyDraft } from "../../lib/money";
 import { PageBar } from "../../components/PageBar";
 import { PriceStamp } from "../../components/PriceStamp";
 import { pageSlice, useFitPage } from "../../lib/useFitPage";
-import { fillFromCatalog } from "../../lib/catalogLookup";
+import { ensureCatalogPhoto, fillFromCatalog } from "../../lib/catalogLookup";
 import { loadPriceStamps, mergePriceStamps, stampsFromRows } from "../../lib/priceFetchStamp";
 import { CatalogThumb } from "../../components/CatalogThumb";
 import { listInventory } from "../../lib/inventoryApi";
 import { enqueueFetchBatch } from "../../lib/fetchQueue";
-import { loadDownloadAt } from "../../lib/downloadStamp";
-import { formatDateTime } from "../../lib/date";
 import {
   connectedAccountsStatus,
-  fetchCatalogPhotosForSkus,
   refreshWantedPrices,
   refreshWantedPricesBrickowl,
   type ConnectedAccountsStatus,
 } from "../../lib/settingsApi";
-import {
-  loadWantedBlUsed,
-  loadWantedBoUsed,
-  saveWantedBlUsed,
-  saveWantedBoUsed,
-} from "../../lib/wantedPrefs";
+import { loadWantedBlUsed, loadWantedBoUsed } from "../../lib/wantedPrefs";
 import {
   createProduct,
   deleteProduct,
@@ -109,6 +101,8 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
   const [name, setName] = useState("");
   const [productType, setProductType] = useState<ProductType>("SET");
   const [series, setSeries] = useState("");
+  const [releaseYear, setReleaseYear] = useState("");
+  const [pieceCount, setPieceCount] = useState("");
   const [notes, setNotes] = useState("");
   const [targetPrice, setTargetPrice] = useState("");
   const [wantedQty, setWantedQty] = useState("1");
@@ -120,11 +114,9 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
   const [receiveFree, setReceiveFree] = useState(false);
   const [catalogImagePath, setCatalogImagePath] = useState<string | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
-  const [blUsed, setBlUsed] = useState(() => loadWantedBlUsed());
-  const [boUsed, setBoUsed] = useState(() => loadWantedBoUsed());
+  const [blUsed] = useState(() => loadWantedBlUsed());
+  const [boUsed] = useState(() => loadWantedBoUsed());
   const [accounts, setAccounts] = useState<ConnectedAccountsStatus | null>(null);
-  const [fetchingPhotos, setFetchingPhotos] = useState(false);
-  const [photosAt, setPhotosAt] = useState(() => loadDownloadAt("photos"));
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const { ref: tableRef, pageSize } = useFitPage(0, 56);
@@ -181,6 +173,10 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
       const av =
         sortKey === "name"
           ? a.name
+          : sortKey === "year"
+            ? a.releaseYear ?? -1
+          : sortKey === "pieces"
+            ? a.pieceCount ?? -1
           : sortKey === "target"
             ? a.wantedPriceGrosze ?? -1
             : sortKey === "bl"
@@ -199,6 +195,10 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
       const bv =
         sortKey === "name"
           ? b.name
+          : sortKey === "year"
+            ? b.releaseYear ?? -1
+          : sortKey === "pieces"
+            ? b.pieceCount ?? -1
           : sortKey === "target"
             ? b.wantedPriceGrosze ?? -1
             : sortKey === "bl"
@@ -234,42 +234,13 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
     if (page !== paged.page) setPage(paged.page);
   }, [page, paged.page]);
 
-  async function onFetchSkuPhotos() {
-    const skus = [...new Set(rows.map((row) => row.sku).filter(Boolean))];
-    if (skus.length === 0) return;
-    setFetchingPhotos(true);
-    try {
-      let n = 0;
-      const batch = await enqueueFetchBatch([
-        {
-          kind: "photos",
-          label: t("stock.fetchPhotos"),
-          run: async () => {
-            n = await fetchCatalogPhotosForSkus(skus);
-          },
-        },
-      ]);
-      if (batch !== "ran") {
-        setMessage(batch === "queued" ? t("api.capQueued") : null);
-        return;
-      }
-      setMessage(t("stock.fetchPhotosOk", { count: n }));
-      setPhotosAt(loadDownloadAt("photos"));
-      setError(null);
-      notifyDataChanged();
-      await load();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setFetchingPhotos(false);
-    }
-  }
-
   function resetAddForm() {
     setSku("");
     setName("");
     setProductType("SET");
     setSeries("");
+    setReleaseYear("");
+    setPieceCount("");
     setNotes("");
     setTargetPrice("");
     setWantedQty("1");
@@ -291,9 +262,12 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
             setName(found.name);
             setProductType(found.productType);
             setSeries(found.series);
-            setCatalogImagePath(found.imagePath);
+            setReleaseYear(found.releaseYear);
+            setPieceCount(found.pieceCount);
+            const imagePath = found.imagePath ?? (await ensureCatalogPhoto(found.sku));
+            setCatalogImagePath(imagePath);
             setMessage(
-              found.imagePath
+              imagePath
                 ? `${t("catalog.fetchOk", { source: found.source, name: found.name })} ${t("catalog.photoSaved")}`
                 : t("catalog.fetchOk", { source: found.source, name: found.name }),
             );
@@ -314,6 +288,8 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
     setName(product.name);
     setProductType(product.productType);
     setSeries(product.series ?? "");
+    setReleaseYear(product.releaseYear != null ? String(product.releaseYear) : "");
+    setPieceCount(product.pieceCount != null ? String(product.pieceCount) : "");
     setNotes(isImportNote(product.notes) ? "" : (product.notes ?? ""));
     setTargetPrice(
       product.wantedPriceGrosze != null ? formatInput(product.wantedPriceGrosze) : "",
@@ -415,6 +391,9 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
         return;
       }
 
+      const imagePath =
+        catalogImagePath ?? (sku.trim() ? await ensureCatalogPhoto(sku.trim()) : null);
+
       if (editingId != null) {
         const current = rows.find((row) => row.id === editingId);
         await updateProduct(editingId, {
@@ -422,9 +401,13 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
           name: name.trim(),
           productType,
           series: series.trim() || null,
-          releaseYear: current?.releaseYear ?? null,
-          pieceCount: current?.pieceCount ?? null,
-          imagePath: catalogImagePath ?? current?.imagePath ?? null,
+          releaseYear: /^\d{4}$/.test(releaseYear.trim())
+            ? Number(releaseYear)
+            : (current?.releaseYear ?? null),
+          pieceCount: /^\d+$/.test(pieceCount.trim())
+            ? Number(pieceCount)
+            : (current?.pieceCount ?? null),
+          imagePath: imagePath ?? current?.imagePath ?? null,
           description: current?.description ?? null,
           notes: notesForManualAdd(notes, current?.notes ?? null),
           wanted: true,
@@ -458,9 +441,9 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
           name: name.trim() || existing.name,
           productType,
           series: series.trim() || existing.series,
-          releaseYear: existing.releaseYear,
-          pieceCount: existing.pieceCount,
-          imagePath: catalogImagePath ?? existing.imagePath,
+          releaseYear: /^\d{4}$/.test(releaseYear.trim()) ? Number(releaseYear) : existing.releaseYear,
+          pieceCount: /^\d+$/.test(pieceCount.trim()) ? Number(pieceCount) : existing.pieceCount,
+          imagePath: imagePath ?? existing.imagePath,
           description: existing.description,
           notes: notesForManualAdd(notes, existing.notes),
           wanted: true,
@@ -484,9 +467,9 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
         name: name.trim(),
         productType,
         series: series.trim() || null,
-        releaseYear: null,
-        pieceCount: null,
-        imagePath: catalogImagePath,
+        releaseYear: /^\d{4}$/.test(releaseYear.trim()) ? Number(releaseYear) : null,
+        pieceCount: /^\d+$/.test(pieceCount.trim()) ? Number(pieceCount) : null,
+        imagePath,
         description: null,
         notes: notesForManualAdd(notes, null),
         wanted: true,
@@ -604,7 +587,7 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
       {dialog}
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <StatusOk text={message} onClose={() => setMessage(null)} />
 
       <div className="app-card overflow-hidden">
@@ -683,6 +666,24 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
                 className="app-input"
                 value={series}
                 onChange={(e) => setSeries(e.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="app-muted">{t("field.year")}</span>
+              <input
+                className="app-input"
+                value={releaseYear}
+                inputMode="numeric"
+                onChange={(e) => setReleaseYear(e.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="app-muted">{t("field.pieces")}</span>
+              <input
+                className="app-input"
+                value={pieceCount}
+                inputMode="numeric"
+                onChange={(e) => setPieceCount(e.target.value)}
               />
             </label>
             <label className="flex flex-col gap-1 text-sm">
@@ -773,6 +774,10 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
                   { value: "sku:asc", label: `${t("field.sku")} ↑` },
                   { value: "sku:desc", label: `${t("field.sku")} ↓` },
                   { value: "name:asc", label: `${t("field.name")} ↑` },
+                  { value: "year:asc", label: `${t("field.year")} ↑` },
+                  { value: "year:desc", label: `${t("field.year")} ↓` },
+                  { value: "pieces:asc", label: `${t("field.pieces")} ↑` },
+                  { value: "pieces:desc", label: `${t("field.pieces")} ↓` },
                   { value: "target:asc", label: `${t("wishlist.targetPrice")} ↑` },
                   { value: "target:desc", label: `${t("wishlist.targetPrice")} ↓` },
                   { value: "bl:asc", label: `${t("wishlist.blPrice")} ↑` },
@@ -784,45 +789,19 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
             ]}
           />
         </div>
-        <button
-          type="button"
-          className="app-btn app-btn-secondary"
-          disabled={fetchingPhotos || rows.length === 0}
-          onClick={() => void onFetchSkuPhotos()}
-        >
-          <span className="flex flex-col items-start leading-tight">
-            <span>{t("stock.fetchPhotos")}</span>
-            <span className="app-muted text-[0.7rem] font-normal">
-              {photosAt ? formatDateTime(photosAt) : t("downloads.never")}
-            </span>
-          </span>
-        </button>
       </div>
 
       <div className="wishlist-fetch">
         <div className="wishlist-fetch-group">
-          <span className="font-medium">BrickLink</span>
-          <span className="app-muted text-xs">
-            {accounts?.bricklink.connected
-              ? t("settings.connected")
-              : t("settings.disconnected")}
-          </span>
-          <select
-            className="app-input"
-            value={blUsed ? "used" : "new"}
-            onChange={(e) => {
-              const value = e.target.value === "used";
-              saveWantedBlUsed(value);
-              setBlUsed(value);
-            }}
-            aria-label={t("wishlist.blCondition")}
+          <span
+            className="font-medium"
+            style={{ color: accounts?.bricklink.connected ? "var(--ok)" : "var(--danger)" }}
           >
-            <option value="new">{t("status.new")}</option>
-            <option value="used">{t("status.used")}</option>
-          </select>
+            BrickLink
+          </span>
           <button
             type="button"
-            className="app-btn app-btn-secondary"
+            className="filter-pill"
             disabled={busy || rows.length === 0 || !accounts?.bricklink.connected}
             onClick={() => void onRefreshBl()}
           >
@@ -830,28 +809,15 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
           </button>
         </div>
         <div className="wishlist-fetch-group">
-          <span className="font-medium">BrickOwl</span>
-          <span className="app-muted text-xs">
-            {accounts?.brickowl.connected
-              ? t("settings.connected")
-              : t("settings.disconnected")}
-          </span>
-          <select
-            className="app-input"
-            value={boUsed ? "used" : "new"}
-            onChange={(e) => {
-              const value = e.target.value === "used";
-              saveWantedBoUsed(value);
-              setBoUsed(value);
-            }}
-            aria-label={t("wishlist.boCondition")}
+          <span
+            className="font-medium"
+            style={{ color: accounts?.brickowl.connected ? "var(--ok)" : "var(--danger)" }}
           >
-            <option value="new">{t("status.new")}</option>
-            <option value="used">{t("status.used")}</option>
-          </select>
+            BrickOwl
+          </span>
           <button
             type="button"
-            className="app-btn app-btn-secondary"
+            className="filter-pill"
             disabled={busy || rows.length === 0 || !accounts?.brickowl.connected}
             onClick={() => void onRefreshBo()}
           >
@@ -870,6 +836,8 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
                   ["photo", t("field.photos")],
                   ["sku", t("field.sku")],
                   ["name", t("field.name")],
+                  ["year", t("field.year")],
+                  ["pieces", t("field.piecesShort")],
                   ["target", t("wishlist.targetPrice")],
                   ["qty", t("wishlist.wantQty")],
                   ["bl", t("wishlist.blPrice")],
@@ -897,13 +865,13 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={9} className="app-muted">
+                <td colSpan={11} className="app-muted">
                   {t("common.loading")}
                 </td>
               </tr>
             ) : filtered.length === 0 ? (
               <tr>
-                <td colSpan={9} className="app-muted">
+                <td colSpan={11} className="app-muted">
                   {t("common.empty")}
                 </td>
               </tr>
@@ -938,6 +906,8 @@ export function WishlistPage({ active = true }: { active?: boolean }) {
                       {!isImportNote(row.notes) && row.notes ? ` · ${row.notes}` : ""}
                     </div>
                   </td>
+                  <td>{row.releaseYear ?? "—"}</td>
+                  <td>{row.pieceCount ?? "—"}</td>
                   <td className="whitespace-nowrap">
                     {row.wantedPriceGrosze != null
                       ? format(row.wantedPriceGrosze)

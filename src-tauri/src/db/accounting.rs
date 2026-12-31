@@ -1717,54 +1717,65 @@ pub fn profitability(
     query: Option<&str>,
     include_wanted: bool,
     wanted_only: bool,
+    location_id: Option<i64>,
 ) -> Result<Vec<ProfitabilityRow>, DbError> {
     backfill(conn)?;
-    let mut sql = "
+    let sql = "
         SELECT p.sku, p.name,
                COALESCE(
                    (SELECT SUM(i.purchase_price_grosze) / NULLIF(COUNT(*), 0)
-                    FROM inventory_items i WHERE i.product_id = p.id),
+                    FROM inventory_items i
+                    WHERE i.product_id = p.id
+                      AND (?4 IS NULL OR i.location_id = ?4)),
                    CASE WHEN p.wanted = 1 THEN p.wanted_price_grosze END,
                    0
                ),
                COALESCE(
                    (SELECT SUM(si.sale_price_grosze) / NULLIF(COUNT(*), 0) FROM sale_items si
                     JOIN inventory_items i2 ON i2.id = si.inventory_item_id
-                    WHERE i2.product_id = p.id),
+                    WHERE i2.product_id = p.id
+                      AND (?4 IS NULL OR i2.location_id = ?4)),
                    NULLIF(p.bl_price_grosze, 0),
                    NULLIF(p.bo_price_grosze, 0),
                    (SELECT SUM(i3.market_value_grosze) / NULLIF(COUNT(*), 0)
                     FROM inventory_items i3
-                    WHERE i3.product_id = p.id AND IFNULL(i3.market_value_grosze, 0) > 0),
+                    WHERE i3.product_id = p.id
+                      AND IFNULL(i3.market_value_grosze, 0) > 0
+                      AND (?4 IS NULL OR i3.location_id = ?4)),
                    0
                ),
                COALESCE((SELECT SUM(si.commission_grosze) / COUNT(*) FROM sale_items si
                          JOIN inventory_items i2 ON i2.id = si.inventory_item_id
-                         WHERE i2.product_id = p.id), 0),
+                         WHERE i2.product_id = p.id
+                           AND (?4 IS NULL OR i2.location_id = ?4)), 0),
                COALESCE((SELECT SUM(si.shipping_cost_grosze) / COUNT(*) FROM sale_items si
                          JOIN inventory_items i2 ON i2.id = si.inventory_item_id
-                         WHERE i2.product_id = p.id), 0),
+                         WHERE i2.product_id = p.id
+                           AND (?4 IS NULL OR i2.location_id = ?4)), 0),
                COALESCE((SELECT SUM(si.packaging_cost_grosze) / COUNT(*) FROM sale_items si
                          JOIN inventory_items i2 ON i2.id = si.inventory_item_id
-                         WHERE i2.product_id = p.id), 0),
+                         WHERE i2.product_id = p.id
+                           AND (?4 IS NULL OR i2.location_id = ?4)), 0),
                COALESCE((SELECT SUM(si.other_costs_grosze) / COUNT(*) FROM sale_items si
                          JOIN inventory_items i2 ON i2.id = si.inventory_item_id
-                         WHERE i2.product_id = p.id), 0)
+                         WHERE i2.product_id = p.id
+                           AND (?4 IS NULL OR i2.location_id = ?4)), 0)
         FROM products p
         WHERE (
             (?2 = 1 AND p.wanted = 1)
             OR (?2 = 0 AND (
-                EXISTS (SELECT 1 FROM inventory_items i WHERE i.product_id = p.id)
+                EXISTS (
+                    SELECT 1 FROM inventory_items i
+                    WHERE i.product_id = p.id
+                      AND (?4 IS NULL OR i.location_id = ?4)
+                )
                 OR (?1 = 1 AND p.wanted = 1)
             ))
         )
-    "
-    .to_string();
-    if query.is_some() {
-        sql.push_str(" AND (p.sku LIKE ?3 OR p.name LIKE ?3)");
-    }
-    sql.push_str(" ORDER BY p.sku LIMIT 200");
-    let mut stmt = conn.prepare(&sql)?;
+        AND (?3 IS NULL OR p.sku LIKE ?3 OR p.name LIKE ?3)
+        ORDER BY p.sku LIMIT 200
+    ";
+    let mut stmt = conn.prepare(sql)?;
     let like = query.map(|q| format!("%{q}%"));
     let include = i64::from(include_wanted);
     let only = i64::from(wanted_only);
@@ -1795,20 +1806,14 @@ pub fn profitability(
         })
     };
     let mut rows = Vec::new();
-    if let Some(q) = like.as_deref() {
-        for row in stmt.query_map(params![include, only, q], mapper)? {
-            rows.push(row?);
-        }
-    } else {
-        for row in stmt.query_map(params![include, only], mapper)? {
-            rows.push(row?);
-        }
+    for row in stmt.query_map(params![include, only, like, location_id], mapper)? {
+        rows.push(row?);
     }
     Ok(rows)
 }
 
 pub fn simulate_price(conn: &Connection, input: &PriceSimInput) -> Result<ProfitabilityRow, DbError> {
-    let mut rows = profitability(conn, Some(&input.sku), true, false)?;
+    let mut rows = profitability(conn, Some(&input.sku), true, false, None)?;
     let mut row = rows
         .drain(..)
         .find(|r| r.sku.eq_ignore_ascii_case(input.sku.trim()))
@@ -2232,9 +2237,17 @@ pub fn add_doc(conn: &Connection, dest_dir: &Path, input: &AccountingDocInput) -
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let stored_name = format!("{stamp}-{safe}");
+    let stored_name = format!("{stamp}-{safe}.lw1");
     let dest = dest_dir.join(&stored_name);
-    std::fs::copy(&source, &dest)?;
+    let plain = std::fs::read(&source)?;
+    let sealed = crate::db::secret::seal_bytes(&plain)?;
+    std::fs::write(&dest, sealed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(dest_dir, std::fs::Permissions::from_mode(0o700));
+    }
     conn.execute(
         "INSERT INTO accounting_docs (doc_date, doc_type, amount_grosze, file_path, original_name, sale_id, purchase_id, cost_id, inventory_item_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -2277,6 +2290,36 @@ fn map_doc(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountingDocRow> {
         purchase_id: row.get(7)?,
         cost_id: row.get(8)?,
         inventory_item_id: row.get(9)?,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurchaseDocMarks {
+    pub purchase_ids: Vec<i64>,
+    pub inventory_item_ids: Vec<i64>,
+}
+
+pub fn list_doc_marks(conn: &Connection) -> Result<PurchaseDocMarks, DbError> {
+    let mut purchase_ids = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT purchase_id FROM accounting_docs WHERE purchase_id IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+    for row in rows {
+        purchase_ids.push(row?);
+    }
+    let mut inventory_item_ids = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT inventory_item_id FROM accounting_docs WHERE inventory_item_id IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+    for row in rows {
+        inventory_item_ids.push(row?);
+    }
+    Ok(PurchaseDocMarks {
+        purchase_ids,
+        inventory_item_ids,
     })
 }
 
@@ -3368,7 +3411,7 @@ mod tests {
             }
             let sales = list_sales(conn, Some("2026-01-01"), Some("2026-12-31"), None, 200, 0)?;
             let purchases = list_purchases(conn, Some("2026-01-01"), Some("2026-12-31"), None, 200)?;
-            let profit = profitability(conn, None, false, false)?;
+            let profit = profitability(conn, None, false, false, None)?;
             let dash = dashboard(conn, "2026-01-01", "2026-12-31")?;
             assert_eq!(sales.len(), 10);
             assert_eq!(purchases.len(), 12);
@@ -3546,17 +3589,76 @@ mod tests {
                 "UPDATE products SET bl_price_grosze = 25_000 WHERE sku = '75301'",
                 [],
             )?;
-            let stock = profitability(conn, None, false, false)?;
+            let stock = profitability(conn, None, false, false, None)?;
             assert_eq!(stock.iter().map(|row| row.sku.as_str()).collect::<Vec<_>>(), vec!["75301"]);
             assert_eq!(stock[0].sale_grosze, 25_000);
             assert_eq!(stock[0].margin_bps, Some(2_000));
-            let both = profitability(conn, None, true, false)?;
+            let both = profitability(conn, None, true, false, None)?;
             assert_eq!(both.len(), 2);
-            let only = profitability(conn, None, false, true)?;
+            let only = profitability(conn, None, false, true, None)?;
             assert_eq!(only.len(), 1);
             assert_eq!(only[0].sku, "10281");
             assert_eq!(only[0].purchase_grosze, 15_000);
             assert_eq!(only[0].sale_grosze, 22_000);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn profitability_filters_by_location() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            conn.execute("INSERT INTO locations (name) VALUES ('Piwnica')", [])?;
+            let stock_id = seed_product(conn);
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("Smyths".into()),
+                    purchase_date: "2026-01-10".into(),
+                    order_number: None,
+                    extra_costs_grosze: 0,
+                    notes: None,
+                    location_id: Some(1),
+                    condition_label: None,
+                    lines: vec![PurchaseLineInput {
+                        product_id: stock_id,
+                        quantity: 1,
+                        unit_costs_grosze: vec![20_000],
+                    }],
+                })
+                .unwrap(),
+            )?;
+            crate::db::purchases::create_purchase(
+                conn,
+                &validate_purchase_input(&PurchaseInput {
+                    vendor: Some("Smyths".into()),
+                    purchase_date: "2026-01-11".into(),
+                    order_number: None,
+                    extra_costs_grosze: 0,
+                    notes: None,
+                    location_id: Some(2),
+                    condition_label: None,
+                    lines: vec![PurchaseLineInput {
+                        product_id: stock_id,
+                        quantity: 1,
+                        unit_costs_grosze: vec![10_000],
+                    }],
+                })
+                .unwrap(),
+            )?;
+            let all = profitability(conn, None, false, false, None)?;
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].purchase_grosze, 15_000);
+            let home = profitability(conn, None, false, false, Some(1))?;
+            assert_eq!(home.len(), 1);
+            assert_eq!(home[0].purchase_grosze, 20_000);
+            let cellar = profitability(conn, None, false, false, Some(2))?;
+            assert_eq!(cellar.len(), 1);
+            assert_eq!(cellar[0].purchase_grosze, 10_000);
+            let missing = profitability(conn, None, false, false, Some(99))?;
+            assert!(missing.is_empty());
             Ok(())
         })
         .unwrap();

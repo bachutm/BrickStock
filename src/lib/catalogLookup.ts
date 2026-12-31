@@ -1,5 +1,6 @@
 import type { ProductType } from "../types/product";
-import { lookupCatalogSku, type CatalogLookupResult } from "./settingsApi";
+import { findCatalogImagePath } from "./inventoryApi";
+import { fetchCatalogPhotosForSkus, lookupCatalogSku, type CatalogLookupResult } from "./settingsApi";
 
 export function skuLookupKeys(sku: string): string[] {
   const raw = sku.trim();
@@ -52,19 +53,28 @@ function mapProductType(raw: string): ProductType {
   return "SET";
 }
 
+export async function ensureCatalogPhoto(sku: string): Promise<string | null> {
+  const diskPath = await findCatalogImagePath(sku).catch(() => null);
+  if (diskPath) return diskPath;
+  await fetchCatalogPhotosForSkus([sku]).catch(() => 0);
+  return (await findCatalogImagePath(sku).catch(() => null)) ?? null;
+}
+
 export async function fillFromCatalog(
   sku: string,
   productType?: string,
 ): Promise<CatalogFill> {
+  const diskPath = await findCatalogImagePath(sku).catch(() => null);
   const found: CatalogLookupResult = await lookupCatalogSku(sku, productType);
+  const imagePath = diskPath ?? found.imagePath ?? null;
   return {
     sku: found.sku,
     name: found.name,
     productType: mapProductType(found.productType),
     series: found.series ?? "",
     releaseYear: found.releaseYear != null ? String(found.releaseYear) : "",
-    pieceCount: found.pieceCount != null ? String(found.pieceCount) : "",
+    pieceCount: found.pieceCount != null && found.pieceCount > 0 ? String(found.pieceCount) : "",
     source: found.source,
-    imagePath: found.imagePath ?? null,
+    imagePath,
   };
 }

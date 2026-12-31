@@ -35,6 +35,15 @@ pub struct PurchaseItemRow {
     pub condition_label: Option<String>,
     pub product_type: String,
     pub image_path: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurchaseItemEdit {
+    pub inventory_item_id: i64,
+    pub unit_cost_grosze: i64,
+    pub condition_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -90,7 +99,7 @@ pub fn get_purchase(conn: &Connection, id: i64) -> Result<Option<PurchaseDetail>
                 COALESCE(NULLIF(pi.product_name, ''), p.name),
                 pi.inventory_item_id, i.instance_number, pi.unit_cost_grosze,
                 pi.allocated_extra_grosze, i.condition_label,
-                p.product_type, p.image_path
+                p.product_type, p.image_path, i.status
          FROM purchase_items pi
          JOIN products p ON p.id = pi.product_id
          JOIN inventory_items i ON i.id = pi.inventory_item_id
@@ -111,6 +120,7 @@ pub fn get_purchase(conn: &Connection, id: i64) -> Result<Option<PurchaseDetail>
             condition_label: row.get(9)?,
             product_type: row.get(10)?,
             image_path: row.get(11)?,
+            status: row.get(12)?,
         })
     })?;
     let mut items = Vec::new();
@@ -171,6 +181,229 @@ pub fn update_purchase_meta(
          WHERE id IN (SELECT inventory_item_id FROM purchase_items WHERE purchase_id = ?3)",
         params![date, vendor, id],
     )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn update_purchase_items(
+    conn: &Connection,
+    purchase_id: i64,
+    items: &[PurchaseItemEdit],
+) -> Result<(), DbError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let extra: i64 = tx
+        .query_row(
+            "SELECT extra_costs_grosze FROM purchases WHERE id = ?1",
+            [purchase_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| DbError::Business("Nie znaleziono przyjęcia".into()))?;
+
+    for edit in items {
+        if edit.unit_cost_grosze < 0 {
+            return Err(DbError::Business(
+                "Cena pozycji nie może być ujemna".into(),
+            ));
+        }
+        let current: Option<(String, i64, Option<String>)> = tx
+            .query_row(
+                "SELECT i.status, pi.unit_cost_grosze, i.condition_label
+                 FROM purchase_items pi
+                 JOIN inventory_items i ON i.id = pi.inventory_item_id
+                 WHERE pi.purchase_id = ?1 AND pi.inventory_item_id = ?2",
+                params![purchase_id, edit.inventory_item_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((status, old_cost, old_condition)) = current else {
+            return Err(DbError::Business(
+                "Pozycja nie należy do tego przyjęcia".into(),
+            ));
+        };
+        let next_condition = edit
+            .condition_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let changed = old_cost != edit.unit_cost_grosze || old_condition != next_condition;
+        if changed && status != "IN_STOCK" && status != "RESERVED" {
+            return Err(DbError::Business(
+                "Sprzedanej albo brakującej pozycji nie można zmienić".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE purchase_items SET unit_cost_grosze = ?1
+             WHERE purchase_id = ?2 AND inventory_item_id = ?3",
+            params![edit.unit_cost_grosze, purchase_id, edit.inventory_item_id],
+        )?;
+        tx.execute(
+            "UPDATE inventory_items SET condition_label = ?1, updated_at = datetime('now')
+             WHERE id = ?2",
+            params![next_condition, edit.inventory_item_id],
+        )?;
+    }
+
+    let mut stmt = tx.prepare(
+        "SELECT pi.inventory_item_id, pi.unit_cost_grosze, i.received_free
+         FROM purchase_items pi
+         JOIN inventory_items i ON i.id = pi.inventory_item_id
+         WHERE pi.purchase_id = ?1
+         ORDER BY pi.id ASC",
+    )?;
+    let rows = stmt.query_map([purchase_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut current_items = Vec::new();
+    for row in rows {
+        current_items.push(row?);
+    }
+    drop(stmt);
+    let bases: Vec<i64> = current_items.iter().map(|(_, cost, _)| *cost).collect();
+    let shares = allocate_extra_grosze(&bases, extra);
+    for ((inventory_item_id, unit_cost, received_free), share) in
+        current_items.into_iter().zip(shares)
+    {
+        tx.execute(
+            "UPDATE purchase_items SET allocated_extra_grosze = ?1
+             WHERE purchase_id = ?2 AND inventory_item_id = ?3",
+            params![share, purchase_id, inventory_item_id],
+        )?;
+        let purchase_price = if received_free == 1 {
+            0
+        } else {
+            unit_cost + share
+        };
+        tx.execute(
+            "UPDATE inventory_items SET
+                allocated_extra_grosze = ?1,
+                purchase_price_grosze = ?2,
+                updated_at = datetime('now')
+             WHERE id = ?3",
+            params![share, purchase_price, inventory_item_id],
+        )?;
+    }
+
+    crate::db::accounting::resync_purchase_snapshot(&tx, purchase_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn delete_receipt(conn: &Connection, purchase_id: i64) -> Result<(), DbError> {
+    let tx = conn.unchecked_transaction()?;
+    let exists: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM purchases WHERE id = ?1",
+        [purchase_id],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        return Err(DbError::Business("Nie znaleziono przyjęcia".into()));
+    }
+
+    let mut stmt = tx.prepare(
+        "SELECT pi.inventory_item_id, pi.product_id, i.status
+         FROM purchase_items pi
+         JOIN inventory_items i ON i.id = pi.inventory_item_id
+         WHERE pi.purchase_id = ?1",
+    )?;
+    let rows = stmt.query_map([purchase_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut item_ids = Vec::new();
+    let mut product_ids = Vec::new();
+    for row in rows {
+        let (item_id, product_id, status) = row?;
+        if status == "SOLD" {
+            return Err(DbError::Business(
+                "Nie można usunąć przyjęcia: część egzemplarzy już sprzedana".into(),
+            ));
+        }
+        let sales: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sale_items WHERE inventory_item_id = ?1",
+            [item_id],
+            |row| row.get(0),
+        )?;
+        if sales > 0 {
+            return Err(DbError::Business(
+                "Nie można usunąć przyjęcia: część egzemplarzy już sprzedana".into(),
+            ));
+        }
+        let stocktake: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM stocktake_lines WHERE inventory_item_id = ?1",
+            [item_id],
+            |row| row.get(0),
+        )?;
+        if stocktake > 0 {
+            return Err(DbError::Business(
+                "Nie można usunąć przyjęcia: egzemplarz jest w inwentaryzacji".into(),
+            ));
+        }
+        item_ids.push(item_id);
+        if !product_ids.contains(&product_id) {
+            product_ids.push(product_id);
+        }
+    }
+    drop(stmt);
+
+    for item_id in &item_ids {
+        tx.execute(
+            "DELETE FROM stock_movements WHERE inventory_item_id = ?1",
+            [item_id],
+        )?;
+        tx.execute(
+            "DELETE FROM price_history WHERE inventory_item_id = ?1",
+            [item_id],
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM purchase_items WHERE purchase_id = ?1",
+        [purchase_id],
+    )?;
+    for item_id in &item_ids {
+        tx.execute("DELETE FROM inventory_items WHERE id = ?1", [item_id])?;
+    }
+    tx.execute(
+        "DELETE FROM accounting_purchases WHERE purchase_id = ?1",
+        [purchase_id],
+    )?;
+    tx.execute(
+        "DELETE FROM accounting_purchase_dismissed WHERE purchase_id = ?1",
+        [purchase_id],
+    )?;
+    tx.execute("DELETE FROM purchases WHERE id = ?1", [purchase_id])?;
+
+    for product_id in product_ids {
+        let remaining: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM inventory_items WHERE product_id = ?1",
+            [product_id],
+            |row| row.get(0),
+        )?;
+        if remaining > 0 {
+            continue;
+        }
+        let purchase_refs: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM purchase_items WHERE product_id = ?1",
+            [product_id],
+            |row| row.get(0),
+        )?;
+        if purchase_refs > 0 {
+            continue;
+        }
+        let _ = tx.execute("DELETE FROM products WHERE id = ?1", [product_id]);
+    }
+
     tx.commit()?;
     Ok(())
 }
@@ -242,7 +475,7 @@ pub(crate) fn insert_purchase(conn: &Connection, input: &ValidatedPurchase) -> R
                 purchase_date: Some(input.purchase_date.clone()),
                 purchase_source: input.vendor.clone(),
                 condition_label: input.condition_label.clone(),
-                market_value_grosze: unit_cost,
+                market_value_grosze: 0,
                 location_id: Some(location_id),
                 status: "IN_STOCK".into(),
                 notes: None,
@@ -406,6 +639,12 @@ mod tests {
                 .iter()
                 .any(|item| item.instance_number == "SW0001.1"));
             assert!(detail.items.iter().all(|item| !item.product_type.is_empty()));
+            let unvalued: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM inventory_items WHERE market_value_grosze = 0",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(unvalued, 3);
 
             let movements: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM stock_movements WHERE reference_type = 'purchase' AND reference_id = ?1",
@@ -569,6 +808,86 @@ mod tests {
             let frozen = get_purchase(conn, purchase_id)?.expect("detail");
             assert_eq!(frozen.items[0].product_name, detail.items[0].product_name);
             assert_ne!(frozen.items[0].product_name, "Nowa nazwa");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn update_purchase_items_changes_cost_and_condition() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let product_id = seed(conn, "75301");
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let location_id = conn.last_insert_rowid();
+            let input = validate_purchase_input(&PurchaseInput {
+                vendor: Some("A".into()),
+                purchase_date: "2024-01-01".into(),
+                order_number: Some("ORD-I".into()),
+                extra_costs_grosze: 0,
+                notes: None,
+                location_id: Some(location_id),
+                condition_label: Some("New".into()),
+                lines: vec![PurchaseLineInput {
+                    product_id,
+                    quantity: 1,
+                    unit_costs_grosze: vec![10_000],
+                }],
+            })
+            .unwrap();
+            let purchase_id = create_purchase(conn, &input)?;
+            let detail = get_purchase(conn, purchase_id)?.expect("detail");
+            update_purchase_items(
+                conn,
+                purchase_id,
+                &[PurchaseItemEdit {
+                    inventory_item_id: detail.items[0].inventory_item_id,
+                    unit_cost_grosze: 12_500,
+                    condition_label: Some("Used".into()),
+                }],
+            )?;
+            let updated = get_purchase(conn, purchase_id)?.expect("detail");
+            assert_eq!(updated.items[0].unit_cost_grosze, 12_500);
+            assert_eq!(updated.items[0].condition_label.as_deref(), Some("Used"));
+            assert_eq!(updated.purchase.items_total_grosze, 12_500);
+            let price: i64 = conn.query_row(
+                "SELECT purchase_price_grosze FROM inventory_items WHERE id = ?1",
+                [updated.items[0].inventory_item_id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(price, 12_500);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn delete_receipt_removes_unsold_items() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let product_id = seed(conn, "75301");
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let location_id = conn.last_insert_rowid();
+            let input = validate_purchase_input(&PurchaseInput {
+                vendor: Some("A".into()),
+                purchase_date: "2024-01-01".into(),
+                order_number: Some("ORD-D".into()),
+                extra_costs_grosze: 0,
+                notes: None,
+                location_id: Some(location_id),
+                condition_label: Some("New".into()),
+                lines: vec![PurchaseLineInput {
+                    product_id,
+                    quantity: 1,
+                    unit_costs_grosze: vec![10_000],
+                }],
+            })
+            .unwrap();
+            let purchase_id = create_purchase(conn, &input)?;
+            delete_receipt(conn, purchase_id)?;
+            assert!(get_purchase(conn, purchase_id)?.is_none());
+            let items: i64 = conn.query_row("SELECT COUNT(*) FROM inventory_items", [], |row| row.get(0))?;
+            assert_eq!(items, 0);
             Ok(())
         })
         .unwrap();

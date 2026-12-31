@@ -23,6 +23,7 @@ export type PurchaseItemRow = {
   conditionLabel?: string | null;
   productType?: string;
   imagePath?: string | null;
+  status?: string;
 };
 
 export type PurchaseDetail = {

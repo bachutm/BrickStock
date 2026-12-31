@@ -63,3 +63,11 @@ pub fn apply_data_paths(
 ) -> Result<ApplyPathsResult, BackupServiceError> {
     Ok(db.apply_data_paths(config_dir, &db_path, &secrets_dir, &backups_dir)?)
 }
+
+pub fn apply_data_root(
+    db: &Database,
+    config_dir: &Path,
+    root: String,
+) -> Result<ApplyPathsResult, BackupServiceError> {
+    Ok(db.apply_data_root(config_dir, &root)?)
+}

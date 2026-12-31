@@ -1,7 +1,7 @@
 use crate::db::{
     accounting::{
         self, AccountingConfig, AccountingConfigPatch, AccountingCostInput, AccountingCostRow,
-        AccountingDashboard, AccountingDocInput, AccountingDocRow, AccountingPurchasePatch,
+        AccountingDashboard, AccountingDocInput, AccountingDocRow, PurchaseDocMarks, AccountingPurchasePatch,
         AccountingPurchaseRow, AccountingSalePatch, AccountingSaleRow, AccountingAuditRow,
         ActivityLimit, ActivityLimitInput, Pit36Report, PriceSimInput, ProfitabilityRow, TaxReport,
     },
@@ -156,9 +156,16 @@ pub fn profitability(
     query: Option<String>,
     include_wanted: bool,
     wanted_only: bool,
+    location_id: Option<i64>,
 ) -> Result<Vec<ProfitabilityRow>, AccountingServiceError> {
     Ok(db.with_conn(|conn| {
-        accounting::profitability(conn, query.as_deref(), include_wanted, wanted_only)
+        accounting::profitability(
+            conn,
+            query.as_deref(),
+            include_wanted,
+            wanted_only,
+            location_id,
+        )
     })?)
 }
 
@@ -198,6 +205,10 @@ pub fn list_docs(
     limit: Option<i64>,
 ) -> Result<Vec<AccountingDocRow>, AccountingServiceError> {
     Ok(db.with_conn(|conn| accounting::list_docs(conn, limit.unwrap_or(200).clamp(1, 1000)))?)
+}
+
+pub fn list_doc_marks(db: &Database) -> Result<PurchaseDocMarks, AccountingServiceError> {
+    Ok(db.with_conn(accounting::list_doc_marks)?)
 }
 
 pub fn add_doc(

@@ -9,6 +9,7 @@ import {
 import { connectedAccountsStatus, type AccountStatus } from "../../lib/settingsApi";
 import { openExternalUrl } from "../../lib/skuLinks";
 import { InfoHover } from "../../components/InfoHover";
+import { StatusOk } from "../../components/StatusOk";
 import { useI18n } from "../../i18n";
 
 const PLATFORMS: { id: ProfilePlatform; title: string }[] = [
@@ -64,7 +65,7 @@ export function ProfilePage({ onOpenSettings }: Props) {
       <div className="flex items-center gap-2">
         <InfoHover text={t("profile.intro")} />
       </div>
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <div className="grid gap-3">
         {PLATFORMS.map((platform) => {
           const status = accounts?.[platform.id];

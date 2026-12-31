@@ -7,11 +7,14 @@ export type ReceiptLine = {
   name?: string | null;
   productType?: string | null;
   series?: string | null;
+  releaseYear?: number | null;
+  pieceCount?: number | null;
   quantity: number;
   unitCostGrosze: number;
   unitCostsGrosze?: number[];
   conditionLabel?: string | null;
   imagePath?: string | null;
+  marketValueGrosze?: number | null;
 };
 
 export type ReceiptInput = {

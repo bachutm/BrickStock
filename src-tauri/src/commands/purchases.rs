@@ -1,6 +1,6 @@
 use crate::commands::CommandError;
 use crate::db::{
-    purchases::{PurchaseDetail, PurchaseSummary},
+    purchases::{PurchaseDetail, PurchaseItemEdit, PurchaseSummary},
     Database,
 };
 use crate::services::purchases;
@@ -37,4 +37,18 @@ pub fn update_purchase_meta(
     notes: Option<String>,
 ) -> Result<PurchaseDetail, CommandError> {
     Ok(purchases::update_purchase_meta(&db, id, vendor, purchase_date, notes)?)
+}
+
+#[tauri::command]
+pub fn update_purchase_items(
+    db: State<'_, Database>,
+    id: i64,
+    items: Vec<PurchaseItemEdit>,
+) -> Result<PurchaseDetail, CommandError> {
+    Ok(purchases::update_purchase_items(&db, id, items)?)
+}
+
+#[tauri::command]
+pub fn delete_receipt(db: State<'_, Database>, id: i64) -> Result<(), CommandError> {
+    Ok(purchases::delete_receipt(&db, id)?)
 }

@@ -858,6 +858,7 @@ mod tests {
                 image_path: None,
                 lines: vec![],
                 received_free: false,
+                market_value_grosze: None,
             },
         )
         .unwrap();

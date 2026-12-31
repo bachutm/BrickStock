@@ -213,7 +213,7 @@ pub fn apply_catalog_meta(
                 ELSE name
             END,
             release_year = COALESCE(release_year, ?3),
-            piece_count = COALESCE(piece_count, ?4),
+            piece_count = COALESCE(NULLIF(piece_count, 0), ?4),
             updated_at = datetime('now')
          WHERE sku = ?5",
         params![
@@ -250,7 +250,7 @@ pub fn apply_figure_catalog(
             name = CASE WHEN ?1 != '' THEN ?1 ELSE name END,
             series = COALESCE(NULLIF(series, ''), ?2),
             release_year = COALESCE(release_year, ?3),
-            piece_count = COALESCE(piece_count, ?4),
+            piece_count = COALESCE(NULLIF(piece_count, 0), ?4),
             updated_at = datetime('now')
          WHERE sku = ?5",
         params![name, series, release_year, piece_count, write_sku],
@@ -681,6 +681,21 @@ mod tests {
             assert!(list_wishlist(conn)?.is_empty());
             let still = get_product(conn, stockless)?.expect("product");
             assert!(!still.wanted);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn apply_catalog_meta_replaces_zero_piece_count() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let mut input = validated("75478", "Y-Wing", "SET");
+            input.piece_count = Some(0);
+            insert_product(conn, &input)?;
+            apply_catalog_meta(conn, "75478", None, None, None, Some(676))?;
+            let product = get_product_by_sku(conn, "75478")?.expect("product");
+            assert_eq!(product.piece_count, Some(676));
             Ok(())
         })
         .unwrap();

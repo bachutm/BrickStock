@@ -34,9 +34,9 @@ import { clearApiCancel, requestApiCancel } from "../../lib/fetchQueue";
 import { getApiQuotaCap, setApiQuotaCap } from "../../lib/apiQuota";
 import { guardBulkFetch } from "../../lib/apiQuotaGuard";
 import { formatBusyEta } from "../../lib/apiProgress";
-import { relaunch } from "@tauri-apps/plugin-process";
 import {
   applyDataPaths,
+  applyDataRoot,
   BACKUP_KEEP_OPTIONS,
   createLocalBackup,
   deleteLocalBackup,
@@ -52,10 +52,13 @@ import {
   type AppFile,
   setBackupKeep,
   setCatalogImagesDir,
+  setAccountingDocsDir,
   type BackupKeep,
 } from "../../lib/backupApi";
 import { formatDate } from "../../lib/date";
 import { applyUiSettings, collectUiSettings } from "../../lib/uiBackup";
+import { detectDataRoot } from "../../lib/dataRoot";
+import { DataPathsMode, type PathsMode } from "./DataPathsMode";
 import {
   exportBricklinkXml,
   exportKlockoradarCsv,
@@ -97,6 +100,7 @@ import {
   type UiScale,
 } from "../../lib/uiScale";
 import { loadDisplayName, saveDisplayName } from "../../lib/displayName";
+import { resetThemeAfterWipe } from "../../lib/theme";
 import {
   isPriceRefreshInterval,
   loadPriceRefreshInterval,
@@ -151,6 +155,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
     fxRate,
     fxDate,
     fxError,
+    setFxError,
     format,
   } = useMoney();
   const { confirm, dialog } = useConfirm();
@@ -158,6 +163,8 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
     "general" | "sales" | "catalog" | "security" | "data"
   >("general");
   const [paths, setPaths] = useState<DataPaths | null>(null);
+  const [pathsMode, setPathsMode] = useState<PathsMode>("manual");
+  const [dataRoot, setDataRoot] = useState("");
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [appFiles, setAppFiles] = useState<AppFile[]>([]);
   const [selectedBackups, setSelectedBackups] = useState<string[]>([]);
@@ -173,6 +180,8 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [hideImportAgain, setHideImportAgain] = useState(false);
+  const [hideAppFilesHint, setHideAppFilesHint] = useState(false);
   const [previewSource, setPreviewSource] = useState<"kr" | "bl" | "rb">("kr");
   const [lastImport, setLastImport] = useState<ImportResult | null>(null);
   const [passwordConfigured, setPasswordConfigured] = useState(false);
@@ -252,6 +261,11 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
           getSalesChannels(),
         ]);
       setPaths(dataPaths);
+      const detectedRoot = detectDataRoot(dataPaths);
+      if (detectedRoot) {
+        setDataRoot(detectedRoot);
+        setPathsMode("auto");
+      }
       setBackups(localBackups);
       setAppFiles(appFileRows);
       setSelectedBackups((current) =>
@@ -360,6 +374,52 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
     }
   }
 
+  async function onPickAccountingDocsDir() {
+    const dir = await open({
+      directory: true,
+      multiple: false,
+      defaultPath: paths?.accountingDocsDir || undefined,
+    });
+    if (!dir || Array.isArray(dir)) return;
+    setBusy(true);
+    try {
+      await setAccountingDocsDir(dir);
+      setMessage(t("settings.pathsSaved"));
+      setError(null);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onPickDataRoot() {
+    const dir = await open({
+      directory: true,
+      multiple: false,
+      defaultPath: dataRoot || undefined,
+    });
+    if (!dir || Array.isArray(dir)) return;
+    setBusy(true);
+    try {
+      const result = await applyDataRoot(dir);
+      setDataRoot(dir);
+      setPathsMode("auto");
+      setMessage(t("settings.pathsSaved"));
+      setError(null);
+      await load();
+      if (result.needsRelaunch) {
+        window.location.reload();
+        return;
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onPickDataPath(which: "db" | "secrets" | "backups") {
     if (!paths) return;
     const current =
@@ -386,7 +446,10 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       setMessage(t("settings.pathsSaved"));
       setError(null);
       await load();
-      if (result.needsRelaunch) await relaunch();
+      if (result.needsRelaunch) {
+        window.location.reload();
+        return;
+      }
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -588,6 +651,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       const next = await previewKlockoradarCsv(path, krMode);
       setPreviewSource("kr");
       setPreview(next);
+      setHideImportAgain(false);
       setMessage(
         t("settings.previewSummary", {
           mode: t(listModeKey(krMode)),
@@ -844,6 +908,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       const next = await previewRebrickableCsv(path, rbMode);
       setPreviewSource("rb");
       setPreview(next);
+      setHideImportAgain(false);
       setMessage(
         t("settings.previewSummary", {
           mode: t(listModeKey(rbMode)),
@@ -913,6 +978,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       const next = await previewBricklinkXml(path, blMode);
       setPreviewSource("bl");
       setPreview(next);
+      setHideImportAgain(false);
       setMessage(
         t("settings.previewSummary", {
           mode: t(listModeKey(blMode)),
@@ -1016,6 +1082,11 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       deleteBackups ? t("settings.appResetWithBackups") : t("settings.appReset"),
     );
     setError(null);
+    localStorage.removeItem("lego-warehouse-locale");
+    localStorage.removeItem("lego-warehouse-stock-columns-v3");
+    localStorage.removeItem("lego-warehouse-last-profile");
+    saveDisplayName("");
+    resetThemeAfterWipe();
     // relaunch() na Linuksie kończy proces i nie podnosi go z powrotem.
     window.location.reload();
   }
@@ -1212,7 +1283,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
         </div>
       ) : null}
 
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <StatusOk text={message} onClose={() => setMessage(null)} />
 
       <div className="settings-tabs" role="tablist" aria-label={t("nav.settings")}>
@@ -1513,7 +1584,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
             })}
           </p>
         ) : null}
-        {fxError ? <p className="app-error mt-2">{fxError}</p> : null}
+        <StatusOk className="mt-2" tone="error" text={fxError} onClose={() => setFxError(null)} />
       </SettingsFold>
 
       <div className="md:col-span-3">
@@ -1828,8 +1899,13 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
             <div className="app-muted text-sm">
               {t("settings.previewPathLabel")}{" "}
               <span className="break-all text-[var(--text)]">{preview.path}</span>
-              {preview.alreadyImported ? (
-                <p className="mt-2 text-[var(--danger)]">{t("settings.importAgainMessage")}</p>
+              {preview.alreadyImported && !hideImportAgain ? (
+                <StatusOk
+                  className="mt-2"
+                  tone="error"
+                  text={t("settings.importAgainMessage")}
+                  onClose={() => setHideImportAgain(true)}
+                />
               ) : null}
             </div>
             <div className="flex flex-col items-stretch gap-2 sm:items-end">
@@ -2191,7 +2267,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
             </button>
           </section>
           <section className="flex flex-col gap-2">
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={busy}
@@ -2208,11 +2284,12 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
               >
                 {t("settings.restore")}…
               </button>
+              <InfoHover text={t("setup.restoreFileHint")} />
             </div>
             <label className="flex flex-col gap-1 text-sm">
               <span className="inline-flex items-center gap-2 app-muted">
                 {t("profiles.passwordTitle")}
-                <InfoHover text={t("settings.manualZipHint")} />
+                <InfoHover text={t("setup.restorePasswordHint")} />
               </span>
               <input
                 type="password"
@@ -2363,6 +2440,16 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       </SettingsFold>
 
       <SettingsFold title={t("settings.dataFiles")}>
+        <div className="mt-3">
+          <DataPathsMode
+            mode={pathsMode}
+            onMode={setPathsMode}
+            root={dataRoot}
+            onPickRoot={() => void onPickDataRoot()}
+            disabled={busy}
+          />
+        </div>
+        {pathsMode === "manual" ? (
         <div className="mt-3 grid gap-3 md:grid-cols-2">
           {(
             [
@@ -2370,6 +2457,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
               ["secrets", t("settings.secretsDir"), paths?.secretsDir, () => void onPickDataPath("secrets"), t("setup.pickFolder")],
               ["backups", t("settings.backupsDir"), paths?.backupsDir, () => void onPickDataPath("backups"), t("settings.pickBackupDir")],
               ["images", t("settings.catalogImagesDir"), paths?.catalogImagesDir, () => void onPickCatalogImagesDir(), t("setup.pickFolder")],
+              ["docs", t("settings.accountingDocsDir"), paths?.accountingDocsDir, () => void onPickAccountingDocsDir(), t("setup.pickFolder")],
             ] as const
           ).map(([id, title, value, onPick, pickLabel]) => (
             <div key={id} className="app-card p-3">
@@ -2411,6 +2499,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
             </div>
           ))}
         </div>
+        ) : null}
       </SettingsFold>
 
       <SettingsFold
@@ -2423,7 +2512,14 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
         danger
         defaultOpen={false}
       >
-        <p className="mt-2 text-sm text-[var(--danger)]">{t("settings.appFilesHint")}</p>
+        {hideAppFilesHint ? null : (
+          <StatusOk
+            className="mt-2"
+            tone="error"
+            text={t("settings.appFilesHint")}
+            onClose={() => setHideAppFilesHint(true)}
+          />
+        )}
         <label className="mt-3 flex max-w-md flex-col gap-1 text-sm">
           <span className="app-muted">{t("settings.resetPasswordCol")}</span>
           <input
@@ -2710,7 +2806,7 @@ function ProfilePasswordPanel({ onSwitchProfile }: { onSwitchProfile?: () => voi
         ) : null}
       </div>
       {note ? <p className="text-sm">{note}</p> : null}
-      {error ? <p className="text-sm text-[var(--danger)]">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
     </div>
   );
 }

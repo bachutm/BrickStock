@@ -1,3 +1,28 @@
+v0.1.7 — 2026-12-31
+
+Neu seit 0.1.6:
+
+Buch und Verkauf
+- Ein Verkauf ist nicht angemeldete Tätigkeit oder Privatverkauf
+- Versand vom Käufer und der Reiter Steuern
+- Wareneingang: Rechnung oder Kassenbon. Der Beleg steht am Stück
+- Finanzen und Berichte: klareres Layout und Hinweise an den Zahlen
+
+Lager und Stücke
+- Wareneingang: Holen lädt den Katalog. Ein Set kommt zuerst von Rebrickable, mit Teilen
+- Mehrere Stücke kopieren das Katalogfoto nicht auf jedes Stück
+- Stückkarte: zwei Spalten, Codes, Notizen, Datum für Verkauf ohne MwSt
+- Übersicht: Verkauf ohne MwSt vor und nach dem Termin. Ein Klick öffnet die Stücke
+- Kunden: Kundenzahl und neu in 30 Tagen
+
+Einstellungen und Start
+- Datenpfade: ein Ordner oder getrennte Orte
+- Texte in der App sind einfacher
+- Fehler- und Erfolgsmeldung schließt mit einem Kreuz
+
+Sicherungen
+- Zwei ZIP-Dateien in derselben Sekunde überschreiben ihre Temp-Dateien nicht mehr
+
 v0.1.6 — 2026-12-26
 
 Neu seit 0.1.5:

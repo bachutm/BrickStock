@@ -1,6 +1,7 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { InfoHover } from "../../components/InfoHover";
+import { PinnedSelect } from "../../components/PinnedSelect";
 import { NameWarehouseLink } from "../../components/NameWarehouseLink";
 import { SkuLink } from "../../components/SkuLink";
 import { FinanceStats } from "../../components/FinanceStats";
@@ -14,6 +15,9 @@ import { compactDocLines } from "../../lib/docSkuList";
 import { csvImportDocumentBody } from "../../lib/csvImportDoc";
 import { catalogSrc } from "../../lib/catalogSrc";
 import { getPurchase } from "../../lib/purchasesApi";
+import { locationLabel } from "../../lib/locationLabel";
+import { listLocations } from "../../lib/locationsApi";
+import type { Location } from "../../types/location";
 import { htmlDocument, printHtmlDocument } from "../../lib/printDoc";
 import { openExternalUrl } from "../../lib/skuLinks";
 import { PaperPreview } from "../../components/PaperPreview";
@@ -107,6 +111,8 @@ export function AccountingPage() {
   const { t } = useI18n();
   const { format, parse } = useMoney();
   const [tab, setTab] = useState<Tab>("dash");
+  const [hideCeidg, setHideCeidg] = useState(false);
+  const [hideAlert, setHideAlert] = useState(false);
   const [period, setPeriod] = useState<Period>("quarter");
   const [customFrom, setCustomFrom] = useState(() => `${new Date().getFullYear()}-01-01`);
   const [customTo, setCustomTo] = useState(() => new Date().toISOString().slice(0, 10));
@@ -133,6 +139,8 @@ export function AccountingPage() {
   const [config, setConfig] = useState<AccountingConfig | null>(null);
   const [query, setQuery] = useState("");
   const [profitScope, setProfitScope] = useState<"stock" | "stockWanted" | "wanted">("stock");
+  const [profitLocationId, setProfitLocationId] = useState("");
+  const [locations, setLocations] = useState<Location[]>([]);
   const [simSku, setSimSku] = useState("");
   const [simPrice, setSimPrice] = useState("");
   const [targetProfit, setTargetProfit] = useState("");
@@ -156,7 +164,7 @@ export function AccountingPage() {
     try {
       const cfg = await getAccountingConfig();
       setConfig(cfg);
-      const [d, s, p, c, pr, lim, docsRows] = await Promise.all([
+      const [d, s, p, c, pr, lim, docsRows, locationRows] = await Promise.all([
         fetchAccountingDashboard(from, to),
         listAccountingSales({ fromDate: from, toDate: to, query: query || undefined, limit: 200 }),
         listAccountingPurchases({ fromDate: from, toDate: to, query: query || undefined, limit: 200 }),
@@ -165,9 +173,11 @@ export function AccountingPage() {
           query || undefined,
           profitScope === "stockWanted",
           profitScope === "wanted",
+          profitScope === "wanted" || !profitLocationId ? null : Number(profitLocationId),
         ),
         listActivityLimits(),
         listAccountingDocs(),
+        listLocations(),
       ]);
       setDash(d);
       setSales(s);
@@ -176,13 +186,14 @@ export function AccountingPage() {
       setProfit(pr);
       setLimits(lim);
       setDocs(docsRows);
+      setLocations(locationRows);
       setPit(await fetchPit36(cfg.taxYear));
       setTax(await fetchTaxReport(cfg.taxYear));
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [from, to, query, profitScope]);
+  }, [from, to, query, profitScope, profitLocationId]);
 
   useEffect(() => {
     void load();
@@ -251,7 +262,7 @@ export function AccountingPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <StatusOk text={message} onClose={() => setMessage(null)} />
 
       <div className="flex flex-wrap items-center gap-2">
@@ -267,6 +278,7 @@ export function AccountingPage() {
         ))}
         <InfoHover text={t("acc.disclaimer")} />
       </div>
+      <p className="app-muted text-sm">{t(`acc.intro.${tab}` as MessageKey)}</p>
 
       <div className="app-card flex flex-wrap items-end gap-3 p-3 text-sm">
         {(["month", "quarter", "year", "custom"] as Period[]).map((kind) => (
@@ -280,6 +292,7 @@ export function AccountingPage() {
             {t(`acc.period.${kind}` as MessageKey)}
           </label>
         ))}
+        <InfoHover text={t("acc.periodHint")} />
         {period === "custom" ? (
           <>
             <input
@@ -296,7 +309,7 @@ export function AccountingPage() {
             />
           </>
         ) : null}
-        {tab !== "profit" ? (
+        {tab === "sales" || tab === "purchases" ? (
           <input
             className="app-input max-w-xs"
             placeholder={t("acc.search")}
@@ -308,80 +321,123 @@ export function AccountingPage() {
 
       {tab === "dash" && dash ? (
         <div className="flex flex-col gap-4">
-          {dash.ceidgRequired ? (
-            <p className="app-error font-medium">{t("acc.ceidg")}</p>
-          ) : dash.alertLevel ? (
-            <p className="app-ok">{t("acc.alert", { pct: String(dash.alertLevel) })}</p>
+          {dash.ceidgRequired && !hideCeidg ? (
+            <StatusOk
+              tone="error"
+              className="font-medium"
+              text={t("acc.ceidg")}
+              onClose={() => setHideCeidg(true)}
+            />
+          ) : dash.alertLevel && !hideAlert ? (
+            <StatusOk
+              text={t("acc.alert", { pct: String(dash.alertLevel) })}
+              onClose={() => setHideAlert(true)}
+            />
           ) : null}
-          <div className="grid gap-3 md:grid-cols-3">
-            <div className="app-card p-3">
-              <p className="app-muted inline-flex items-center gap-1 text-xs">
-                {t("acc.warehouseProfit")}
-                <InfoHover text={t("acc.warehouseProfitHint")} />
-              </p>
-              <p className="mt-1 font-semibold">{format(dash.warehouseProfitGrosze)}</p>
+          <section className="flex flex-col gap-3">
+            <h3 className="font-medium">{t("acc.sectionStock")}</h3>
+            <div className="grid gap-3 md:grid-cols-2">
+              <AccMetric
+                label={t("acc.warehouseProfit")}
+                value={format(dash.warehouseProfitGrosze)}
+                hint={t("acc.warehouseProfitHint")}
+              />
+              <AccMetric
+                label={t("acc.stock")}
+                value={format(dash.warehouseValueGrosze)}
+                hint={t("acc.stockHint")}
+              />
             </div>
-            <div className="app-card p-3">
-              <p className="app-muted inline-flex items-center gap-1 text-xs">
-                {t("acc.taxRev")}
-                <InfoHover text={t("acc.taxRevHint")} />
-              </p>
-              <p className="mt-1 font-semibold">{format(dash.taxRevenueGrosze)}</p>
-            </div>
-            <div className="app-card p-3">
-              <p className="app-muted inline-flex items-center gap-1 text-xs">
-                {t("acc.taxIncome")}
-                <InfoHover text={t("acc.pitIncomeHint")} />
-              </p>
-              <p className="mt-1 font-semibold">{format(dash.taxIncomeGrosze)}</p>
-            </div>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {(
-              [
-                ["acc.dueQ", dash.dueRevenueQuarterGrosze, "acc.dueHint"],
-                ["acc.limit", dash.limit.quarterlyLimitGrosze, null],
-                ["acc.remaining", dash.remainingGrosze, null],
-                ["acc.taxIncome", dash.taxIncomeGrosze, null],
-                ["acc.taxRev", dash.taxRevenueGrosze, "acc.taxRevHint"],
-                ["acc.cash", dash.cashReceivedGrosze, "acc.cashHint"],
-                ["acc.costs", dash.taxCostsGrosze, null],
-                ["acc.ops", dash.operatingCostsGrosze, null],
-                ["acc.stock", dash.warehouseValueGrosze, null],
-                ["acc.yearDue", dash.yearDueGrosze, "acc.dueHint"],
-                ["acc.yearCosts", dash.yearTaxCostsGrosze, null],
-              ] as Array<[MessageKey, number, MessageKey | null]>
-            ).map(([key, value, hint]) => (
-              <div key={key} className="app-card p-3">
-                <p className="app-muted inline-flex items-center gap-1 text-xs">
-                  {t(key)}
-                  {hint ? <InfoHover text={t(hint)} /> : null}
+          </section>
+          <section className="flex flex-col gap-3">
+            <h3 className="font-medium">{t("acc.sectionLimit")}</h3>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <AccMetric
+                label={t("acc.dueQ")}
+                value={format(dash.dueRevenueQuarterGrosze)}
+                hint={t("acc.dueHint")}
+              />
+              <AccMetric
+                label={t("acc.limit")}
+                value={format(dash.limit.quarterlyLimitGrosze)}
+                hint={t("acc.limitHint")}
+              />
+              <AccMetric
+                label={t("acc.remaining")}
+                value={format(dash.remainingGrosze)}
+                hint={t("acc.remainingHint")}
+              />
+              <div className="app-card p-3">
+                <p className="app-muted inline-flex items-center gap-1 text-sm">
+                  {t("acc.usage", { pct: String(dash.usagePct), q: String(dash.quarter) })}
+                  <InfoHover text={t("acc.usageHint")} />
                 </p>
-                <p className="mt-1 font-semibold">{format(value)}</p>
+                <div className="mt-2 h-3 overflow-hidden rounded bg-[var(--border)]">
+                  <div
+                    className="h-full bg-[var(--accent)]"
+                    style={{ width: `${barPct}%` }}
+                  />
+                </div>
               </div>
-            ))}
-            <div className="app-card p-3">
-              <p className="app-muted text-xs">{t("acc.orders")}</p>
-              <p className="mt-1 font-semibold">{dash.orderCount}</p>
             </div>
-            <div className="app-card p-3">
-              <p className="app-muted text-xs">{t("acc.sets")}</p>
-              <p className="mt-1 font-semibold">{dash.setsSold}</p>
+          </section>
+          <section className="flex flex-col gap-3">
+            <h3 className="font-medium">{t("acc.sectionTax")}</h3>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <AccMetric
+                label={t("acc.taxRev")}
+                value={format(dash.taxRevenueGrosze)}
+                hint={t("acc.taxRevHint")}
+              />
+              <AccMetric
+                label={t("acc.costs")}
+                value={format(dash.taxCostsGrosze)}
+                hint={t("acc.costsHint")}
+              />
+              <AccMetric
+                label={t("acc.taxIncome")}
+                value={format(dash.taxIncomeGrosze)}
+                hint={t("acc.pitIncomeHint")}
+              />
+              <AccMetric
+                label={t("acc.cash")}
+                value={format(dash.cashReceivedGrosze)}
+                hint={t("acc.cashHint")}
+              />
+              <AccMetric
+                label={t("acc.ops")}
+                value={format(dash.operatingCostsGrosze)}
+                hint={t("acc.opsHint")}
+              />
             </div>
-          </div>
-          <div className="grid gap-3 xl:grid-cols-4">
+          </section>
+          <section className="flex flex-col gap-3">
+            <h3 className="font-medium">{t("acc.sectionYear")}</h3>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <AccMetric
+                label={t("acc.yearDue")}
+                value={format(dash.yearDueGrosze)}
+                hint={t("acc.dueHint")}
+              />
+              <AccMetric
+                label={t("acc.yearCosts")}
+                value={format(dash.yearTaxCostsGrosze)}
+                hint={t("acc.yearCostsHint")}
+              />
+              <AccMetric
+                label={t("acc.orders")}
+                value={String(dash.orderCount)}
+                hint={t("acc.ordersHint")}
+              />
+              <AccMetric
+                label={t("acc.sets")}
+                value={String(dash.setsSold)}
+                hint={t("acc.setsHint")}
+              />
+            </div>
+          </section>
+          <div className="grid gap-3 xl:grid-cols-2">
             <FinanceStats metrics={["revenue", "result", "orders"]} />
-            <div className="app-card p-3">
-              <p className="app-muted text-sm">
-                {t("acc.usage", { pct: String(dash.usagePct), q: String(dash.quarter) })}
-              </p>
-              <div className="mt-2 h-3 overflow-hidden rounded bg-[var(--border)]">
-                <div
-                  className="h-full bg-[var(--accent)]"
-                  style={{ width: `${barPct}%` }}
-                />
-              </div>
-            </div>
             <div className="app-card p-3">
               <p className="mb-2 text-sm font-medium">{t("acc.chart")}</p>
               <div className="flex h-32 items-end gap-4">
@@ -399,12 +455,6 @@ export function AccountingPage() {
               <p className="app-muted mt-2 text-xs">
                 {t("acc.yearDue")} · {t("acc.yearCosts")}
               </p>
-            </div>
-            <div className="app-card p-3">
-              <p className="app-muted text-xs">{t("acc.yearDue")}</p>
-              <p className="mt-1 font-semibold">{format(dash.yearDueGrosze)}</p>
-              <p className="app-muted mt-3 text-xs">{t("acc.yearCosts")}</p>
-              <p className="mt-1 font-semibold">{format(dash.yearTaxCostsGrosze)}</p>
             </div>
           </div>
         </div>
@@ -635,7 +685,12 @@ export function AccountingPage() {
                 <th className="px-3 py-2">{t("acc.qty")}</th>
                 <th className="px-3 py-2">{t("acc.amount")}</th>
                 <th className="px-3 py-2">{t("acc.doc")}</th>
-                <th className="px-3 py-2">{t("acc.kup")}</th>
+                <th className="px-3 py-2">
+                  <span className="inline-flex items-center gap-1">
+                    {t("acc.kup")}
+                    <InfoHover text={t("acc.kupHint")} />
+                  </span>
+                </th>
                 <th className="px-3 py-2" />
               </tr>
             </thead>
@@ -743,7 +798,6 @@ export function AccountingPage() {
               ))}
             </tbody>
           </table>
-          <p className="app-muted p-3 text-xs">{t("acc.kupHint")}</p>
         </div>
       ) : null}
 
@@ -870,8 +924,8 @@ export function AccountingPage() {
       {tab === "profit" ? (
         <div className="flex flex-col gap-3">
           <p className="app-muted flex items-center gap-2 text-sm">
-            {t("acc.profitHint")}
-            <InfoHover text={t("acc.marginHint")} />
+            {t("acc.tab.profit")}
+            <InfoHover text={`${t("acc.profitHint")} ${t("acc.marginHint")}`} />
           </p>
           <form
             className="app-card flex flex-wrap gap-2 p-3 text-sm"
@@ -923,27 +977,39 @@ export function AccountingPage() {
               </p>
             ) : null}
           </form>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-end gap-3">
             <input
               className="app-input max-w-xs"
               placeholder={t("acc.search")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
-            <label className="flex items-center gap-2 text-sm">
-              <span className="app-muted">{t("acc.profitScope")}</span>
-              <select
-                className="app-input"
-                value={profitScope}
-                onChange={(e) =>
-                  setProfitScope(e.target.value as "stock" | "stockWanted" | "wanted")
-                }
-              >
-                <option value="stock">{t("acc.profitScope.stock")}</option>
-                <option value="stockWanted">{t("acc.includeWanted")}</option>
-                <option value="wanted">{t("acc.profitScope.wanted")}</option>
-              </select>
-            </label>
+            <PinnedSelect
+              label={t("acc.profitScope")}
+              value={profitScope}
+              onChange={(value) =>
+                setProfitScope(value as "stock" | "stockWanted" | "wanted")
+              }
+              options={[
+                { value: "stock", label: t("acc.profitScope.stock") },
+                { value: "stockWanted", label: t("acc.includeWanted") },
+                { value: "wanted", label: t("acc.profitScope.wanted") },
+              ]}
+            />
+            {profitScope !== "wanted" ? (
+              <PinnedSelect
+                label={t("field.warehouse")}
+                value={profitLocationId}
+                onChange={setProfitLocationId}
+                options={[
+                  { value: "", label: t("locations.allWarehouses") },
+                  ...locations.map((location) => ({
+                    value: String(location.id),
+                    label: locationLabel(location),
+                  })),
+                ]}
+              />
+            ) : null}
           </div>
           <div className="app-card overflow-auto p-0">
             <table className="w-full min-w-[50rem] text-left text-sm">
@@ -953,11 +1019,31 @@ export function AccountingPage() {
                   <th className="px-3 py-2">{t("acc.set")}</th>
                   <th className="px-3 py-2">{t("acc.buy")}</th>
                   <th className="px-3 py-2">{t("acc.sell")}</th>
-                  <th className="px-3 py-2">{t("acc.minPrice")}</th>
+                  <th className="px-3 py-2">
+                    <span className="inline-flex items-center gap-1">
+                      {t("acc.minPrice")}
+                      <InfoHover text={t("acc.minPriceHint")} />
+                    </span>
+                  </th>
                   <th className="px-3 py-2">{t("acc.opProfit")}</th>
-                  <th className="px-3 py-2">{t("acc.margin")}</th>
-                  <th className="px-3 py-2">{t("acc.aimPrice")}</th>
-                  <th className="px-3 py-2">{t("acc.worth")}</th>
+                  <th className="px-3 py-2">
+                    <span className="inline-flex items-center gap-1">
+                      {t("acc.margin")}
+                      <InfoHover text={t("acc.marginHint")} />
+                    </span>
+                  </th>
+                  <th className="px-3 py-2">
+                    <span className="inline-flex items-center gap-1">
+                      {t("acc.aimPrice")}
+                      <InfoHover text={t("acc.aimPriceHint")} />
+                    </span>
+                  </th>
+                  <th className="px-3 py-2">
+                    <span className="inline-flex items-center gap-1">
+                      {t("acc.worth")}
+                      <InfoHover text={t("acc.worthHint")} />
+                    </span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -995,7 +1081,14 @@ export function AccountingPage() {
 
       {tab === "limit" ? (
         <div className="flex flex-col gap-3">
-          {dash?.ceidgRequired ? <p className="app-error font-medium">{t("acc.ceidg")}</p> : null}
+          {dash?.ceidgRequired && !hideCeidg ? (
+            <StatusOk
+              tone="error"
+              className="font-medium"
+              text={t("acc.ceidg")}
+              onClose={() => setHideCeidg(true)}
+            />
+          ) : null}
           <p className="text-sm">
             <button
               type="button"
@@ -1004,6 +1097,7 @@ export function AccountingPage() {
             >
               {t("acc.limitGov")}
             </button>
+            <InfoHover text={t("acc.limitHint")} />
           </p>
           <form
             className="app-card grid gap-2 p-3 text-sm sm:grid-cols-4"
@@ -1074,18 +1168,21 @@ export function AccountingPage() {
         <div className="flex flex-col gap-3">
           <p className="app-muted text-sm">{pit.disclaimer}</p>
           <div className="grid gap-3 sm:grid-cols-3">
-            <div className="app-card p-3">
-              <p className="app-muted text-xs">{t("acc.taxRev")}</p>
-              <p className="font-semibold">{format(pit.taxRevenueGrosze)}</p>
-            </div>
-            <div className="app-card p-3">
-              <p className="app-muted text-xs">{t("acc.costs")}</p>
-              <p className="font-semibold">{format(pit.taxCostsGrosze)}</p>
-            </div>
-            <div className="app-card p-3">
-              <p className="app-muted text-xs">{t("acc.taxIncome")}</p>
-              <p className="font-semibold">{format(pit.taxIncomeGrosze)}</p>
-            </div>
+            <AccMetric
+              label={t("acc.taxRev")}
+              value={format(pit.taxRevenueGrosze)}
+              hint={t("acc.taxRevHint")}
+            />
+            <AccMetric
+              label={t("acc.costs")}
+              value={format(pit.taxCostsGrosze)}
+              hint={t("acc.costsHint")}
+            />
+            <AccMetric
+              label={t("acc.taxIncome")}
+              value={format(pit.taxIncomeGrosze)}
+              hint={t("acc.pitIncomeHint")}
+            />
           </div>
           <div className="flex gap-2">
             <button
@@ -1130,7 +1227,10 @@ export function AccountingPage() {
         <div className="flex flex-col gap-3">
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="app-card p-3">
-              <p className="app-muted text-xs">{t("tax.quarterDue")}</p>
+              <p className="app-muted inline-flex items-center gap-1 text-xs">
+                {t("tax.quarterDue")}
+                <InfoHover text={t("acc.limitHint")} />
+              </p>
               <p className="font-semibold">{format(tax.dnDueQuarterGrosze)} / {format(tax.dnLimitGrosze)}</p>
             </div>
             <div className="app-card p-3">
@@ -1178,7 +1278,12 @@ export function AccountingPage() {
                   <th className="px-3 py-2">{t("tax.bought")}</th>
                   <th className="px-3 py-2">{t("acc.amount")}</th>
                   <th className="px-3 py-2">{t("tax.cost")}</th>
-                  <th className="px-3 py-2">{t("tax.privatePit")}</th>
+                  <th className="px-3 py-2">
+                    <span className="inline-flex items-center gap-1">
+                      {t("tax.privatePit")}
+                      <InfoHover text={t("acc.privatePitHint")} />
+                    </span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -1196,7 +1301,10 @@ export function AccountingPage() {
           </div>
           <div className="app-card grid gap-2 p-3 text-sm sm:grid-cols-3">
             <label className="flex flex-col gap-1">
-              <span className="app-muted">{t("tax.vatStatus")}</span>
+              <span className="app-muted inline-flex items-center gap-1">
+                {t("tax.vatStatus")}
+                <InfoHover text={t("acc.vatHint")} />
+              </span>
               <select
                 className="app-input"
                 value={tax.vatStatus}
@@ -1220,6 +1328,7 @@ export function AccountingPage() {
       {tab === "docs" ? (
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2">
+            <InfoHover text={t("acc.docsHint")} />
             <select
               className="app-input max-w-xs"
               value={newDocType}
@@ -1347,7 +1456,10 @@ export function AccountingPage() {
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="app-muted">{t("acc.costMethod")}</span>
+            <span className="app-muted inline-flex items-center gap-1">
+              {t("acc.costMethod")}
+              <InfoHover text={t("acc.costMethodHint")} />
+            </span>
             <select
               className="app-input"
               value={config.costMethod}
@@ -1374,6 +1486,26 @@ export function AccountingPage() {
           onClose={() => setCsvDoc(null)}
         />
       ) : null}
+    </div>
+  );
+}
+
+function AccMetric({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: string;
+  hint: string;
+}) {
+  return (
+    <div className="app-card p-3">
+      <p className="app-muted inline-flex items-center gap-1 text-xs">
+        {label}
+        <InfoHover text={hint} />
+      </p>
+      <p className="mt-1 font-semibold">{value}</p>
     </div>
   );
 }

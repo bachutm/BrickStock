@@ -86,7 +86,10 @@ export function ValuationPage() {
       setAccounts(accountStatus);
       const next: Record<number, string> = {};
       for (const item of rows) {
-        next[item.id] = (item.marketValueGrosze / 100).toFixed(2).replace(".", ",");
+        next[item.id] =
+          item.marketValueGrosze > 0
+            ? (item.marketValueGrosze / 100).toFixed(2).replace(".", ",")
+            : "";
       }
       setDrafts(next);
       setError(null);
@@ -265,7 +268,7 @@ export function ValuationPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-5">
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <StatusOk text={message} onClose={() => setMessage(null)} />
 
       <div className="flex flex-wrap items-end gap-2">
@@ -281,15 +284,15 @@ export function ValuationPage() {
       </div>
       <div className="wishlist-fetch">
         <div className="wishlist-fetch-group">
-          <span className="font-medium">BrickLink</span>
-          <span className="app-muted text-xs">
-            {accounts?.bricklink.connected
-              ? t("settings.connected")
-              : t("settings.disconnected")}
+          <span
+            className="font-medium"
+            style={{ color: accounts?.bricklink.connected ? "var(--ok)" : "var(--danger)" }}
+          >
+            BrickLink
           </span>
           <button
             type="button"
-            className="app-btn app-btn-secondary"
+            className="filter-pill"
             disabled={fetchingBl || fetchingBo || !accounts?.bricklink.connected}
             onClick={() => void onFetchBl()}
           >
@@ -297,15 +300,15 @@ export function ValuationPage() {
           </button>
         </div>
         <div className="wishlist-fetch-group">
-          <span className="font-medium">BrickOwl</span>
-          <span className="app-muted text-xs">
-            {accounts?.brickowl.connected
-              ? t("settings.connected")
-              : t("settings.disconnected")}
+          <span
+            className="font-medium"
+            style={{ color: accounts?.brickowl.connected ? "var(--ok)" : "var(--danger)" }}
+          >
+            BrickOwl
           </span>
           <button
             type="button"
-            className="app-btn app-btn-secondary"
+            className="filter-pill"
             disabled={fetchingBl || fetchingBo || !accounts?.brickowl.connected}
             onClick={() => void onFetchBo()}
           >
@@ -323,6 +326,7 @@ export function ValuationPage() {
             title={`${t("valuation.withPrice")} (${pricedItems.length})`}
             rows={pricedItems}
             empty={pricedItems.length === 0}
+            startOpen={false}
             drafts={drafts}
             setDrafts={setDrafts}
             savingId={savingId}
@@ -373,6 +377,7 @@ type GroupProps = {
   onSelect: (item: InventoryItem) => void;
   pageSize: number;
   resetKey: string;
+  startOpen?: boolean;
 };
 
 function ValuationGroup({
@@ -386,6 +391,7 @@ function ValuationGroup({
   onSelect,
   pageSize,
   resetKey,
+  startOpen = true,
 }: GroupProps) {
   const { t } = useI18n();
   const { format, parse, field } = useMoney();
@@ -435,7 +441,7 @@ function ValuationGroup({
   }, [page, paged.page]);
 
   return (
-    <details open className="app-card overflow-hidden">
+    <details open={startOpen} className="app-card overflow-hidden">
       <summary className="cursor-pointer px-4 py-3 text-base font-medium">{title}</summary>
       <div className="flex flex-col gap-3 border-t border-[var(--border)] p-3">
         <div className="app-table-wrap">
@@ -486,6 +492,7 @@ function ValuationGroup({
                   const draft = drafts[item.id] ?? "";
                   const parsed = parse(draft.trim() || "0");
                   const market = typeof parsed === "number" ? parsed : item.marketValueGrosze;
+                  const hasMarket = market > 0;
                   const diff = market - item.purchasePriceGrosze;
                   const best = betterProfitSource(
                     item.purchasePriceGrosze,
@@ -557,8 +564,8 @@ function ValuationGroup({
                           }
                         />
                       </td>
-                      <td style={{ color: diff >= 0 ? "#30d158" : "var(--danger)" }}>
-                        {format(diff)}
+                      <td style={{ color: !hasMarket ? undefined : diff >= 0 ? "#30d158" : "var(--danger)" }}>
+                        {hasMarket ? format(diff) : "—"}
                       </td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <button

@@ -1,9 +1,9 @@
 import {
-  CONDITION_COMPLETENESS,
-  CONDITION_GRADES,
+  ITEM_CONDITIONS,
   conditionStatusKey,
-  formatCondition,
-  parseCondition,
+  conditionTokens,
+  toggleCondition,
+  type ItemCondition,
 } from "../lib/condition";
 import { useI18n } from "../i18n";
 
@@ -21,45 +21,30 @@ export function ConditionSelect({
   allowEmpty = false,
 }: Props) {
   const { t } = useI18n();
-  const pair = parseCondition(value);
-  const extra = Boolean(value) && !pair.grade && !pair.completeness;
+  const selected = conditionTokens(value);
+  const extra = Boolean(value) && selected.length === 0;
 
-  function emit(grade: string, completeness: string) {
-    onChange(formatCondition(grade as "New" | "Used" | "", completeness as "Sealed" | "Complete" | "Incomplete" | ""));
+  function toggle(token: ItemCondition) {
+    const next = toggleCondition(value, token);
+    if (!allowEmpty && !next) return;
+    onChange(next);
   }
 
   return (
-    <div className="flex flex-wrap gap-2">
-      <select
-        className={className}
-        value={pair.grade}
-        onChange={(e) => emit(e.target.value, pair.completeness)}
-      >
-        {allowEmpty ? <option value="">—</option> : null}
-        {CONDITION_GRADES.map((grade) => {
-          const key = conditionStatusKey(grade);
-          return (
-            <option key={grade} value={grade}>
-              {key ? t(key) : grade}
-            </option>
-          );
-        })}
-      </select>
-      <select
-        className={className}
-        value={pair.completeness}
-        onChange={(e) => emit(pair.grade || "New", e.target.value)}
-      >
-        {allowEmpty ? <option value="">—</option> : null}
-        {CONDITION_COMPLETENESS.map((item) => {
-          const key = conditionStatusKey(item);
-          return (
-            <option key={item} value={item}>
-              {key ? t(key) : item}
-            </option>
-          );
-        })}
-      </select>
+    <div className={`flex flex-col gap-1 ${className === "app-input" ? "" : className}`}>
+      {ITEM_CONDITIONS.map((condition) => {
+        const key = conditionStatusKey(condition);
+        return (
+          <label key={condition} className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={selected.includes(condition)}
+              onChange={() => toggle(condition)}
+            />
+            {key ? t(key) : condition}
+          </label>
+        );
+      })}
       {extra ? <span className="app-muted text-xs">{value}</span> : null}
     </div>
   );

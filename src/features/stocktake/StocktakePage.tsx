@@ -6,6 +6,7 @@ import { NameWarehouseLink } from "../../components/NameWarehouseLink";
 import { printStocktake, stocktakeDocumentHtml } from "./printStocktake";
 import { PaperPreview } from "../../components/PaperPreview";
 import { useConfirm } from "../../components/ConfirmDialog";
+import { PinnedSelect } from "../../components/PinnedSelect";
 import { StatusOk } from "../../components/StatusOk";
 import { useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
@@ -229,25 +230,21 @@ export function StocktakePage() {
   return (
     <div className="flex flex-col gap-4">
       {dialog}
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <StatusOk text={message} onClose={() => setMessage(null)} />
       <form className="app-card flex w-fit max-w-full flex-wrap items-end gap-3 p-4" onSubmit={(event) => void onCreate(event)}>
-        <label className="flex w-64 flex-col gap-1 text-sm">
-          <span className="app-muted">{t("field.warehouse")}</span>
-          <select
-            className="app-input"
-            value={locationId}
-            onChange={(e) => setLocationId(e.target.value)}
-            required
-          >
-            <option value="">{t("stocktake.pickWarehouse")}</option>
-            {locations.map((location) => (
-              <option key={location.id} value={location.id}>
-                {locationLabel(location)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <PinnedSelect
+          label={t("field.warehouse")}
+          value={locationId}
+          onChange={setLocationId}
+          options={[
+            { value: "", label: t("stocktake.pickWarehouse") },
+            ...locations.map((location) => ({
+              value: String(location.id),
+              label: locationLabel(location),
+            })),
+          ]}
+        />
         <button type="submit" className="app-btn app-btn-primary">
           {t("stocktake.start")}
         </button>

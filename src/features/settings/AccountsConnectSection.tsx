@@ -51,6 +51,7 @@ export function AccountsConnectSection({ compact, onChanged }: Props) {
   const [pendingReview, setPendingReview] = useState<string | null>(null);
   const [sectionOpen, setSectionOpen] = useState(true);
   const [probe, setProbe] = useState<AccountProbeRow[]>([]);
+  const [hiddenProbe, setHiddenProbe] = useState<string[]>([]);
 
   const load = useCallback(async (notify = false) => {
     try {
@@ -97,10 +98,13 @@ export function AccountsConnectSection({ compact, onChanged }: Props) {
         onClose={() => setError(null)}
       />
       {probe
-        .filter((row) => !row.ok)
+        .filter((row) => !row.ok && !hiddenProbe.includes(row.id))
         .map((row) => (
-          <p key={row.id} className="app-error mb-2 text-sm">
-            {t("accounts.probeDown", {
+          <StatusOk
+            key={row.id}
+            className="mb-2 text-sm"
+            tone="error"
+            text={t("accounts.probeDown", {
               name:
                 row.id === "bricklink"
                   ? "BrickLink"
@@ -109,7 +113,8 @@ export function AccountsConnectSection({ compact, onChanged }: Props) {
                     : "Rebrickable",
               detail: row.detail,
             })}
-          </p>
+            onClose={() => setHiddenProbe((current) => [...current, row.id])}
+          />
         ))}
       <StatusOk className="mb-2 text-sm" text={message} onClose={() => setMessage(null)} />
       {pendingReview ? (

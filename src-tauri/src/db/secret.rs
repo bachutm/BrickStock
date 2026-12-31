@@ -119,7 +119,29 @@ fn chmod_file_private(path: &Path) {
     }
 }
 
+const FILE_MAGIC: &[u8] = b"lw1b";
+
 pub fn seal(plain: &str) -> Result<String, DbError> {
+    let packed = seal_raw(plain.as_bytes())?;
+    Ok(format!("{PREFIX}{}", B64.encode(packed)))
+}
+
+pub fn seal_bytes(plain: &[u8]) -> Result<Vec<u8>, DbError> {
+    let packed = seal_raw(plain)?;
+    let mut out = Vec::with_capacity(FILE_MAGIC.len() + packed.len());
+    out.extend_from_slice(FILE_MAGIC);
+    out.extend_from_slice(&packed);
+    Ok(out)
+}
+
+pub fn open_bytes(raw: &[u8]) -> Result<Vec<u8>, DbError> {
+    if !raw.starts_with(FILE_MAGIC) {
+        return Ok(raw.to_vec());
+    }
+    open_raw(&raw[FILE_MAGIC.len()..])
+}
+
+fn seal_raw(plain: &[u8]) -> Result<Vec<u8>, DbError> {
     let key = current_key()?;
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| DbError::Business("Klucz kont".into()))?;
@@ -127,12 +149,25 @@ pub fn seal(plain: &str) -> Result<String, DbError> {
     OsRng.fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from_slice(&nonce_bytes);
     let ct = cipher
-        .encrypt(nonce, plain.as_bytes())
+        .encrypt(nonce, plain)
         .map_err(|_| DbError::Business("Nie udało się zaszyfrować konta".into()))?;
     let mut packed = Vec::with_capacity(NONCE_LEN + ct.len());
     packed.extend_from_slice(&nonce_bytes);
     packed.extend_from_slice(&ct);
-    Ok(format!("{PREFIX}{}", B64.encode(packed)))
+    Ok(packed)
+}
+
+fn open_raw(packed: &[u8]) -> Result<Vec<u8>, DbError> {
+    if packed.len() <= NONCE_LEN {
+        return Err(DbError::Business("Uszkodzony blob konta".into()));
+    }
+    let key = current_key()?;
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|_| DbError::Business("Klucz kont".into()))?;
+    let nonce = Nonce::from_slice(&packed[..NONCE_LEN]);
+    cipher
+        .decrypt(nonce, &packed[NONCE_LEN..])
+        .map_err(|_| DbError::Business("Nie udało się odszyfrować konta".into()))
 }
 
 pub fn open_blob(raw: &str) -> Result<String, DbError> {
@@ -143,16 +178,7 @@ pub fn open_blob(raw: &str) -> Result<String, DbError> {
     let packed = B64
         .decode(&trimmed[PREFIX.len()..])
         .map_err(|_| DbError::Business("Uszkodzony blob konta".into()))?;
-    if packed.len() <= NONCE_LEN {
-        return Err(DbError::Business("Uszkodzony blob konta".into()));
-    }
-    let key = current_key()?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|_| DbError::Business("Klucz kont".into()))?;
-    let nonce = Nonce::from_slice(&packed[..NONCE_LEN]);
-    let plain = cipher
-        .decrypt(nonce, &packed[NONCE_LEN..])
-        .map_err(|_| DbError::Business("Nie udało się odszyfrować konta".into()))?;
+    let plain = open_raw(&packed)?;
     String::from_utf8(plain).map_err(|_| DbError::Business("Konto nie jest UTF-8".into()))
 }
 
@@ -168,6 +194,10 @@ mod tests {
         assert!(sealed.starts_with(PREFIX));
         assert_eq!(open_blob(&sealed).unwrap(), r#"{"password":"secret"}"#);
         assert_eq!(open_blob(r#"{"email":"a"}"#).unwrap(), r#"{"email":"a"}"#);
+        let sealed_file = seal_bytes(b"%PDF-secret").unwrap();
+        assert!(!sealed_file.windows(11).any(|chunk| chunk == b"%PDF-secret"));
+        assert_eq!(open_bytes(&sealed_file).unwrap(), b"%PDF-secret");
+        assert_eq!(open_bytes(b"%PDF-plain").unwrap(), b"%PDF-plain");
     }
 
     #[test]

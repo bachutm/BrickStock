@@ -3,6 +3,7 @@ import {
   loadPriceStamp,
   markPricesFetched,
   mergePriceStamps,
+  oldestPriceStamp,
   pricesAreStale,
   stampFromRows,
   stampsFromRows,
@@ -76,6 +77,15 @@ describe("priceFetchStamp", () => {
       { at: "2026-01-04T08:00:00Z", source: "BrickLink" },
       { at: "2026-01-02T10:00:00Z", source: "BrickOwl" },
     ]);
+  });
+
+  it("picks the oldest stamp when sources differ", () => {
+    expect(
+      oldestPriceStamp([
+        { at: "2026-01-04T08:00:00Z", source: "BrickLink" },
+        { at: "2026-01-02T10:00:00Z", source: "BrickOwl" },
+      ]),
+    ).toEqual({ at: "2026-01-02T10:00:00Z", source: "BrickOwl" });
   });
 
   it("pricesAreStale respects interval and last stamp", () => {

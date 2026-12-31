@@ -1,7 +1,7 @@
 use crate::commands::CommandError;
 use crate::db::accounting::{
     AccountingConfig, AccountingConfigPatch, AccountingCostInput, AccountingCostRow,
-    AccountingDashboard, AccountingDocInput, AccountingDocRow, AccountingPurchasePatch,
+    AccountingDashboard, AccountingDocInput, AccountingDocRow, PurchaseDocMarks, AccountingPurchasePatch,
     AccountingPurchaseRow, AccountingSalePatch, AccountingSaleRow, AccountingAuditRow,
     ActivityLimit, ActivityLimitInput, Pit36Report, PriceSimInput, ProfitabilityRow, TaxReport,
 };
@@ -133,12 +133,14 @@ pub fn accounting_profitability(
     query: Option<String>,
     include_wanted: Option<bool>,
     wanted_only: Option<bool>,
+    location_id: Option<i64>,
 ) -> Result<Vec<ProfitabilityRow>, CommandError> {
     Ok(accounting::profitability(
         &db,
         query,
         include_wanted.unwrap_or(false),
         wanted_only.unwrap_or(false),
+        location_id,
     )?)
 }
 
@@ -184,6 +186,13 @@ pub fn list_accounting_docs(
     limit: Option<i64>,
 ) -> Result<Vec<AccountingDocRow>, CommandError> {
     Ok(accounting::list_docs(&db, limit)?)
+}
+
+#[tauri::command]
+pub fn list_purchase_doc_marks(
+    db: State<'_, Database>,
+) -> Result<PurchaseDocMarks, CommandError> {
+    Ok(accounting::list_doc_marks(&db)?)
 }
 
 #[tauri::command]

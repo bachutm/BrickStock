@@ -22,6 +22,7 @@ pub struct CustomerView {
     pub nip: Option<String>,
     pub notes: Option<String>,
     pub banned: bool,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,28 +96,32 @@ pub fn delete_customer(conn: &Connection, id: i64) -> Result<(), DbError> {
 }
 
 pub fn get_customer(conn: &Connection, id: i64) -> Result<Option<CustomerView>, DbError> {
-    let payload: Option<String> = conn
+    let row: Option<(String, String)> = conn
         .query_row(
-            "SELECT payload FROM customers WHERE id = ?1",
+            "SELECT payload, created_at FROM customers WHERE id = ?1",
             [id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    match payload {
-        Some(raw) => Ok(Some(view_from_payload(id, &raw)?)),
+    match row {
+        Some((raw, created_at)) => Ok(Some(view_from_payload(id, &raw, created_at)?)),
         None => Ok(None),
     }
 }
 
 pub fn list_customers(conn: &Connection) -> Result<Vec<CustomerView>, DbError> {
-    let mut stmt = conn.prepare("SELECT id, payload FROM customers ORDER BY id DESC")?;
+    let mut stmt = conn.prepare("SELECT id, payload, created_at FROM customers ORDER BY id DESC")?;
     let rows = stmt.query_map([], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, raw) = row?;
-        if let Ok(view) = view_from_payload(id, &raw) {
+        let (id, raw, created_at) = row?;
+        if let Ok(view) = view_from_payload(id, &raw, created_at) {
             out.push(view);
         }
     }
@@ -128,7 +133,7 @@ pub fn display_name(conn: &Connection, id: i64) -> Result<Option<String>, DbErro
     Ok(get_customer(conn, id)?.map(|c| c.name))
 }
 
-fn view_from_payload(id: i64, raw: &str) -> Result<CustomerView, DbError> {
+fn view_from_payload(id: i64, raw: &str, created_at: String) -> Result<CustomerView, DbError> {
     let json = secret::open_blob(raw)?;
     let payload: CustomerPayload = serde_json::from_str(&json)
         .map_err(|_| DbError::Business("Uszkodzony rekord klienta".into()))?;
@@ -148,6 +153,7 @@ fn view_from_payload(id: i64, raw: &str) -> Result<CustomerView, DbError> {
         nip: payload.nip,
         notes: payload.notes,
         banned: payload.banned,
+        created_at,
     })
 }
 

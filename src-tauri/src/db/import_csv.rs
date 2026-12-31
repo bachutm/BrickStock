@@ -1006,7 +1006,7 @@ fn create_owned_item(
         purchase_date: purchase_date.map(str::to_string),
         purchase_source: purchase_source.map(str::to_string),
         condition_label: condition_label.map(str::to_string),
-        market_value_grosze: unit_cost,
+        market_value_grosze: 0,
         location_id,
         status: "IN_STOCK".into(),
         notes: notes.map(str::to_string),

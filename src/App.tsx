@@ -19,8 +19,10 @@ import { StockPage } from "./features/stock/StockPage";
 import { StocktakePage } from "./features/stocktake/StocktakePage";
 import { ValuationPage } from "./features/valuation/ValuationPage";
 import { WishlistPage } from "./features/wishlist/WishlistPage";
+import { StatusOk } from "./components/StatusOk";
 import { errorMessage } from "./lib/api";
-import { formatClock, formatDate } from "./lib/date";
+import { formatClock, formatDate, halfYearPassed } from "./lib/date";
+import { openVatSaleInstances, type VatSaleBucket } from "./lib/vatSaleFocus";
 import { locationLabel } from "./lib/locationLabel";
 import { listLocations } from "./lib/locationsApi";
 import type { Location } from "./types/location";
@@ -71,16 +73,16 @@ import { isWantedDeal, quotedMarketGrosze, type Product } from "./types/product"
 import { DealPriceBars } from "./components/DealPriceBars";
 import { LegoBrick } from "./components/LegoBrick";
 import { GithubUpdateDock } from "./components/GithubUpdateDock";
-import { BusyOverlay } from "./components/BusyOverlay";
 import { useConfirm } from "./components/ConfirmDialog";
 import { hideAppSplash, SplashScreen } from "./components/SplashScreen";
 import { InfoHover } from "./components/InfoHover";
+import { PinnedSelect } from "./components/PinnedSelect";
 import { ApiQuotaBar } from "./components/ApiQuotaBar";
 import { SidebarFooter } from "./components/SidebarFooter";
-import { formatBusyEta, subscribeApiProgress, type ApiProgress } from "./lib/apiProgress";
+import { subscribeApiProgress, type ApiProgress } from "./lib/apiProgress";
+import { setDownloadHiddenToPanel } from "./lib/downloadUi";
 import {
   enqueueFetchBatch,
-  requestApiCancel,
   subscribeFetchQueue,
   type FetchQueueState,
 } from "./lib/fetchQueue";
@@ -192,6 +194,7 @@ function WarehouseApp({
   const [quotaRows, setQuotaRows] = useState<QuotaStatus[]>([]);
   const [quotaAccounts, setQuotaAccounts] = useState<ConnectedAccountsStatus | null>(null);
   const [quotaHint, setQuotaHint] = useState<QuotaStatus | null>(null);
+  const [quotaHintHidden, setQuotaHintHidden] = useState(false);
   const [needsWarehouse, setNeedsWarehouse] = useState<boolean | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
   const [warehouseOpen, setWarehouseOpen] = useState(false);
@@ -481,6 +484,7 @@ function WarehouseApp({
         setQuotaRows(rows);
         setQuotaAccounts(accounts);
         setQuotaHint(worstQuota(rows));
+        setQuotaHintHidden(false);
       } catch {
         if (alive) setQuotaHint(null);
       }
@@ -495,22 +499,8 @@ function WarehouseApp({
   const apiBusy = Boolean(
     priceProgress || priceRefreshing || fetchQueue.current || fetchQueue.pending.length > 0,
   );
-  const apiBusyStarted = useRef<number | null>(null);
-  const [apiDock, setApiDock] = useState(false);
-  const [apiNow, setApiNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!apiBusy) {
-      apiBusyStarted.current = null;
-      setApiDock(false);
-      return;
-    }
-    if (apiBusyStarted.current == null) apiBusyStarted.current = Date.now();
-    const show = window.setTimeout(() => setApiDock(true), 800);
-    const tick = window.setInterval(() => setApiNow(Date.now()), 1000);
-    return () => {
-      window.clearTimeout(show);
-      window.clearInterval(tick);
-    };
+    if (!apiBusy) setDownloadHiddenToPanel(false);
   }, [apiBusy]);
 
   useEffect(() => {
@@ -695,7 +685,10 @@ function WarehouseApp({
       if (await priceProvidersBlocked()) {
         try {
           const rows = await getApiQuotaStatus();
-          if (alive) setQuotaHint(worstQuota(rows));
+          if (alive) {
+            setQuotaHint(worstQuota(rows));
+            setQuotaHintHidden(false);
+          }
         } catch {
           /* ignore */
         }
@@ -819,6 +812,7 @@ function WarehouseApp({
             await fetchLaunchPhotos();
           } else if (alive) {
             setQuotaHint(worstQuota(quotas));
+            setQuotaHintHidden(false);
           }
         } catch {
           // catalog photos optional
@@ -1078,9 +1072,10 @@ function WarehouseApp({
               onSwitchProfile={onSwitchProfile}
               onOpened={onProfileOpened}
             />
-            {apiDock && apiBusy ? (
+            {apiBusy && view !== "dashboard" ? (
               <GithubUpdateDock
                 compact
+                downloading
                 onOpenSettings={() => {
                   openTab("settings");
                   window.setTimeout(() => window.dispatchEvent(new Event("accounts-focus")), 50);
@@ -1116,7 +1111,14 @@ function WarehouseApp({
           </div>
         </header>
         <div className="app-tab-panes">
-          {gateError ? <p className="app-error absolute left-6 top-4 z-10">{gateError}</p> : null}
+          {gateError ? (
+            <StatusOk
+              className="absolute left-6 top-4 z-10"
+              tone="error"
+              text={gateError}
+              onClose={() => setGateError(null)}
+            />
+          ) : null}
           {tabs.map((id) => (
             <section
               key={id}
@@ -1127,10 +1129,12 @@ function WarehouseApp({
                 <Dashboard
                   stats={stats}
                   statsError={statsError}
+                  onClearStatsError={() => setStatsError(null)}
                   priceAlerts={priceAlerts}
                   priceRefreshing={priceRefreshing}
                   windowsHidden={dashBare}
                   onOpenWishlist={() => openTab("wishlist")}
+                  onOpenStock={() => openTab("stock")}
                 />
               ) : id === "receipts" ? (
                 <ReceiptPage active={id === view} />
@@ -1164,8 +1168,9 @@ function WarehouseApp({
             </section>
           ))}
         </div>
-        {view === "dashboard" && !(apiDock && apiBusy) ? (
+        {view === "dashboard" ? (
           <GithubUpdateDock
+            downloading={apiBusy}
             onOpenSettings={() => {
               openTab("settings");
               window.setTimeout(() => window.dispatchEvent(new Event("accounts-focus")), 50);
@@ -1214,16 +1219,11 @@ function WarehouseApp({
           </div>
         ) : null}
       </main>
-      {quotaHint && (quotaHint.warn || quotaHint.blocked) ? (
-        <div
-          className={`mx-4 mb-2 rounded-xl px-3 py-2 text-sm ${
-            quotaHint.blocked
-              ? "app-error"
-              : "border border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]"
-          }`}
-          role="status"
-        >
-          {t(quotaHint.blocked ? "api.quotaBlocked" : "api.quotaWarn", {
+      {quotaHint && (quotaHint.warn || quotaHint.blocked) && !quotaHintHidden ? (
+        <StatusOk
+          className="mx-4 mb-2"
+          tone={quotaHint.blocked ? "error" : "ok"}
+          text={t(quotaHint.blocked ? "api.quotaBlocked" : "api.quotaWarn", {
             provider: quotaHint.provider,
             count: quotaHint.count,
             limit: quotaHint.limit,
@@ -1233,52 +1233,7 @@ function WarehouseApp({
               (n) => t("api.quotaEtaHr", { n }),
             ),
           })}
-        </div>
-      ) : null}
-      {apiDock && apiBusy ? (
-        <BusyOverlay
-          blocking={false}
-          title={
-            fetchQueue.cancelling
-              ? t("api.cancelling")
-              : priceProgress?.kind === "photos" || fetchQueue.current?.kind === "photos"
-                ? t("stock.fetchPhotosBusy")
-                : priceProgress?.kind === "sku" || fetchQueue.current?.kind === "sku"
-                  ? fetchQueue.current?.kind === "sku"
-                    ? fetchQueue.current.label
-                    : t("stock.fetchMinifigSku")
-                  : t("api.busyPrices")
-          }
-          detail={
-            priceProgress && priceProgress.total > 0
-              ? t("api.progress", {
-                  sku: priceProgress.sku || "—",
-                  current: priceProgress.current,
-                  total: priceProgress.total,
-                })
-              : fetchQueue.current
-                ? fetchQueue.current.label
-                : t("api.waiting")
-          }
-          queueLabel={
-            fetchQueue.pending.length > 0
-              ? t("api.queue", { n: fetchQueue.pending.length })
-              : undefined
-          }
-          etaLabel={formatBusyEta(
-            apiBusyStarted.current,
-            priceProgress?.current,
-            priceProgress?.total,
-            apiNow,
-            (n) => t("api.eta", { n }),
-            t("api.etaWait"),
-          )}
-          current={priceProgress?.current}
-          total={priceProgress?.total}
-          cancelLabel={t("api.cancel")}
-          onCancel={() => {
-            void requestApiCancel();
-          }}
+          onClose={() => setQuotaHintHidden(true)}
         />
       ) : null}
       {dialog}
@@ -1318,17 +1273,21 @@ function NavGroup({
 function Dashboard({
   stats,
   statsError,
+  onClearStatsError,
   priceAlerts,
   priceRefreshing,
   windowsHidden,
   onOpenWishlist,
+  onOpenStock,
 }: {
   stats: DashboardStats | null;
   statsError: string | null;
+  onClearStatsError: () => void;
   priceAlerts: Product[];
   priceRefreshing: boolean;
   windowsHidden: boolean;
   onOpenWishlist: () => void;
+  onOpenStock: () => void;
 }) {
   const { t } = useI18n();
   const { format } = useMoney();
@@ -1338,6 +1297,12 @@ function Dashboard({
   const [profitLocationId, setProfitLocationId] = useState("");
   const [profitSpread, setProfitSpread] = useState<number | null>(null);
   const [profitPick, setProfitPick] = useState(false);
+  const [vatSale, setVatSale] = useState<{
+    before: number;
+    after: number;
+    beforeIds: number[];
+    afterIds: number[];
+  } | null>(null);
   useEffect(() => subscribeDisplayName(() => setDisplayName(loadDisplayName())), []);
   useEffect(() => {
     void fetchCustomerChart()
@@ -1355,6 +1320,25 @@ function Dashboard({
       .then((data) => setProfitSpread(data.unrealizedSpreadGrosze))
       .catch(() => setProfitSpread(null));
   }, [stats, profitLocationId]);
+  useEffect(() => {
+    void listInventory({ status: "IN_STOCK" })
+      .then((rows) => {
+        const beforeIds: number[] = [];
+        const afterIds: number[] = [];
+        for (const row of rows) {
+          if (!row.purchaseDate) continue;
+          if (halfYearPassed(row.purchaseDate)) afterIds.push(row.id);
+          else beforeIds.push(row.id);
+        }
+        setVatSale({
+          before: beforeIds.length,
+          after: afterIds.length,
+          beforeIds,
+          afterIds,
+        });
+      })
+      .catch(() => setVatSale(null));
+  }, [stats]);
   const cards: Array<{
     key: string;
     label: string;
@@ -1411,6 +1395,13 @@ function Dashboard({
       icon: <IconCheckCircle />,
       info: t("dash.realizedInfo"),
     },
+    {
+      key: "vat_free",
+      label: t("dash.vatFreeSale"),
+      value: "",
+      icon: <IconCheckCircle />,
+      info: t("dash.vatFreeInfo"),
+    },
   ];
 
   return (
@@ -1429,7 +1420,12 @@ function Dashboard({
         </div>
       </section>
       {statsError ? (
-        <p className="app-error mt-3">{t("dash.statsError", { error: statsError })}</p>
+        <StatusOk
+          className="mt-3"
+          tone="error"
+          text={t("dash.statsError", { error: statsError })}
+          onClose={onClearStatsError}
+        />
       ) : null}
       <div className="mt-6 flex flex-1 flex-col justify-center gap-6">
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
@@ -1452,21 +1448,53 @@ function Dashboard({
               ) : null}
             </div>
             {card.key === "unrealized" && profitPick ? (
-              <select
-                className="app-input mt-2"
-                aria-label={t("dash.profitWarehouse")}
-                value={profitLocationId}
-                onChange={(e) => setProfitLocationId(e.target.value)}
-              >
-                <option value="">{t("locations.allWarehouses")}</option>
-                {locations.map((location) => (
-                  <option key={location.id} value={location.id}>
-                    {locationLabel(location)}
-                  </option>
-                ))}
-              </select>
+              <div className="mt-2">
+                <PinnedSelect
+                  label={t("dash.profitWarehouse")}
+                  value={profitLocationId}
+                  onChange={setProfitLocationId}
+                  options={[
+                    { value: "", label: t("locations.allWarehouses") },
+                    ...locations.map((location) => ({
+                      value: String(location.id),
+                      label: locationLabel(location),
+                    })),
+                  ]}
+                />
+              </div>
             ) : null}
-            <p className="mt-2 text-2xl font-semibold tracking-tight">{card.value}</p>
+            {card.key === "vat_free" ? (
+              <div className="mt-2 flex gap-4">
+                {(["before", "after"] as VatSaleBucket[]).map((bucket) => {
+                  const count = vatSale ? vatSale[bucket] : null;
+                  const ids = vatSale ? (bucket === "before" ? vatSale.beforeIds : vatSale.afterIds) : [];
+                  return (
+                    <button
+                      key={bucket}
+                      type="button"
+                      className="text-left"
+                      disabled={!vatSale}
+                      onClick={() => {
+                        openVatSaleInstances({ bucket, ids });
+                        onOpenStock();
+                      }}
+                    >
+                      <span className="app-muted block text-xs">
+                        {bucket === "before" ? t("dash.vatFreeBefore") : t("dash.vatFreeAfter")}
+                      </span>
+                      <span
+                        className="text-2xl font-semibold tracking-tight"
+                        style={{ color: bucket === "before" ? "var(--danger)" : "var(--ok)" }}
+                      >
+                        {count == null ? "—" : String(count)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="mt-2 text-2xl font-semibold tracking-tight">{card.value}</p>
+            )}
           </article>
         ))}
       </div>
@@ -1474,7 +1502,6 @@ function Dashboard({
         <FinanceStats metrics={["revenue", "orders", "customers"]} />
         <section className="app-card p-4">
           <h3 className="mb-2 font-semibold tracking-tight">{t("charts.byCustomer")}</h3>
-          <p className="app-muted mb-2 text-xs">{t("charts.orders")}</p>
           <CustomerChartList rows={customers} />
         </section>
         <section className="app-card p-4">

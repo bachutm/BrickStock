@@ -1,6 +1,8 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
+import { FilterDrop } from "./FilterDrop";
+import { PinnedSelect } from "./PinnedSelect";
 
 export type FilterOption = {
   value: string;
@@ -22,6 +24,8 @@ type Props = {
   searchPlaceholder?: string;
   filters: FilterSection[];
   leading?: ReactNode;
+  pinnedAfter?: { id: string; node: ReactNode };
+  menu?: "sheet" | "dropdown";
 };
 
 type OpenPanel = "filters" | "sort" | null;
@@ -32,10 +36,16 @@ export function FilterToolbar({
   searchPlaceholder,
   filters,
   leading,
+  pinnedAfter,
+  menu = "dropdown",
 }: Props) {
   const { t } = useI18n();
   const resolvedPlaceholder = searchPlaceholder ?? t("filter.searchPlaceholder");
   const [open, setOpen] = useState<OpenPanel>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const filtersBtnRef = useRef<HTMLButtonElement>(null);
+  const sortBtnRef = useRef<HTMLButtonElement>(null);
+  const dropdown = menu === "dropdown";
 
   const sortSection = filters.find((f) => f.id === "sort") ?? null;
   const filterSections = useMemo(
@@ -72,7 +82,7 @@ export function FilterToolbar({
     t("common.sort");
 
   useEffect(() => {
-    if (open !== "filters") return;
+    if (open !== "filters" || dropdown) return;
     const next: Record<string, string> = {};
     for (const section of sheetSections) {
       next[section.id] = section.value;
@@ -83,18 +93,34 @@ export function FilterToolbar({
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open && !dropdown) return;
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(null);
+      if (event.key !== "Escape") return;
+      setOpen(null);
+      barRef.current?.querySelectorAll("details[open]").forEach((node) => {
+        (node as HTMLDetailsElement).open = false;
+      });
+    }
+    function onPointer(event: MouseEvent) {
+      if (open !== "sort" && !dropdown) return;
+      const node = event.target;
+      if (node instanceof Node && barRef.current?.contains(node)) return;
+      if (node instanceof Element && node.closest("[data-filter-drop]")) return;
+      setOpen(null);
+      barRef.current?.querySelectorAll("details[open]").forEach((node) => {
+        (node as HTMLDetailsElement).open = false;
+      });
     }
     document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onPointer);
     const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    if (open === "filters" && !dropdown) document.body.style.overflow = "hidden";
     return () => {
       document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onPointer);
       document.body.style.overflow = prev;
     };
-  }, [open]);
+  }, [open, dropdown]);
 
   function clearAll() {
     for (const section of filterSections) {
@@ -103,7 +129,7 @@ export function FilterToolbar({
   }
 
   return (
-    <div className="filter-bar">
+    <div className="filter-bar" ref={barRef}>
       <div className="filter-bar-row">
         {leading}
         <label className="filter-search">
@@ -129,49 +155,87 @@ export function FilterToolbar({
         </label>
 
         {pinnedSections.map((section) => (
-          <label key={section.id} className="filter-pinned">
-            <span className="filter-pinned-label">{section.label}</span>
-            <select
-              className="filter-pinned-select"
+          <Fragment key={section.id}>
+            <PinnedSelect
+              label={section.label}
               value={section.value}
-              onChange={(e) => section.onChange(e.target.value)}
-            >
-              {section.options.map((option) => (
-                <option key={`${option.value}-${option.label}`} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
+              options={section.options}
+              onChange={section.onChange}
+            />
+            {pinnedAfter?.id === section.id ? pinnedAfter.node : null}
+          </Fragment>
         ))}
 
         {sheetSections.length > 0 || sortSection ? (
           <div className="filter-actions">
             {sheetSections.length > 0 ? (
-              <button
-                type="button"
-                className={`filter-pill${activeCount > 0 ? " is-active" : ""}${open === "filters" ? " is-open" : ""}`}
-                aria-haspopup="dialog"
-                aria-expanded={open === "filters"}
-                onClick={() => setOpen((v) => (v === "filters" ? null : "filters"))}
-              >
-                <IconFilters />
-                <span>{t("common.filters")}</span>
-                {activeCount > 0 ? <span className="filter-badge">{activeCount}</span> : null}
-              </button>
+              <div className="filter-menu">
+                <button
+                  ref={filtersBtnRef}
+                  type="button"
+                  className={`filter-pill${activeCount > 0 ? " is-active" : ""}${open === "filters" ? " is-open" : ""}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={open === "filters"}
+                  onClick={() => setOpen((v) => (v === "filters" ? null : "filters"))}
+                >
+                  <IconFilters />
+                  <span>{t("common.filters")}</span>
+                  {activeCount > 0 ? <span className="filter-badge">{activeCount}</span> : null}
+                </button>
+                {dropdown ? (
+                  <FilterDrop
+                    open={open === "filters"}
+                    anchorRef={filtersBtnRef}
+                    role="dialog"
+                    label={t("common.filters")}
+                  >
+                    {sheetSections.map((section) => (
+                      <Section
+                        key={section.id}
+                        label={section.label}
+                        value={section.value}
+                        options={section.options}
+                        onPick={(value) => {
+                          section.onChange(value);
+                          setOpen(null);
+                        }}
+                      />
+                    ))}
+                  </FilterDrop>
+                ) : null}
+              </div>
             ) : null}
 
             {sortSection ? (
-              <button
-                type="button"
-                className={`filter-pill${open === "sort" ? " is-open" : ""}`}
-                aria-haspopup="dialog"
-                aria-expanded={open === "sort"}
-                onClick={() => setOpen((v) => (v === "sort" ? null : "sort"))}
-              >
-                <IconSort />
-                <span>{sortLabel}</span>
-              </button>
+              <div className="filter-menu">
+                <button
+                  ref={sortBtnRef}
+                  type="button"
+                  className={`filter-pill${open === "sort" ? " is-open" : ""}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={open === "sort"}
+                  onClick={() => setOpen((v) => (v === "sort" ? null : "sort"))}
+                >
+                  <IconSort />
+                  <span>{sortLabel}</span>
+                </button>
+                <FilterDrop
+                  open={open === "sort"}
+                  anchorRef={sortBtnRef}
+                  role="dialog"
+                  label={t("common.sort")}
+                >
+                  <Section
+                    label={t("common.sort")}
+                    value={sortSection.value}
+                    options={sortSection.options}
+                    onPick={(value) => {
+                      sortSection.onChange(value);
+                      setOpen(null);
+                    }}
+                  />
+                </FilterDrop>
+              </div>
             ) : null}
           </div>
         ) : null}
@@ -197,7 +261,7 @@ export function FilterToolbar({
         </div>
       ) : null}
 
-      {open === "filters"
+      {!dropdown && open === "filters"
         ? createPortal(
             <Sheet title={t("common.filters")} onClose={() => setOpen(null)}>
               <div className="filter-sheet-body">
@@ -247,24 +311,6 @@ export function FilterToolbar({
           )
         : null}
 
-      {open === "sort" && sortSection
-        ? createPortal(
-            <Sheet title={t("common.sort")} onClose={() => setOpen(null)}>
-              <div className="filter-sheet-body">
-                <Section
-                  label={t("common.sort")}
-                  value={sortSection.value}
-                  options={sortSection.options}
-                  onPick={(value) => {
-                    sortSection.onChange(value);
-                    setOpen(null);
-                  }}
-                />
-              </div>
-            </Sheet>,
-            document.getElementById("root") ?? document.body,
-          )
-        : null}
     </div>
   );
 }

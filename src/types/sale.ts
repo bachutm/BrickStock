@@ -14,6 +14,7 @@ export type CustomerView = {
   nip: string | null;
   notes: string | null;
   banned: boolean;
+  createdAt: string;
 };
 
 export type CustomerDraft = {

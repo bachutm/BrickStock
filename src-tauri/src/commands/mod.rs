@@ -203,12 +203,16 @@ pub fn open_data_location(
         "secrets" => std::path::PathBuf::from(&paths.secrets_dir),
         "backups" => std::path::PathBuf::from(&paths.backups_dir),
         "images" => std::path::PathBuf::from(&paths.catalog_images_dir),
+        "docs" => std::path::PathBuf::from(&paths.accounting_docs_dir),
         _ => {
             return Err(CommandError {
                 message: "Nieznana lokalizacja danych".into(),
             });
         }
     };
+    if kind.trim() == "docs" || kind.trim() == "images" {
+        let _ = std::fs::create_dir_all(&target);
+    }
     if !target.exists() {
         return Err(CommandError {
             message: format!("Brak ścieżki: {}", target.display()),
@@ -230,6 +234,29 @@ pub fn open_external_url(url: String) -> Result<(), CommandError> {
     }
     open::that(trimmed).map_err(|err| CommandError {
         message: format!("Nie udało się otworzyć przeglądarki: {err}"),
+    })?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn write_text_file(path: String, contents: String) -> Result<(), CommandError> {
+    let path = std::path::PathBuf::from(path.trim());
+    if !path.is_absolute() {
+        return Err(CommandError {
+            message: "Ścieżka zapisu musi być pełna".into(),
+        });
+    }
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    if !ext.eq_ignore_ascii_case("svg") {
+        return Err(CommandError {
+            message: "Można zapisać tylko plik SVG".into(),
+        });
+    }
+    std::fs::write(&path, contents).map_err(|err| CommandError {
+        message: format!("Nie udało się zapisać pliku: {err}"),
     })?;
     Ok(())
 }

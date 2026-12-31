@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { LOCALES, localeLabel, useI18n } from "../../i18n";
 import { open } from "@tauri-apps/plugin-dialog";
-import { relaunch } from "@tauri-apps/plugin-process";
 import { errorMessage } from "../../lib/api";
 import {
   applyDataPaths,
+  applyDataRoot,
   BACKUP_KEEP_OPTIONS,
   createLocalBackup,
   fetchDataPaths,
@@ -13,6 +13,10 @@ import {
   setCatalogImagesDir,
   type BackupKeep,
 } from "../../lib/backupApi";
+import { autoDataLayout } from "../../lib/dataRoot";
+import { DataPathsMode, type PathsMode } from "../settings/DataPathsMode";
+import { InfoHover } from "../../components/InfoHover";
+import { StatusOk } from "../../components/StatusOk";
 import { hasDisplayName, loadDisplayName, saveDisplayName } from "../../lib/displayName";
 import { createLocation, listLocations } from "../../lib/locationsApi";
 import { AccountsConnectSection } from "../settings/AccountsConnectSection";
@@ -114,6 +118,8 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
   const [secretsDir, setSecretsDir] = useState("");
   const [backupsDir, setBackupsDir] = useState("");
   const [catalogImagesDir, setCatalogImagesDirState] = useState("");
+  const [pathsMode, setPathsMode] = useState<PathsMode>("auto");
+  const [dataRoot, setDataRoot] = useState("");
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [secondCode, setSecondCode] = useState("");
@@ -227,7 +233,11 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
       setError(t("setup.nickRequired"));
       return;
     }
-    if (stepId === "paths" && (!dbDir.trim() || !secretsDir.trim() || !backupsDir.trim())) {
+    if (stepId === "paths" && pathsMode === "auto" && !dataRoot.trim()) {
+      setError(t("setup.pathsRootRequired"));
+      return;
+    }
+    if (stepId === "paths" && pathsMode === "manual" && (!dbDir.trim() || !secretsDir.trim() || !backupsDir.trim())) {
       setError(t("setup.pathsHint"));
       return;
     }
@@ -277,6 +287,11 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
     if (!nick.trim()) {
       setError(t("setup.nickRequired"));
       setStep(Math.max(0, flow.indexOf("who")));
+      return;
+    }
+    if (pathsMode === "auto" && !dataRoot.trim()) {
+      setError(t("setup.pathsRootRequired"));
+      setStep(Math.max(0, flow.indexOf("paths")));
       return;
     }
     if (!mainCode) {
@@ -364,14 +379,19 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
         }
         warehouseCreated.current = true;
       }
-      if (catalogImagesDir.trim()) {
-        await setCatalogImagesDir(catalogImagesDir.trim());
+      let applied;
+      if (pathsMode === "auto") {
+        applied = await applyDataRoot(dataRoot.trim());
+      } else {
+        if (catalogImagesDir.trim()) {
+          await setCatalogImagesDir(catalogImagesDir.trim());
+        }
+        applied = await applyDataPaths({
+          dbPath: joinDbFile(dbDir.trim()),
+          secretsDir: secretsDir.trim(),
+          backupsDir: backupsDir.trim(),
+        });
       }
-      const applied = await applyDataPaths({
-        dbPath: joinDbFile(dbDir.trim()),
-        secretsDir: secretsDir.trim(),
-        backupsDir: backupsDir.trim(),
-      });
       if (autoBackupNote && !applied.needsRelaunch) {
         try {
           await createLocalBackup();
@@ -382,7 +402,7 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
       }
       setError(null);
       if (applied.needsRelaunch) {
-        await relaunch();
+        window.location.reload();
         return;
       }
       onCreated();
@@ -439,7 +459,7 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
           </p>
           <h1 className="mt-2 text-xl font-semibold tracking-tight">{t("app.name")}</h1>
           <p className="app-muted mt-2 text-sm">{t("setup.startAsk")}</p>
-          {error ? <p className="app-error mt-3">{error}</p> : null}
+          <StatusOk className="mt-3" tone="error" text={error} onClose={() => setError(null)} />
           {startMode === "ask" ? (
             <div className="mt-5 flex flex-col gap-2">
               <button
@@ -461,7 +481,10 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
             <div className="mt-5 flex flex-col gap-3">
               <p className="app-muted text-sm">{t("setup.restoreHint")}</p>
               <label className="flex max-w-md flex-col gap-1">
-                <span className="app-muted">{t("profiles.passwordTitle")}</span>
+                <span className="inline-flex items-center gap-2 app-muted">
+                  {t("profiles.passwordTitle")}
+                  <InfoHover text={t("setup.restorePasswordHint")} />
+                </span>
                 <input
                   className="app-input"
                   type="password"
@@ -469,14 +492,17 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                   onChange={(event) => setRestorePassword(event.target.value)}
                 />
               </label>
-              <button
-                type="button"
-                className="app-btn app-btn-primary w-fit"
-                disabled={saving}
-                onClick={() => void restoreFromZip()}
-              >
-                {t("setup.restoreGo")}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="app-btn app-btn-primary w-fit"
+                  disabled={saving}
+                  onClick={() => void restoreFromZip()}
+                >
+                  {t("setup.restoreGo")}
+                </button>
+                <InfoHover text={t("setup.restoreFileHint")} />
+              </div>
               <button
                 type="button"
                 className="app-btn app-btn-secondary w-fit"
@@ -495,7 +521,14 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
   return (
     <div className="app-shell app-setup-gate">
       <form
-        onSubmit={finish}
+        onSubmit={(event) => {
+          if (step < STEPS - 1) {
+            event.preventDefault();
+            goNext();
+            return;
+          }
+          void finish(event);
+        }}
         className={`app-card app-setup-card p-6 ${stepId === "accounts" ? "is-accounts" : ""}`}
       >
         <div className="app-setup-body">
@@ -532,7 +565,7 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
         </ol>
 
         <div className="app-setup-scroll">
-        {error ? <p className="app-error">{error}</p> : null}
+        <StatusOk tone="error" text={error} onClose={() => setError(null)} />
 
         {stepId === "who" ? (
           <div className="mt-4 flex flex-col gap-3 text-sm">
@@ -587,7 +620,22 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
         {stepId === "paths" ? (
           <div className="mt-4 flex flex-col gap-3 text-sm">
             <p className="font-medium">{t("setup.paths")}</p>
-            <p className="app-muted">{t("setup.pathsHint")}</p>
+            <DataPathsMode
+              mode={pathsMode}
+              onMode={setPathsMode}
+              root={dataRoot}
+              onPickRoot={() =>
+                void pickFolder(dataRoot, (value) => {
+                  setDataRoot(value);
+                  const layout = autoDataLayout(value);
+                  setDbDir(layout.dbDir);
+                  setSecretsDir(layout.secretsDir);
+                  setBackupsDir(layout.backupsDir);
+                  setCatalogImagesDirState(layout.catalogImagesDir);
+                })
+              }
+            />
+            {pathsMode === "manual" ? (
             <div className="flex flex-col gap-3">
               {(
                 [
@@ -610,8 +658,12 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                 </div>
               ))}
             </div>
+            ) : null}
             <label className="flex max-w-md flex-col gap-1">
-              <span className="app-muted">{t("profiles.passwordTitle")}</span>
+              <span className="inline-flex items-center gap-2 app-muted">
+                {t("profiles.passwordTitle")}
+                <InfoHover text={t("setup.restorePasswordHint")} />
+              </span>
               <input
                 className="app-input"
                 type="password"
@@ -619,6 +671,7 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
                 onChange={(event) => setRestorePassword(event.target.value)}
               />
             </label>
+            <div className="flex items-center gap-2">
             <button
               type="button"
               className="app-btn app-btn-secondary w-fit"
@@ -655,6 +708,8 @@ export function FirstWarehouseGate({ themePref, onThemeChange, onCreated }: Prop
             >
               {t("setup.restoreDb")}
             </button>
+            <InfoHover text={t("setup.restoreFileHint")} />
+            </div>
           </div>
         ) : null}
 

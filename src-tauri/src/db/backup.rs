@@ -20,6 +20,7 @@ pub struct DataPaths {
     pub backups_dir: String,
     pub secrets_dir: String,
     pub catalog_images_dir: String,
+    pub accounting_docs_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,6 +83,7 @@ impl Database {
             backups_dir: backups_dir.display().to_string(),
             secrets_dir: self.secrets_dir().display().to_string(),
             catalog_images_dir: self.resolved_catalog_images_dir().display().to_string(),
+            accounting_docs_dir: self.resolved_accounting_docs_dir().display().to_string(),
         }
     }
 
@@ -119,14 +121,20 @@ impl Database {
 
         let db_changed = !same_path(&self.db_path(), &dest_db);
         if db_changed {
-            std::fs::copy(&self.db_path(), &dest_db)?;
-            for suffix in ["-wal", "-shm"] {
-                let src = PathBuf::from(format!("{}{suffix}", self.db_path().display()));
-                if src.exists() {
-                    let dest = PathBuf::from(format!("{}{suffix}", dest_db.display()));
-                    let _ = std::fs::copy(&src, dest);
-                }
+            if dest_db.exists() {
+                std::fs::remove_file(&dest_db)?;
             }
+            // Po resecie plik mógł zniknąć z dysku, a połączenie nadal trzyma bazę.
+            self.with_live_conn(|_, conn| {
+                let conn = conn.lock().expect("mutex bazy zatruty");
+                let mut dst = Connection::open(&dest_db)?;
+                let backup = Backup::new(&conn, &mut dst)
+                    .map_err(|err| DbError::Business(format!("backup: {err}")))?;
+                backup
+                    .run_to_completion(100, std::time::Duration::from_millis(10), None)
+                    .map_err(|err| DbError::Business(format!("backup: {err}")))?;
+                Ok(())
+            })?;
             if let Some(dest_parent) = dest_db.parent() {
                 let src_images = self.resolved_catalog_images_dir();
                 copy_dir(&src_images, &dest_parent.join("catalog-images"))?;
@@ -181,6 +189,52 @@ impl Database {
         })
     }
 
+    pub fn apply_data_root(
+        &self,
+        config_dir: &Path,
+        root: &str,
+    ) -> Result<ApplyPathsResult, DbError> {
+        let root = PathBuf::from(root.trim());
+        if root.as_os_str().is_empty() {
+            return Err(DbError::Business("Wybierz folder na dane".into()));
+        }
+        std::fs::create_dir_all(&root)?;
+        let dest_db = root.join("baza").join("warehouse.sqlite");
+        let dest_secrets = root.join("klucz");
+        let dest_backups = root.join("kopie");
+        let dest_images = root.join("grafiki");
+        let dest_docs = root.join("dokumenty");
+        let src_images = self.resolved_catalog_images_dir();
+        let src_docs = self.resolved_accounting_docs_dir();
+        let src_backups = self.resolved_backups_dir()?;
+        let result = self.apply_data_paths(
+            config_dir,
+            dest_db.to_str().unwrap_or(""),
+            dest_secrets.to_str().unwrap_or(""),
+            dest_backups.to_str().unwrap_or(""),
+        )?;
+        if src_images != dest_images {
+            copy_dir(&src_images, &dest_images)?;
+        }
+        if src_docs != dest_docs {
+            copy_dir(&src_docs, &dest_docs)?;
+        }
+        if src_backups != dest_backups {
+            copy_dir(&src_backups, &dest_backups)?;
+        }
+        std::fs::create_dir_all(&dest_images)?;
+        std::fs::create_dir_all(&dest_docs)?;
+        if result.needs_relaunch {
+            let opened = Database::open_with_layout(&result.db_path, &result.secrets_dir, &result.backups_dir)?;
+            opened.set_catalog_images_dir(dest_images.to_str())?;
+            opened.set_accounting_docs_dir(dest_docs.to_str())?;
+        } else {
+            self.set_catalog_images_dir(dest_images.to_str())?;
+            self.set_accounting_docs_dir(dest_docs.to_str())?;
+        }
+        Ok(result)
+    }
+
     /// Ścieżki wracają na domyślne. Plik bazy, sidecary i account.key kasuje następny start.
     pub fn reset_locations_to_defaults(
         &self,
@@ -209,10 +263,10 @@ impl Database {
         if !crate::db::profiles::index_exists(config_dir) {
             files.extend(crate::db::layout::db_sidecars(&dest_db));
             files.push(PathBuf::from(&defaults.secrets_dir).join("account.key"));
-            crate::db::layout::save(config_dir, &defaults)?;
             std::fs::create_dir_all(&defaults.secrets_dir)?;
             std::fs::create_dir_all(&defaults.backups_dir)?;
         }
+        crate::db::layout::save(config_dir, &defaults)?;
         crate::db::layout::schedule_reset_deletes(config_dir, &files)?;
         Ok(())
     }
@@ -689,7 +743,7 @@ pub fn list_app_files(
     push_tree(&mut files, &db.secrets_dir());
     push_tree(&mut files, &db.resolved_backups_dir()?);
     push_tree(&mut files, &db.resolved_catalog_images_dir());
-    push_tree(&mut files, &db.accounting_docs_dir());
+    push_tree(&mut files, &db.resolved_accounting_docs_dir());
     push_tree(&mut files, &config_dir.join("profile-avatars"));
     for name in [
         "profiles.json",
@@ -962,11 +1016,14 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 fn timestamp_slug() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
-    format!("{secs}")
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{secs}-{}-{seq}", std::process::id())
 }
 
 #[cfg(test)]
@@ -1226,5 +1283,88 @@ mod tests {
         let shell = Database::closed();
         shell.replace_with(opened).unwrap();
         shell.create_local_backup().unwrap();
+    }
+
+    #[test]
+    fn apply_data_paths_copies_even_if_source_file_was_unlinked() {
+        let dir = tempdir().unwrap();
+        let src_dir = dir.path().join("old");
+        let dest_dir = dir.path().join("new");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let src_db = src_dir.join("warehouse.sqlite");
+        let db = Database::open_with_layout(
+            &src_db,
+            src_dir.join("secrets"),
+            src_dir.join("backups"),
+        )
+        .unwrap();
+        db.with_conn(|conn| {
+            conn.execute("CREATE TABLE IF NOT EXISTS reset_probe (id INTEGER)", [])?;
+            conn.execute("INSERT INTO reset_probe (id) VALUES (7)", [])?;
+            Ok(())
+        })
+        .unwrap();
+        db.with_conn(|conn| {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(())
+        })
+        .unwrap();
+        std::fs::remove_file(&src_db).unwrap();
+        let dest_db = dest_dir.join("warehouse.sqlite");
+        let result = db
+            .apply_data_paths(
+                dir.path(),
+                dest_db.to_str().unwrap(),
+                dest_dir.join("secrets").to_str().unwrap(),
+                dest_dir.join("backups").to_str().unwrap(),
+            )
+            .unwrap();
+        assert!(result.needs_relaunch);
+        assert!(dest_db.is_file());
+        let copied = Connection::open(&dest_db).unwrap();
+        let value: i64 = copied
+            .query_row("SELECT id FROM reset_probe", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, 7);
+    }
+
+    #[test]
+    fn apply_data_root_creates_named_subfolders() {
+        let dir = tempdir().unwrap();
+        let src_dir = dir.path().join("old");
+        let root = dir.path().join("magazyn");
+        std::fs::create_dir_all(src_dir.join("catalog-images")).unwrap();
+        std::fs::create_dir_all(src_dir.join("accounting-docs")).unwrap();
+        std::fs::create_dir_all(src_dir.join("backups")).unwrap();
+        std::fs::write(src_dir.join("catalog-images").join("sku.jpg"), b"img").unwrap();
+        std::fs::write(src_dir.join("accounting-docs").join("fv.lw1"), b"doc").unwrap();
+        std::fs::write(src_dir.join("backups").join("warehouse-1.sqlite"), b"bak").unwrap();
+        let src_db = src_dir.join("warehouse.sqlite");
+        let db = Database::open_with_layout(
+            &src_db,
+            src_dir.join("secrets"),
+            src_dir.join("backups"),
+        )
+        .unwrap();
+        db.apply_data_root(dir.path(), root.to_str().unwrap()).unwrap();
+        assert!(root.join("baza").join("warehouse.sqlite").is_file());
+        assert!(root.join("klucz").is_dir());
+        assert!(root.join("kopie").join("warehouse-1.sqlite").is_file());
+        assert!(root.join("grafiki").join("sku.jpg").is_file());
+        assert!(root.join("dokumenty").join("fv.lw1").is_file());
+        let opened = Database::open_with_layout(
+            root.join("baza").join("warehouse.sqlite"),
+            root.join("klucz"),
+            root.join("kopie"),
+        )
+        .unwrap();
+        assert_eq!(
+            opened.resolved_catalog_images_dir(),
+            root.join("grafiki")
+        );
+        assert_eq!(
+            opened.resolved_accounting_docs_dir(),
+            root.join("dokumenty")
+        );
     }
 }

@@ -1,6 +1,12 @@
+import { save } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import QRCode from "qrcode";
+import { InfoHover } from "./InfoHover";
+import { StatusOk } from "./StatusOk";
 import { useI18n } from "../i18n";
+import { invoke } from "@tauri-apps/api/core";
+import { errorMessage } from "../lib/api";
 import { code39Encodable, code39Svg } from "../lib/code39";
 
 type Props = {
@@ -9,9 +15,14 @@ type Props = {
   name?: string;
 };
 
+type CodeKind = "qr" | "barcode";
+
 export function ItemCodes({ instanceNumber, sku, name }: Props) {
   const { t } = useI18n();
   const [qr, setQr] = useState<string | null>(null);
+  const [open, setOpen] = useState<CodeKind | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const payload = `LW:${instanceNumber}:${sku}`;
   const barcode = code39Encodable(instanceNumber) ? code39Svg(instanceNumber) : null;
 
@@ -34,17 +45,18 @@ export function ItemCodes({ instanceNumber, sku, name }: Props) {
     };
   }, [payload]);
 
-  function onPrint(which: "qr" | "barcode") {
+  function svgFor(which: CodeKind): string | null {
+    return which === "qr" ? qr : barcode;
+  }
+
+  function onPrint(which: CodeKind) {
     const title = name?.trim() || instanceNumber;
+    const svg = svgFor(which);
+    if (!svg) return;
     const figure =
       which === "qr"
-        ? qr
-          ? `<figure>${qr}<figcaption>${escapeHtml(t("item.qrcode"))}</figcaption></figure>`
-          : ""
-        : barcode
-          ? `<figure>${barcode}<figcaption>${escapeHtml(instanceNumber)}</figcaption></figure>`
-          : "";
-    if (!figure) return;
+        ? `<figure>${svg}<figcaption>${escapeHtml(t("item.qrcode"))}</figcaption></figure>`
+        : `<figure>${svg}<figcaption>${escapeHtml(instanceNumber)}</figcaption></figure>`;
     const iframe = document.createElement("iframe");
     iframe.setAttribute("aria-hidden", "true");
     iframe.style.position = "fixed";
@@ -79,57 +91,123 @@ export function ItemCodes({ instanceNumber, sku, name }: Props) {
     window.setTimeout(() => iframe.remove(), 1500);
   }
 
+  async function onDownload(which: CodeKind) {
+    const svg = svgFor(which);
+    if (!svg) return;
+    const path = await save({
+      defaultPath: `${instanceNumber}-${which}.svg`,
+      filters: [{ name: "SVG", extensions: ["svg"] }],
+    });
+    if (!path || Array.isArray(path)) return;
+    try {
+      await invoke("write_text_file", { path, contents: svg });
+      setNotice(t("item.downloadCodeOk"));
+      setError(null);
+    } catch (err) {
+      setError(errorMessage(err));
+      setNotice(null);
+    }
+  }
+
+  const previewSvg = open ? svgFor(open) : null;
+
   return (
     <section>
-      <div className="flex items-center justify-between gap-3">
-        <h4 className="font-semibold tracking-tight">{t("item.codes")}</h4>
-        <div className="flex flex-wrap gap-3">
-          {qr ? (
-            <button
-              type="button"
-              className="text-[var(--accent)] hover:underline"
-              onClick={() => onPrint("qr")}
-            >
-              {t("item.printQr")}
-            </button>
-          ) : null}
-          {barcode ? (
-            <button
-              type="button"
-              className="text-[var(--accent)] hover:underline"
-              onClick={() => onPrint("barcode")}
-            >
-              {t("item.printBarcode")}
-            </button>
-          ) : null}
-        </div>
-      </div>
-      <p className="app-muted mt-1 text-sm">{t("item.codesHint")}</p>
+      <h4 className="inline-flex items-center gap-1.5 font-semibold tracking-tight">
+        {t("item.codes")}
+        <InfoHover text={t("item.codesHint")} />
+      </h4>
       <div className="mt-3 flex flex-wrap gap-4">
         {qr ? (
-          <figure className="rounded-xl border border-[var(--border)] bg-white p-3 text-center text-black">
+          <button
+            type="button"
+            className="rounded-xl border border-[var(--border)] bg-white p-3 text-center text-black"
+            onClick={() => setOpen("qr")}
+            aria-label={t("item.enlargeCode")}
+          >
             <div
               className="mx-auto h-32 w-32 [&>svg]:h-full [&>svg]:w-full"
               dangerouslySetInnerHTML={{ __html: qr }}
             />
-            <figcaption className="app-muted mt-1 text-xs">{t("item.qrcode")}</figcaption>
-          </figure>
+            <span className="app-muted mt-1 block text-xs">{t("item.qrcode")}</span>
+          </button>
         ) : null}
         {barcode ? (
-          <figure className="rounded-xl border border-[var(--border)] bg-white p-3 text-center text-black">
+          <button
+            type="button"
+            className="rounded-xl border border-[var(--border)] bg-white p-3 text-center text-black"
+            onClick={() => setOpen("barcode")}
+            aria-label={t("item.enlargeCode")}
+          >
             <div
               className="flex justify-center overflow-x-auto"
               dangerouslySetInnerHTML={{ __html: barcode }}
             />
-            <figcaption className="mt-1 font-mono text-xs tracking-widest">
-              {instanceNumber}
-            </figcaption>
-            <figcaption className="app-muted text-xs">{t("item.barcode")}</figcaption>
-          </figure>
+            <span className="mt-1 block font-mono text-xs tracking-widest">{instanceNumber}</span>
+            <span className="app-muted block text-xs">{t("item.barcode")}</span>
+          </button>
         ) : (
           <p className="app-muted text-sm">{t("item.barcodeSkip")}</p>
         )}
       </div>
+      {open && previewSvg
+        ? createPortal(
+            <div
+              className="confirm-root"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) setOpen(null);
+              }}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={open === "qr" ? t("item.qrcode") : t("item.barcode")}
+                className="confirm-dialog item-code-preview"
+                onMouseDown={(event) => event.stopPropagation()}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <h3 className="font-semibold tracking-tight">
+                    {open === "qr" ? t("item.qrcode") : t("item.barcode")}
+                  </h3>
+                  <button
+                    type="button"
+                    className="app-ok-close"
+                    aria-label={t("common.close")}
+                    onClick={() => setOpen(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+                <StatusOk tone="error" text={error} onClose={() => setError(null)} />
+                <StatusOk text={notice} onClose={() => setNotice(null)} />
+                <div
+                  className="item-code-preview-svg"
+                  dangerouslySetInnerHTML={{ __html: previewSvg }}
+                />
+                <p className="app-muted text-center text-sm">
+                  {instanceNumber} · {sku}
+                </p>
+                <div className="mt-3 flex flex-wrap justify-center gap-2">
+                  <button
+                    type="button"
+                    className="app-btn app-btn-secondary"
+                    onClick={() => void onDownload(open)}
+                  >
+                    {t("item.downloadCode")}
+                  </button>
+                  <button
+                    type="button"
+                    className="app-btn app-btn-primary"
+                    onClick={() => onPrint(open)}
+                  >
+                    {open === "qr" ? t("item.printQr") : t("item.printBarcode")}
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </section>
   );
 }

@@ -5,7 +5,9 @@ export async function fetchDataPaths(): Promise<DataPaths> {
   return invoke<DataPaths>("data_paths");
 }
 
-export async function openDataLocation(kind: "db" | "secrets" | "backups" | "images"): Promise<void> {
+export async function openDataLocation(
+  kind: "db" | "secrets" | "backups" | "images" | "docs",
+): Promise<void> {
   return invoke<void>("open_data_location", { kind });
 }
 
@@ -67,8 +69,16 @@ export async function applyDataPaths(input: {
   return invoke<ApplyPathsResult>("apply_data_paths", input);
 }
 
+export async function applyDataRoot(root: string): Promise<ApplyPathsResult> {
+  return invoke<ApplyPathsResult>("apply_data_root", { root });
+}
+
 export async function setCatalogImagesDir(path: string): Promise<string> {
   return invoke<string>("set_catalog_images_dir", { path });
+}
+
+export async function setAccountingDocsDir(path: string): Promise<string> {
+  return invoke<string>("set_accounting_docs_dir", { path });
 }
 
 export const BACKUP_KEEP_OPTIONS = [0, 3, 5, 7, 14, 30] as const;

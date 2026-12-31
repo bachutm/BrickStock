@@ -125,6 +125,11 @@ export function stampsFromRows(
   return out;
 }
 
+export function oldestPriceStamp(stamps: StoredPriceStamp[]): StoredPriceStamp | null {
+  if (stamps.length === 0) return null;
+  return stamps.reduce((best, row) => (row.at < best.at ? row : best));
+}
+
 export function mergePriceStamps(
   stored: StoredPriceStamp[],
   fromRows: StoredPriceStamp[],

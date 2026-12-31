@@ -7,6 +7,7 @@ import { errorMessage } from "../../lib/api";
 import { useDataReload } from "../../lib/dataEvents";
 import { getInventoryItem, listInventory } from "../../lib/inventoryApi";
 import { InfoHover } from "../../components/InfoHover";
+import { PinnedSelect } from "../../components/PinnedSelect";
 import { StatusOk } from "../../components/StatusOk";
 import { ItemDetailModal } from "../stock/ItemDetailModal";
 import { useMoney } from "../../lib/CurrencyProvider";
@@ -359,7 +360,7 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
   return (
     <div className="flex flex-col gap-6">
       {dialog}
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <StatusOk text={message} onClose={() => setMessage(null)} />
 
       <div className="app-table-wrap">
@@ -464,41 +465,40 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
         className="border-t border-[var(--border)] p-4"
       >
         <div className="move-wh-row">
-          <span className="text-sm">{t("field.sourceWarehouse")}</span>
-          <select
-            className={`${inputClass} min-w-[12rem]`}
+          <PinnedSelect
+            label={t("field.sourceWarehouse")}
             value={moveSourceId}
-            onChange={(e) => {
-              const next = e.target.value;
+            onChange={(next) => {
               setMoveSourceId(next);
               setMoveRows(blankMoveRows());
               if (next && next === moveTargetId) setMoveTargetId("");
             }}
-          >
-            <option value="">{t("common.select")}</option>
-            {locations.map((location) => (
-              <option key={location.id} value={location.id}>
-                {location.kind === "PROMO"
-                  ? `${locationLabel(location)} (${t("locations.promoBadge")})`
-                  : locationLabel(location)}
-              </option>
-            ))}
-          </select>
-          <span className="text-sm">{t("field.targetWarehouse")}</span>
-          <select
-            className={`${inputClass} min-w-[12rem]`}
+            options={[
+              { value: "", label: t("common.select") },
+              ...locations.map((location) => ({
+                value: String(location.id),
+                label:
+                  location.kind === "PROMO"
+                    ? `${locationLabel(location)} (${t("locations.promoBadge")})`
+                    : locationLabel(location),
+              })),
+            ]}
+          />
+          <PinnedSelect
+            label={t("field.targetWarehouse")}
             value={moveTargetId}
-            onChange={(e) => setMoveTargetId(e.target.value)}
-          >
-            <option value="">{t("common.select")}</option>
-            {locations.map((location) => (
-              <option key={location.id} value={location.id}>
-                {location.kind === "PROMO"
-                  ? `${locationLabel(location)} (${t("locations.promoBadge")})`
-                  : locationLabel(location)}
-              </option>
-            ))}
-          </select>
+            onChange={setMoveTargetId}
+            options={[
+              { value: "", label: t("common.select") },
+              ...locations.map((location) => ({
+                value: String(location.id),
+                label:
+                  location.kind === "PROMO"
+                    ? `${locationLabel(location)} (${t("locations.promoBadge")})`
+                    : locationLabel(location),
+              })),
+            ]}
+          />
           <InfoHover text={t("locations.moveHint")} />
         </div>
         <div className="mt-3 overflow-auto">
@@ -742,9 +742,10 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
           ? t("locations.new")
           : t("locations.renameTitle", { id: editingId })}
       </summary>
+      <div className="grid border-t border-[var(--border)] md:grid-cols-2">
       <form
         onSubmit={onSubmit}
-        className="grid gap-3 border-t border-[var(--border)] p-4 md:grid-cols-2"
+        className="grid gap-3 p-4 md:grid-cols-2"
       >
         <Field label={t("field.warehouseNumber")}>
           <input
@@ -819,8 +820,7 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
           ) : null}
         </div>
       </form>
-      {locations.some((row) => row.kind === "PROMO") || promo ? (
-        <div className="space-y-3 border-t border-[var(--border)] p-4">
+        <div className="space-y-3 border-t border-[var(--border)] p-4 md:border-l md:border-t-0">
           <div>
             <p className="font-medium">{t("type.customTitle")}</p>
             <p className="app-muted mt-1 text-sm">{t("type.customHint")}</p>
@@ -830,7 +830,9 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
             className="flex flex-wrap items-end gap-2"
           >
             <label className="flex min-w-[12rem] flex-1 flex-col gap-1 text-sm">
-              <span className="app-muted">{t("type.customName")}</span>
+              <span className="app-muted">
+                {t("type.customName")} <InfoHover text={t("type.customNameHint")} />
+              </span>
               <input
                 className={inputClass}
                 value={customTypeName}
@@ -879,7 +881,7 @@ export function LocationsPage({ active = true }: { active?: boolean }) {
             </div>
           )}
         </div>
-      ) : null}
+      </div>
       </details>
 
       {selected ? (

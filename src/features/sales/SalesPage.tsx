@@ -702,7 +702,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
   return (
     <div className="flex flex-col gap-6">
       {dialog}
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <StatusOk text={message} onClose={() => setMessage(null)} />
 
       <div className="app-card overflow-hidden">
@@ -1061,7 +1061,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
               className="app-input"
               value={draft.channel}
               onChange={(e) => setDraft({ ...draft, channel: e.target.value })}
-              placeholder="Allegro / OLX / prywatnie"
+              placeholder={t("sales.channelPlaceholder")}
             />
           )}
         </Field>
@@ -1070,7 +1070,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             className="app-input"
             value={draft.payment}
             onChange={(e) => setDraft({ ...draft, payment: e.target.value })}
-            placeholder="przelew / pobranie / gotówka"
+            placeholder={t("sales.paymentPlaceholder")}
           />
         </Field>
         <Field label={t("field.shippingMethod")}>
@@ -1078,7 +1078,7 @@ export function SalesPage({ active = true }: { active?: boolean }) {
             className="app-input"
             value={draft.shippingMethod}
             onChange={(e) => setDraft({ ...draft, shippingMethod: e.target.value })}
-            placeholder="InPost / odbiór / kurier"
+            placeholder={t("sales.shippingPlaceholder")}
           />
         </Field>
         <Field label={field("field.commission")}>

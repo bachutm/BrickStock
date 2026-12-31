@@ -1,4 +1,4 @@
-use crate::commands::CommandError;
+use crate::commands::{spawn_cmd, CommandError};
 use crate::db::profiles::{self, ProfileSummary};
 use crate::db::Database;
 use std::sync::Mutex;
@@ -278,13 +278,30 @@ pub fn set_profile_avatar(
 }
 
 #[tauri::command]
-pub fn set_profile_avatar_file(
+pub async fn set_profile_avatar_file(
     app: AppHandle,
     id: String,
     path: String,
 ) -> Result<ProfileSummary, CommandError> {
     let (config_dir, _) = dirs(&app)?;
-    profiles::set_avatar_file(&config_dir, &id, std::path::Path::new(&path)).map_err(CommandError::from)
+    spawn_cmd(move || {
+        profiles::set_avatar_file(&config_dir, &id, std::path::Path::new(&path))
+            .map_err(CommandError::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn read_profile_avatar(
+    app: AppHandle,
+    path: String,
+) -> Result<profiles::AvatarPreview, CommandError> {
+    let (config_dir, _) = dirs(&app)?;
+    spawn_cmd(move || {
+        profiles::read_avatar_preview(&config_dir, std::path::Path::new(&path))
+            .map_err(CommandError::from)
+    })
+    .await
 }
 
 #[tauri::command]

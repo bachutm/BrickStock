@@ -290,11 +290,61 @@ impl Database {
         })
     }
 
-    pub fn accounting_docs_dir(&self) -> PathBuf {
+    pub fn default_accounting_docs_dir(&self) -> PathBuf {
         self.db_path()
             .parent()
             .map(|parent| parent.join("accounting-docs"))
             .unwrap_or_else(|| PathBuf::from("accounting-docs"))
+    }
+
+    pub fn accounting_docs_dir(&self) -> PathBuf {
+        self.resolved_accounting_docs_dir()
+    }
+
+    pub fn resolved_accounting_docs_dir(&self) -> PathBuf {
+        let custom = self
+            .with_conn(|conn| {
+                crate::db::settings::get_setting(conn, crate::db::settings::ACCOUNTING_DOCS_DIR_KEY)
+            })
+            .ok()
+            .flatten();
+        match custom {
+            Some(path) if !path.trim().is_empty() => PathBuf::from(path.trim()),
+            _ => self.default_accounting_docs_dir(),
+        }
+    }
+
+    pub fn set_accounting_docs_dir(&self, path: Option<&str>) -> Result<PathBuf, DbError> {
+        let dir = match path.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(raw) => {
+                let dir = PathBuf::from(raw);
+                std::fs::create_dir_all(&dir)?;
+                self.with_conn(|conn| {
+                    crate::db::settings::set_setting(
+                        conn,
+                        crate::db::settings::ACCOUNTING_DOCS_DIR_KEY,
+                        &dir.display().to_string(),
+                    )
+                })?;
+                dir
+            }
+            None => {
+                self.with_conn(|conn| {
+                    crate::db::settings::delete_setting(
+                        conn,
+                        crate::db::settings::ACCOUNTING_DOCS_DIR_KEY,
+                    )
+                })?;
+                self.default_accounting_docs_dir()
+            }
+        };
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        Ok(dir)
     }
 
     pub fn default_catalog_images_dir(&self) -> PathBuf {

@@ -3,23 +3,30 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { SkuLink } from "../../components/SkuLink";
+import { PurchaseDocMark } from "../../components/PurchaseDocMark";
 import { StatusOk } from "../../components/StatusOk";
 import { type MessageKey, useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { ConditionSelect } from "../../components/ConditionSelect";
 import { conditionDisplay, formatCondition, parseCondition } from "../../lib/condition";
-import { formatDate } from "../../lib/date";
+import { formatDate, halfYearPassed, vatFreeSaleDate } from "../../lib/date";
 import {
   addInventoryPhoto,
   deleteInventoryPhoto,
   getInventoryItem,
   getInventoryPhoto,
+  listInventory,
   listInventoryPhotos,
   readCatalogImage,
   updateInventoryItem,
   type CatalogImage,
 } from "../../lib/inventoryApi";
-import { fetchCatalogPhotosForSkus } from "../../lib/settingsApi";
+import { getPurchase } from "../../lib/purchasesApi";
+import {
+  fetchCatalogPhotosForSkus,
+  lookupCatalogPriceGuides,
+  type CatalogPriceSource,
+} from "../../lib/settingsApi";
 import {
   addAccountingDoc,
   deleteAccountingDoc,
@@ -34,7 +41,6 @@ import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
 import type { Location } from "../../types/location";
 import { ItemCodes } from "../../components/ItemCodes";
-import { PriceHistoryPanel } from "../valuation/PriceHistoryPanel";
 import { listStockMovements } from "../../lib/reportsApi";
 import type {
   InventoryItem,
@@ -66,6 +72,9 @@ export function ItemDetailModal({
   const [previews, setPreviews] = useState<Record<number, InventoryPhotoData>>({});
   const [skuImage, setSkuImage] = useState<CatalogImage | null>(null);
   const [purchaseDocs, setPurchaseDocs] = useState<AccountingDocRow[]>([]);
+  const [fromSetSku, setFromSetSku] = useState<string | null>(null);
+  const [fromSetQty, setFromSetQty] = useState<number | null>(null);
+  const [fromReceipt, setFromReceipt] = useState<string | null>(null);
   const [previewIdx, setPreviewIdx] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -83,6 +92,13 @@ export function ItemDetailModal({
   const [status, setStatus] = useState<InventoryStatus>("IN_STOCK");
   const [notes, setNotes] = useState("");
   const [receivedFree, setReceivedFree] = useState(false);
+  const [photosOpen, setPhotosOpen] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [guidesOpen, setGuidesOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [guides, setGuides] = useState<CatalogPriceSource[] | null>(null);
+  const [guidesBusy, setGuidesBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -103,6 +119,32 @@ export function ItemDetailModal({
             (item.purchaseId != null && row.purchaseId === item.purchaseId),
         ),
       );
+      const purchase =
+        item.purchaseId != null ? await getPurchase(item.purchaseId).catch(() => null) : null;
+      const sourceNote = (item.notes ?? purchase?.purchase.notes ?? "").trim();
+      const setSku = sourceNote.match(/^Z zestawu\s+(.+)$/i)?.[1]?.trim() ?? null;
+      setFromSetSku(setSku);
+      if (setSku) {
+        const siblings = await listInventory({ query: item.productSku, status: "IN_STOCK" });
+        setFromSetQty(
+          siblings.filter((row) => {
+            if (row.productSku.toLowerCase() !== item.productSku.toLowerCase()) return false;
+            if (item.purchaseId != null && row.purchaseId === item.purchaseId) return true;
+            return (row.notes ?? "").trim() === sourceNote;
+          }).length,
+        );
+      } else {
+        setFromSetQty(null);
+      }
+      if (item.purchaseId != null) {
+        setFromReceipt(
+          purchase
+            ? purchase.purchase.orderNumber?.trim() || String(purchase.purchase.id)
+            : String(item.purchaseId),
+        );
+      } else {
+        setFromReceipt(null);
+      }
       setPreviewIdx(0);
       if (photoRows.length > 0) {
         const loaded: Record<number, InventoryPhotoData> = {};
@@ -121,13 +163,37 @@ export function ItemDetailModal({
     } finally {
       setLoading(false);
     }
-  }, [item.id, item.purchaseId]);
+  }, [item.id, item.purchaseId, item.notes, item.productSku]);
 
   useEffect(() => {
     setCurrent(item);
     setEditing(false);
     setNotice(null);
+    setPhotosOpen(false);
+    setDocsOpen(false);
+    setHistoryOpen(false);
   }, [item]);
+
+  useEffect(() => {
+    let alive = true;
+    setGuides(null);
+    setGuidesBusy(true);
+    lookupCatalogPriceGuides(current.productSku, current.productType, current.conditionLabel)
+      .then((data) => {
+        if (!alive) return;
+        setGuides(data.sources);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setGuides([]);
+      })
+      .finally(() => {
+        if (alive) setGuidesBusy(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [current.productSku, current.productType, current.conditionLabel]);
 
   useEffect(() => {
     void load();
@@ -143,7 +209,7 @@ export function ItemDetailModal({
         parseCondition(current.conditionLabel).completeness,
       ) || current.conditionLabel || "",
     );
-    setMarket(format(current.marketValueGrosze));
+    setMarket(current.marketValueGrosze > 0 ? format(current.marketValueGrosze) : "");
     setLocationId(current.locationId ? String(current.locationId) : "");
     setStatus(current.status === "RESERVED" ? "RESERVED" : "IN_STOCK");
     setNotes(current.notes ?? "");
@@ -158,7 +224,7 @@ export function ItemDetailModal({
   async function onSaveEdit(event: FormEvent) {
     event.preventDefault();
     const price = parse(purchasePrice);
-    const marketValue = parse(market);
+    const marketValue = market.trim() ? parse(market) : 0;
     if (typeof price === "string") {
       setError(t(price as MessageKey));
       return;
@@ -229,6 +295,7 @@ export function ItemDetailModal({
       }
       await load();
       onChanged?.();
+      setPhotosOpen(true);
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -275,17 +342,25 @@ export function ItemDetailModal({
         className="confirm-dialog item-detail-dialog"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="receipt-preview-product">
-          <div className="flex items-start justify-between gap-3">
-            <h3 id="item-detail-title" className="font-semibold tracking-tight">
-              {current.instanceNumber || "—"}
-            </h3>
-            <button type="button" className="app-muted hover:underline" onClick={onClose}>
-              {t("common.close")}
-            </button>
-          </div>
+        <div className="item-detail-head">
+          <h3 id="item-detail-title" className="font-semibold tracking-tight">
+            {current.instanceNumber || "—"}
+            <PurchaseDocMark show={purchaseDocs.length > 0} />
+          </h3>
+          <button
+            type="button"
+            className="app-ok-close"
+            aria-label={t("common.close")}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="item-detail-body">
+        <div className="item-detail-visual">
           <img
-            className="receipt-preview-photo"
+            className="item-detail-photo"
             alt=""
             src={
               skuImage
@@ -293,16 +368,56 @@ export function ItemDetailModal({
                 : (fileSrc(current.productImagePath) ?? THUMB_PLACEHOLDER)
             }
           />
-          <p className="text-lg font-semibold">{current.productName}</p>
+          <ItemCodes
+            instanceNumber={current.instanceNumber}
+            sku={current.productSku}
+            name={current.productName}
+          />
+          <FoldSection
+            title={t("field.notes")}
+            open={notesOpen}
+            onToggle={() => setNotesOpen((value) => !value)}
+          >
+            <p className="text-sm">{current.notes?.trim() ? current.notes : "—"}</p>
+          </FoldSection>
+        </div>
+
+        <div className="item-detail-data">
+          <StatusOk tone="error" text={error} onClose={() => setError(null)} />
+          <StatusOk text={notice} onClose={() => setNotice(null)} />
+          <div className="flex items-center gap-2">
+            <p className="text-lg font-semibold">{current.productName}</p>
+            {!editing && current.status !== "SOLD" && current.status !== "MISSING" ? (
+              <button
+                type="button"
+                className="app-icon-btn"
+                aria-label={t("common.edit")}
+                title={t("common.edit")}
+                onClick={beginEdit}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M4 16.8V20h3.2L18.4 8.8 15.2 5.6 4 16.8z"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M13.6 7.2l3.2 3.2"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            ) : null}
+          </div>
           <p className="app-muted text-sm">
             {t("field.sku")}: <SkuLink sku={current.productSku} productType={current.productType} />
             {current.productSeries ? ` · ${current.productSeries}` : ""}
+            {current.productReleaseYear ? ` · ${current.productReleaseYear}` : ""}
+            {current.productPieceCount != null ? ` · ${current.productPieceCount}` : ""}
           </p>
-        </div>
-
-        <div className="receipt-preview-ask overflow-auto">
-          {error ? <p className="app-error">{error}</p> : null}
-          <StatusOk text={notice} onClose={() => setNotice(null)} />
 
           {editing ? (
             <form onSubmit={(event) => void onSaveEdit(event)} className="grid gap-3 sm:grid-cols-2">
@@ -390,58 +505,121 @@ export function ItemDetailModal({
             </form>
           ) : (
             <>
-              <dl className="grid gap-2 text-sm sm:grid-cols-2">
-                <Info label={t("field.status")} value={t(statusLabelKey(current.status))} />
-                <Info label={t("field.warehouse")} value={current.locationName ?? "—"} />
-                <Info
-                  label={t("field.condition")}
-                  value={conditionText}
-                />
-                {current.allocatedExtraGrosze > 0 ? (
+              <dl className="grid gap-3 text-sm">
+                <div className="item-detail-meta-row">
+                  <Info label={t("field.status")} value={t(statusLabelKey(current.status))} />
+                  <Info label={t("field.warehouse")} value={current.locationName ?? "—"} />
+                  <Info label={t("field.condition")} value={conditionText} />
+                </div>
+                <div className="item-detail-meta-row">
                   <Info
                     label={t("field.itemPrice")}
                     value={format(current.purchasePriceGrosze - current.allocatedExtraGrosze)}
                   />
-                ) : null}
-                {current.allocatedExtraGrosze > 0 ? (
                   <Info label={t("field.delivery")} value={format(current.allocatedExtraGrosze)} />
-                ) : null}
-                <Info label={t("field.acquisition")} value={format(current.purchasePriceGrosze)} />
+                  <Info label={t("field.acquisition")} value={format(current.purchasePriceGrosze)} />
+                </div>
+                <div className="item-detail-meta-row is-2">
+                  <Info
+                    label={t("field.purchaseDate")}
+                    value={current.purchaseDate ? formatDate(current.purchaseDate) : "—"}
+                  />
+                  <Info
+                    label={t("item.vatFreeSale")}
+                    value={
+                      current.purchaseDate ? formatDate(vatFreeSaleDate(current.purchaseDate)) : "—"
+                    }
+                    valueClassName={
+                      current.purchaseDate
+                        ? halfYearPassed(current.purchaseDate)
+                          ? "text-[var(--ok)]"
+                          : "text-[var(--danger)]"
+                        : undefined
+                    }
+                  />
+                </div>
                 {current.receivedFree ? (
                   <Info label={t("field.receivedFree")} value={t("common.yes")} />
                 ) : null}
-                <Info
-                  label={t("field.purchaseDate")}
-                  value={current.purchaseDate ? formatDate(current.purchaseDate) : "—"}
-                />
-                <Info label={t("field.valuation")} value={format(current.marketValueGrosze)} />
-                <Info label={t("field.notes")} value={current.notes ?? "—"} />
+                {current.productType === "FIGURE" && fromSetSku ? (
+                  <Info label={t("item.fromSet")} value={fromSetSku} />
+                ) : null}
+                {current.productType === "FIGURE" && fromSetQty != null ? (
+                  <Info label={t("item.setQty")} value={String(fromSetQty)} />
+                ) : null}
+                {current.productType === "FIGURE" && fromReceipt ? (
+                  <Info label={t("item.fromReceipt")} value={fromReceipt} />
+                ) : null}
+                {current.productType === "FIGURE" && current.blValueGrosze != null ? (
+                  <Info label={t("reports.priceBl")} value={format(current.blValueGrosze)} />
+                ) : null}
+                {current.productType === "FIGURE" && current.boValueGrosze != null ? (
+                  <Info label={t("reports.priceBo")} value={format(current.boValueGrosze)} />
+                ) : null}
               </dl>
               {current.status === "SOLD" ? (
                 <p className="app-muted text-sm">{t("item.soldLocked")}</p>
               ) : current.status === "MISSING" ? (
                 <p className="app-muted text-sm">{t("item.missingLocked")}</p>
-              ) : (
-                <button type="button" className="text-[var(--accent)] hover:underline" onClick={beginEdit}>
-                  {t("common.edit")}
-                </button>
-              )}
+              ) : null}
             </>
           )}
 
-          <ItemCodes
-            instanceNumber={current.instanceNumber}
-            sku={current.productSku}
-            name={current.productName}
-          />
-
-          <PriceHistoryPanel productId={current.productId} productSku={current.productSku} />
+          <FoldSection
+            title={t("receipts.priceGuides")}
+            open={guidesOpen}
+            onToggle={() => setGuidesOpen((value) => !value)}
+          >
+            <div className="item-detail-guides">
+              {guidesBusy ? (
+                <p className="app-muted text-sm">{t("receipts.priceGuideLoading")}</p>
+              ) : !guides || guides.length === 0 ? (
+                <p className="app-muted text-sm">{t("receipts.priceGuideNone")}</p>
+              ) : (
+                guides.map((source) => {
+                  const sourceName =
+                    source.source === "brickowl"
+                      ? t("receipts.priceGuideSourceBo")
+                      : t("receipts.priceGuideSourceBl");
+                  const values = [source.minGrosze, source.avgGrosze, source.maxGrosze].filter(
+                    (value): value is number => value != null && value > 0,
+                  );
+                  return (
+                    <div key={source.source} className="item-detail-guide-row">
+                      <p className="font-medium">{sourceName}</p>
+                      {values.length > 0 ? <GuideChart values={values} /> : <span className="app-muted">—</span>}
+                      <p className="text-sm">
+                        {!source.connected ? (
+                          t("receipts.priceGuideMissingAccount", { source: sourceName })
+                        ) : values.length === 0 ? (
+                          t("receipts.priceGuideNone")
+                        ) : (
+                          <>
+                            {t("receipts.priceGuideMin")}{" "}
+                            {source.minGrosze != null ? format(source.minGrosze) : "—"}
+                            {" · "}
+                            {t("receipts.priceGuideMax")}{" "}
+                            {source.maxGrosze != null ? format(source.maxGrosze) : "—"}
+                            {" · "}
+                            {t("receipts.priceGuideAvg")}{" "}
+                            {source.avgGrosze != null ? format(source.avgGrosze) : "—"}
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </FoldSection>
 
           {allowPhotos ? (
-            <section>
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <h4 className="font-semibold tracking-tight">{t("field.photos")}</h4>
-                <div className="flex flex-wrap gap-3">
+            <FoldSection
+              title={t("field.photos")}
+              open={photosOpen}
+              onToggle={() => setPhotosOpen((value) => !value)}
+            >
+              <div className="mb-3 flex flex-wrap gap-3">
                   <button
                     type="button"
                     className="text-[var(--accent)] hover:underline disabled:opacity-50"
@@ -458,7 +636,6 @@ export function ItemDetailModal({
                   >
                     {t("common.add")}
                   </button>
-                </div>
               </div>
               {(() => {
                 const slides: Array<{ key: string; src: string; label: string }> = [];
@@ -545,12 +722,15 @@ export function ItemDetailModal({
                   })}
                 </div>
               )}
-            </section>
+            </FoldSection>
           ) : null}
 
-          <section>
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <h4 className="font-semibold tracking-tight">{t("item.purchaseDocs")}</h4>
+          <FoldSection
+            title={t("item.purchaseDocs")}
+            open={docsOpen}
+            onToggle={() => setDocsOpen((value) => !value)}
+          >
+            <div className="mb-3 flex items-center justify-end gap-3">
               <button
                 type="button"
                 className="text-[var(--accent)] hover:underline disabled:opacity-50"
@@ -569,6 +749,7 @@ export function ItemDetailModal({
                         inventoryItemId: current.id,
                       });
                       await load();
+                      setDocsOpen(true);
                     } catch (err) {
                       setError(errorMessage(err));
                     } finally {
@@ -602,10 +783,13 @@ export function ItemDetailModal({
                 ))}
               </ul>
             )}
-          </section>
+          </FoldSection>
 
-          <section>
-            <h4 className="mb-3 font-semibold tracking-tight">{t("field.history")}</h4>
+          <FoldSection
+            title={t("field.history")}
+            open={historyOpen}
+            onToggle={() => setHistoryOpen((value) => !value)}
+          >
             {loading ? (
               <p className="app-muted text-sm">{t("common.loading")}</p>
             ) : movements.length === 0 ? (
@@ -636,7 +820,8 @@ export function ItemDetailModal({
                 ))}
               </ul>
             )}
-          </section>
+          </FoldSection>
+        </div>
         </div>
       </div>
     </div>,
@@ -644,11 +829,70 @@ export function ItemDetailModal({
   );
 }
 
-function Info({ label, value }: { label: string; value: string }) {
+function FoldSection({
+  title,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  open: boolean;
+  onToggle: () => void;
+  children: import("react").ReactNode;
+}) {
   return (
-    <div className="flex justify-between gap-3">
+    <section className="item-detail-fold">
+      <button
+        type="button"
+        className={`app-disclosure${open ? " is-open" : ""}`}
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        <span className="app-disclosure-title">{title}</span>
+        <span className={`app-disclosure-chevron${open ? " is-open" : ""}`} aria-hidden>
+          ▸
+        </span>
+      </button>
+      {open ? <div className="item-detail-fold-body">{children}</div> : null}
+    </section>
+  );
+}
+
+function GuideChart({ values }: { values: number[] }) {
+  const width = 160;
+  const height = 48;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = Math.max(max - min, 1);
+  const coords = values.map((value, index) => {
+    const x = values.length === 1 ? width / 2 : (index / (values.length - 1)) * (width - 8) + 4;
+    const y = height - 6 - ((value - min) / span) * (height - 12);
+    return `${x},${y}`;
+  });
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} className="item-detail-guide-chart" role="img">
+      {coords.length > 1 ? (
+        <polyline fill="none" stroke="currentColor" strokeWidth="2" points={coords.join(" ")} />
+      ) : (
+        <circle cx={width / 2} cy={height / 2} r="3" fill="currentColor" />
+      )}
+    </svg>
+  );
+}
+
+function Info({
+  label,
+  value,
+  valueClassName,
+}: {
+  label: string;
+  value: string;
+  valueClassName?: string;
+}) {
+  return (
+    <div>
       <dt className="app-muted">{label}</dt>
-      <dd>{value}</dd>
+      <dd className={valueClassName}>{value}</dd>
     </div>
   );
 }

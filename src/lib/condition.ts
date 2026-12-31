@@ -73,6 +73,22 @@ export function formatCondition(
   return grade || completeness || "";
 }
 
+export function conditionTokens(label: string | null | undefined): ItemCondition[] {
+  const pair = parseCondition(label);
+  const out: ItemCondition[] = [];
+  if (pair.grade) out.push(pair.grade);
+  if (pair.completeness) out.push(pair.completeness);
+  return out;
+}
+
+export function toggleCondition(current: string, token: ItemCondition): string {
+  const pair = parseCondition(current);
+  if (token === "New" || token === "Used") {
+    return formatCondition(pair.grade === token ? "" : token, pair.completeness);
+  }
+  return formatCondition(pair.grade, pair.completeness === token ? "" : token);
+}
+
 export function conditionStatusKey(
   label: string | null | undefined,
 ): ConditionStatusKey | null {

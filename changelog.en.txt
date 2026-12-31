@@ -1,3 +1,28 @@
+v0.1.7 — 2026-12-31
+
+New since 0.1.6:
+
+Ledger and sales
+- A sale is unregistered activity or a private sale
+- Buyer shipping and a Tax tab
+- Receipt: invoice or till receipt. The document shows on the piece
+- Finance and Reports: clearer layout and hints on the numbers
+
+Stock and pieces
+- Receipt: Fetch loads the catalog. A set comes from Rebrickable first, with its pieces
+- Receiving several pieces does not copy the catalog photo onto every piece
+- Piece card: two columns, codes, notes, VAT-free sale date
+- Dashboard: VAT-free sales before and after the date. A click opens the pieces
+- Customers: customer count and new in 30 days
+
+Settings and first run
+- Data paths: one folder or separate places
+- App texts are simpler
+- An error or success message closes with a cross
+
+Backups
+- Two ZIP files in the same second no longer overwrite each other’s temp files
+
 v0.1.6 — 2026-12-26
 
 New since 0.1.5:

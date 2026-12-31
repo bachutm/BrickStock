@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ColumnPicker } from "../../components/ColumnPicker";
+import { FilterDrop } from "../../components/FilterDrop";
 import { FilterToolbar } from "../../components/FilterToolbar";
 import { InfoHover } from "../../components/InfoHover";
 import { PageBar } from "../../components/PageBar";
@@ -17,12 +18,13 @@ import { InstanceAppLink } from "../../components/InstanceAppLink";
 import { NameWarehouseLink } from "../../components/NameWarehouseLink";
 import { SkuLink } from "../../components/SkuLink";
 import { errorMessage } from "../../lib/api";
-import { notifyDataChanged, useDataReload } from "../../lib/dataEvents";
+import { useDataReload } from "../../lib/dataEvents";
 import { listInventory } from "../../lib/inventoryApi";
-import { enqueueFetchBatch } from "../../lib/fetchQueue";
-import { fetchCatalogPhotosForSkus, fetchImportMinifigSkus } from "../../lib/settingsApi";
-import { loadDownloadAt } from "../../lib/downloadStamp";
-import { formatDateTime } from "../../lib/date";
+import {
+  subscribeVatSaleFocus,
+  takeVatSaleFocus,
+  type VatSaleBucket,
+} from "../../lib/vatSaleFocus";
 import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
@@ -39,12 +41,19 @@ import {
 import { pageSlice, useFitPage } from "../../lib/useFitPage";
 import { StockPhotoThumb } from "../../components/StockPhotoThumb";
 import { ItemDetailModal } from "./ItemDetailModal";
+import { PurchaseDocMark } from "../../components/PurchaseDocMark";
+import {
+  itemHasPurchaseDoc,
+  listPurchaseDocMarks,
+  type PurchaseDocMarks,
+} from "../../lib/accountingApi";
 
 export function StockPage() {
   const { t } = useI18n();
   const { format } = useMoney();
   const [locations, setLocations] = useState<Location[]>([]);
   const [items, setItems] = useState<InventoryItem[]>([]);
+  const [docMarks, setDocMarks] = useState<PurchaseDocMarks | null>(null);
   const [query, setQuery] = useState("");
   const [queryDebounced, setQueryDebounced] = useState("");
   const [locationFilter, setLocationFilter] = useState("");
@@ -54,6 +63,13 @@ export function StockPage() {
   const [conditionFilters, setConditionFilters] = useState<ItemCondition[]>([]);
   const conditionFilter = conditionFilters.join(",");
   const [photosFilter, setPhotosFilter] = useState("");
+  const [priceFilter, setPriceFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [freeFilter, setFreeFilter] = useState("");
+  const [vatFocusIds, setVatFocusIds] = useState<Set<number> | null>(null);
+  const [vatBucket, setVatBucket] = useState<VatSaleBucket | null>(null);
+  const [conditionOpen, setConditionOpen] = useState(false);
+  const conditionRef = useRef<HTMLDetailsElement>(null);
   const [sortBy, setSortBy] = useState("instance_number");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [selected, setSelected] = useState<InventoryItem | null>(null);
@@ -68,9 +84,6 @@ export function StockPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [fetchingPhotos, setFetchingPhotos] = useState(false);
-  const [photosAt, setPhotosAt] = useState(() => loadDownloadAt("photos"));
-  const [minifigsAt, setMinifigsAt] = useState(() => loadDownloadAt("minifigs"));
   const [page, setPage] = useState(0);
   const { ref: tableRef, pageSize } = useFitPage(0, 56);
   const [typeOptions, setTypeOptions] = useState<
@@ -105,7 +118,7 @@ export function StockPage() {
     try {
       const hasPhotos =
         photosFilter === "yes" ? true : photosFilter === "no" ? false : null;
-      const [locationRows, inventoryRows] = await Promise.all([
+      const [locationRows, inventoryRows, marks] = await Promise.all([
         listLocations(),
         listInventory({
           query: queryDebounced,
@@ -118,9 +131,11 @@ export function StockPage() {
           sortBy,
           sortDir,
         }),
+        listPurchaseDocMarks().catch(() => null),
       ]);
       setLocations(locationRows);
       setItems(inventoryRows);
+      setDocMarks(marks);
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -142,6 +157,27 @@ export function StockPage() {
     const id = window.setTimeout(() => setQueryDebounced(query), 220);
     return () => window.clearTimeout(id);
   }, [query]);
+
+  useEffect(() => {
+    const apply = () => {
+      const focus = takeVatSaleFocus();
+      if (!focus) return;
+      setVatFocusIds(new Set(focus.ids));
+      setVatBucket(focus.bucket);
+      setQuery("");
+      setLocationFilter("");
+      setProductTypeFilter("");
+      setSeriesFilter("");
+      setConditionFilters([]);
+      setPhotosFilter("");
+      setPriceFilter("");
+      setStatusFilter("");
+      setFreeFilter("");
+      setPage(0);
+    };
+    apply();
+    return subscribeVatSaleFocus(apply);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -233,6 +269,39 @@ export function StockPage() {
         ],
       },
       {
+        id: "price",
+        label: t("field.valuation"),
+        value: priceFilter,
+        onChange: setPriceFilter,
+        options: [
+          { value: "", label: t("common.all") },
+          { value: "yes", label: t("valuation.withPrice") },
+          { value: "no", label: t("valuation.withoutPrice") },
+        ],
+      },
+      {
+        id: "status",
+        label: t("field.status"),
+        value: statusFilter,
+        onChange: setStatusFilter,
+        options: [
+          { value: "", label: t("common.all") },
+          { value: "IN_STOCK", label: t("status.inStock") },
+          { value: "RESERVED", label: t("status.reserved") },
+        ],
+      },
+      {
+        id: "free",
+        label: t("field.receivedFree"),
+        value: freeFilter,
+        onChange: setFreeFilter,
+        options: [
+          { value: "", label: t("common.all") },
+          { value: "yes", label: t("stock.freeYes") },
+          { value: "no", label: t("stock.freeNo") },
+        ],
+      },
+      {
         id: "sort",
         label: t("common.sort"),
         value: `${sortBy}:${sortDir}`,
@@ -271,81 +340,34 @@ export function StockPage() {
       seriesFilter,
       seriesOptions,
       photosFilter,
+      priceFilter,
+      statusFilter,
+      freeFilter,
       sortBy,
       sortDir,
     ],
   );
 
+  const visibleItems = useMemo(() => {
+    return items.filter((item) => {
+      if (vatFocusIds && !vatFocusIds.has(item.id)) return false;
+      if (priceFilter === "yes" && !(item.marketValueGrosze > 0)) return false;
+      if (priceFilter === "no" && item.marketValueGrosze > 0) return false;
+      if (statusFilter && item.status !== statusFilter) return false;
+      if (freeFilter === "yes" && !item.receivedFree) return false;
+      if (freeFilter === "no" && item.receivedFree) return false;
+      return true;
+    });
+  }, [items, priceFilter, statusFilter, freeFilter, vatFocusIds]);
+
   const paged = useMemo(
-    () => pageSlice(items, page, pageSize),
-    [items, page, pageSize],
+    () => pageSlice(visibleItems, page, pageSize),
+    [visibleItems, page, pageSize],
   );
-
-  async function onFetchSkuPhotos() {
-    const skus = [...new Set(items.map((item) => item.productSku).filter(Boolean))];
-    if (skus.length === 0) return;
-    setFetchingPhotos(true);
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    try {
-      let n = 0;
-      const batch = await enqueueFetchBatch([
-        {
-          kind: "photos",
-          label: t("stock.fetchPhotos"),
-          run: async () => {
-            n = await fetchCatalogPhotosForSkus(skus);
-          },
-        },
-      ]);
-      if (batch !== "ran") {
-        setMessage(batch === "queued" ? t("api.capQueued") : null);
-        return;
-      }
-      setMessage(t("stock.fetchPhotosOk", { count: n }));
-      setPhotosAt(loadDownloadAt("photos"));
-      setError(null);
-      notifyDataChanged();
-      await load();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setFetchingPhotos(false);
-    }
-  }
-
-  async function onFetchMinifigSkus() {
-    setFetchingPhotos(true);
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    try {
-      let n = 0;
-      const batch = await enqueueFetchBatch([
-        {
-          kind: "sku",
-          label: t("stock.fetchMinifigSku"),
-          run: async () => {
-            n = await fetchImportMinifigSkus(null);
-          },
-        },
-      ]);
-      if (batch !== "ran") {
-        setMessage(batch === "queued" ? t("api.capQueued") : null);
-        return;
-      }
-      setMessage(t("stock.fetchMinifigSkuOk", { count: n }));
-      setMinifigsAt(loadDownloadAt("minifigs"));
-      setError(null);
-      notifyDataChanged();
-      await load();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setFetchingPhotos(false);
-    }
-  }
 
   useEffect(() => {
     setPage(0);
-  }, [query, locationFilter, productTypeFilter, seriesFilter, conditionFilter, photosFilter, sortBy, sortDir]);
+  }, [query, locationFilter, productTypeFilter, seriesFilter, conditionFilter, photosFilter, priceFilter, statusFilter, freeFilter, sortBy, sortDir]);
 
   useEffect(() => {
     if (!selected) return;
@@ -359,8 +381,22 @@ export function StockPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-5">
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <StatusOk text={message} onClose={() => setMessage(null)} />
+      <StatusOk
+        persist
+        text={
+          vatBucket === "before"
+            ? t("dash.vatFreeListBefore")
+            : vatBucket === "after"
+              ? t("dash.vatFreeListAfter")
+              : null
+        }
+        onClose={() => {
+          setVatFocusIds(null);
+          setVatBucket(null);
+        }}
+      />
 
       <div className="flex flex-wrap items-end gap-2">
         <div className="min-w-[16rem] flex-1">
@@ -369,80 +405,64 @@ export function StockPage() {
             onQueryChange={setQuery}
             searchPlaceholder={t("filter.searchPlaceholder")}
             filters={filters}
-            leading={
-              <>
-                <InfoHover text={t("stock.hint")} />
+            menu="dropdown"
+            leading={<InfoHover text={t("stock.hint")} />}
+            pinnedAfter={{
+              id: "location",
+              node: (
                 <label className="filter-pinned relative">
                   <span className="filter-pinned-label">{t("field.condition")}</span>
-                  <details>
-                  <summary className="filter-pinned-select cursor-pointer list-none">
-                    {conditionFilters.length > 0
-                      ? `${conditionFilters.length}`
-                      : t("common.all")}
-                  </summary>
-                  <div className="absolute z-20 mt-1 min-w-[12rem] rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2 shadow-[var(--shadow)]">
-                    {ITEM_CONDITIONS.map((condition) => {
-                      const on = conditionFilters.includes(condition);
-                      return (
-                        <label key={condition} className="flex items-center gap-2 px-1 py-1 text-sm">
-                          <input
-                            type="checkbox"
-                            checked={on}
-                            onChange={() =>
-                              setConditionFilters((current) =>
-                                current.includes(condition)
-                                  ? current.filter((row) => row !== condition)
-                                  : [...current, condition],
-                              )
-                            }
-                          />
-                          {t(
-                            condition === "New"
-                              ? "status.new"
-                              : condition === "Used"
-                                ? "status.used"
-                                : condition === "Sealed"
-                                  ? "status.sealed"
-                                  : condition === "Complete"
-                                    ? "status.complete"
-                                    : "status.incomplete",
-                          )}
-                        </label>
-                      );
-                    })}
-                  </div>
+                  <details
+                    ref={conditionRef}
+                    name="filter-pinned"
+                    onToggle={(event) => setConditionOpen(event.currentTarget.open)}
+                  >
+                    <summary className="filter-pinned-select cursor-pointer list-none">
+                      {conditionFilters.length > 0
+                        ? `${conditionFilters.length}`
+                        : t("common.all")}
+                    </summary>
+                    <FilterDrop
+                      open={conditionOpen}
+                      anchorRef={conditionRef}
+                      label={t("field.condition")}
+                    >
+                      {ITEM_CONDITIONS.map((condition) => {
+                        const on = conditionFilters.includes(condition);
+                        return (
+                          <label key={condition} className="flex items-center gap-2 px-1 py-1 text-sm">
+                            <input
+                              type="checkbox"
+                              checked={on}
+                              onChange={() =>
+                                setConditionFilters((current) =>
+                                  current.includes(condition)
+                                    ? current.filter((row) => row !== condition)
+                                    : [...current, condition],
+                                )
+                              }
+                            />
+                            {t(
+                              condition === "New"
+                                ? "status.new"
+                                : condition === "Used"
+                                  ? "status.used"
+                                  : condition === "Sealed"
+                                    ? "status.sealed"
+                                    : condition === "Complete"
+                                      ? "status.complete"
+                                      : "status.incomplete",
+                            )}
+                          </label>
+                        );
+                      })}
+                    </FilterDrop>
                   </details>
                 </label>
-              </>
-            }
+              ),
+            }}
           />
         </div>
-        <button
-          type="button"
-          className="app-btn app-btn-secondary"
-          disabled={fetchingPhotos || items.length === 0}
-          onClick={() => void onFetchSkuPhotos()}
-        >
-          <span className="flex flex-col items-start leading-tight">
-            <span>{t("stock.fetchPhotos")}</span>
-            <span className="app-muted text-[0.7rem] font-normal">
-              {photosAt ? formatDateTime(photosAt) : t("downloads.never")}
-            </span>
-          </span>
-        </button>
-        <button
-          type="button"
-          className="app-btn app-btn-secondary"
-          disabled={fetchingPhotos}
-          onClick={() => void onFetchMinifigSkus()}
-        >
-          <span className="flex flex-col items-start leading-tight">
-            <span>{t("stock.fetchMinifigSku")}</span>
-            <span className="app-muted text-[0.7rem] font-normal">
-              {minifigsAt ? formatDateTime(minifigsAt) : t("downloads.never")}
-            </span>
-          </span>
-        </button>
         {promoView ? null : (
           <ColumnPicker
             value={columns}
@@ -470,7 +490,7 @@ export function StockPage() {
                   {t("common.loading")}
                 </td>
               </tr>
-            ) : items.length === 0 ? (
+            ) : visibleItems.length === 0 ? (
               <tr>
                 <td colSpan={colOrder.length} className="app-muted">
                   {t("common.empty")}
@@ -485,7 +505,7 @@ export function StockPage() {
                 >
                   {colOrder.map((id) => (
                     <td key={id} className={id === "number" ? "font-medium" : undefined}>
-                      {stockCell(id, item, t, format, setZoomSrc)}
+                      {stockCell(id, item, t, format, setZoomSrc, docMarks)}
                     </td>
                   ))}
                 </tr>
@@ -494,7 +514,7 @@ export function StockPage() {
           </tbody>
         </table>
       </div>
-      <PageBar page={paged.page} pages={paged.pages} total={items.length} onPage={setPage} />
+      <PageBar page={paged.page} pages={paged.pages} total={visibleItems.length} onPage={setPage} />
 
       {selected ? (
         <ItemDetailModal
@@ -586,6 +606,7 @@ function stockCell(
   t: (key: MessageKey) => string,
   format: (grosze: number) => string,
   onZoom: (src: string) => void,
+  docMarks: PurchaseDocMarks | null,
 ) {
   switch (id) {
     case "number":
@@ -595,6 +616,7 @@ function stockCell(
           onMouseDown={(event) => event.stopPropagation()}
         >
           <InstanceAppLink inventoryItemId={item.id}>{item.instanceNumber || "—"}</InstanceAppLink>
+          <PurchaseDocMark show={itemHasPurchaseDoc(item, docMarks)} />
         </span>
       );
     case "sku":
@@ -618,7 +640,13 @@ function stockCell(
         </span>
       );
     case "series":
-      return item.productSeries || "—";
+      return [
+        item.productSeries,
+        item.productReleaseYear ? String(item.productReleaseYear) : "",
+        item.productPieceCount != null ? String(item.productPieceCount) : "",
+      ]
+        .filter(Boolean)
+        .join(" · ") || "—";
     case "type": {
       const key = productTypeLabelKey(item.productType);
       if (key) return t(key);
@@ -633,7 +661,7 @@ function stockCell(
     case "purchase":
       return format(item.purchasePriceGrosze);
     case "valuation":
-      return format(item.marketValueGrosze);
+      return item.marketValueGrosze > 0 ? format(item.marketValueGrosze) : "—";
     case "photos":
       return (
         <span

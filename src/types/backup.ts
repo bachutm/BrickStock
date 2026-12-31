@@ -10,6 +10,7 @@ export type DataPaths = {
   backupsDir: string;
   secretsDir: string;
   catalogImagesDir: string;
+  accountingDocsDir: string;
 };
 
 export type ApplyPathsResult = DataPaths & {

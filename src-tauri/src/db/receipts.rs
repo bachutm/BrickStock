@@ -27,6 +27,9 @@ pub struct ReceiptLine {
     pub description: Option<String>,
     #[serde(default)]
     pub image_path: Option<String>,
+    /// Wycena bieżąca w groszach. Brak albo 0 = nie ustawiono.
+    #[serde(default)]
+    pub market_value_grosze: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -64,6 +67,8 @@ pub struct ReceiptInput {
     pub lines: Vec<ReceiptLine>,
     #[serde(default)]
     pub received_free: bool,
+    #[serde(default)]
+    pub market_value_grosze: Option<i64>,
 }
 
 pub fn create_receipt(conn: &Connection, input: &ReceiptInput) -> Result<PurchaseDetail, DbError> {
@@ -101,8 +106,21 @@ pub fn create_receipt(conn: &Connection, input: &ReceiptInput) -> Result<Purchas
     .map_err(|err| DbError::Business(err.to_string()))?;
 
     let purchase_id = purchases::insert_purchase(&tx, &purchase)?;
+    apply_receipt_market_values(&tx, purchase_id, &lines)?;
     if input.received_free {
         crate::db::inventory::mark_purchase_received_free(&tx, purchase_id)?;
+    }
+    if let Some(notes) = input
+        .notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| value.to_lowercase().starts_with("z zestawu "))
+    {
+        tx.execute(
+            "UPDATE inventory_items SET notes = ?1
+             WHERE id IN (SELECT inventory_item_id FROM purchase_items WHERE purchase_id = ?2)",
+            rusqlite::params![notes, purchase_id],
+        )?;
     }
     tx.commit()?;
     purchases::get_purchase(conn, purchase_id)?
@@ -141,6 +159,7 @@ mod tests {
                     image_path: None,
                     lines: vec![],
                     received_free: false,
+                    market_value_grosze: None,
                 },
             )
             .unwrap_err();
@@ -186,6 +205,7 @@ mod tests {
                     image_path: None,
                     lines: vec![],
                     received_free: false,
+                    market_value_grosze: None,
                 },
             )?;
             let mut costs: Vec<i64> = detail.items.iter().map(|item| item.unit_cost_grosze).collect();
@@ -239,6 +259,7 @@ mod tests {
                             condition_label: None,
                             description: None,
                             image_path: None,
+                            market_value_grosze: None,
                         },
                         ReceiptLine {
                             product_id: None,
@@ -254,15 +275,68 @@ mod tests {
                             condition_label: None,
                             description: None,
                             image_path: None,
+                            market_value_grosze: None,
                         },
                     ],
                     received_free: false,
+                    market_value_grosze: None,
                 },
             )?;
             assert_eq!(detail.items.len(), 3);
             let skus: Vec<&str> = detail.items.iter().map(|item| item.product_sku.as_str()).collect();
             assert!(skus.contains(&"75301"));
             assert_eq!(skus.iter().filter(|sku| **sku == "sw0001").count(), 2);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn receipt_stores_market_value_from_line() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT INTO locations (name) VALUES ('Dom')", [])?;
+            let location_id: i64 =
+                conn.query_row("SELECT id FROM locations", [], |row| row.get(0))?;
+            let detail = create_receipt(
+                conn,
+                &ReceiptInput {
+                    product_id: None,
+                    sku: Some("75301".into()),
+                    name: Some("X-Wing".into()),
+                    product_type: Some("SET".into()),
+                    series: None,
+                    release_year: None,
+                    piece_count: None,
+                    quantity: 2,
+                    unit_cost_grosze: 10_000,
+                    unit_costs_grosze: vec![],
+                    location_id,
+                    purchase_date: "2024-07-10".into(),
+                    vendor: None,
+                    notes: None,
+                    condition_label: Some("New".into()),
+                    extra_costs_grosze: 0,
+                    description: None,
+                    image_path: None,
+                    lines: vec![],
+                    received_free: false,
+                    market_value_grosze: Some(25_000),
+                },
+            )?;
+            let values: Vec<i64> = detail
+                .items
+                .iter()
+                .map(|item| {
+                    conn.query_row(
+                        "SELECT market_value_grosze FROM inventory_items WHERE id = ?1",
+                        [item.inventory_item_id],
+                        |row| row.get(0),
+                    )
+                    .unwrap()
+                })
+                .collect();
+            assert_eq!(values, vec![25_000, 25_000]);
             Ok(())
         })
         .unwrap();
@@ -287,7 +361,46 @@ fn effective_lines(input: &ReceiptInput) -> Result<Vec<ReceiptLine>, DbError> {
         condition_label: input.condition_label.clone(),
         description: input.description.clone(),
         image_path: input.image_path.clone(),
+        market_value_grosze: input.market_value_grosze,
     }])
+}
+
+fn apply_receipt_market_values(
+    conn: &Connection,
+    purchase_id: i64,
+    lines: &[ReceiptLine],
+) -> Result<(), DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT inventory_item_id FROM purchase_items WHERE purchase_id = ?1 ORDER BY id",
+    )?;
+    let item_ids = stmt
+        .query_map([purchase_id], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let mut offset = 0usize;
+    for line in lines {
+        let qty = line.quantity.max(0) as usize;
+        let value = line.market_value_grosze.unwrap_or(0);
+        if value < 0 {
+            return Err(DbError::Business("Wycena nie może być ujemna".into()));
+        }
+        if value > 0 {
+            for item_id in item_ids.iter().skip(offset).take(qty) {
+                conn.execute(
+                    "UPDATE inventory_items SET market_value_grosze = ?1, updated_at = datetime('now') WHERE id = ?2",
+                    rusqlite::params![value, item_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO price_history (inventory_item_id, market_value_grosze, note)
+                     VALUES (?1, ?2, 'utworzenie egzemplarza')",
+                    rusqlite::params![item_id, value],
+                )?;
+            }
+        }
+        offset += qty;
+    }
+    Ok(())
 }
 
 fn receipt_unit_costs(input: &ReceiptLine) -> Result<Vec<i64>, DbError> {
@@ -313,10 +426,20 @@ fn receipt_unit_costs(input: &ReceiptLine) -> Result<Vec<i64>, DbError> {
 
 fn resolve_receipt_product(conn: &Connection, input: &ReceiptLine) -> Result<i64, DbError> {
     if let Some(product_id) = input.product_id.filter(|id| *id > 0) {
-        if products::get_product(conn, product_id)?.is_none() {
+        let Some(existing) = products::get_product(conn, product_id)? else {
             return Err(DbError::Business(format!(
                 "Nie znaleziono produktu #{product_id}"
             )));
+        };
+        if input.release_year.is_some() || input.piece_count.is_some() {
+            products::apply_catalog_meta(
+                conn,
+                &existing.sku,
+                None,
+                None,
+                input.release_year,
+                input.piece_count,
+            )?;
         }
         return Ok(product_id);
     }
@@ -339,6 +462,19 @@ fn resolve_receipt_product(conn: &Connection, input: &ReceiptLine) -> Result<i64
         .ok_or_else(|| DbError::Business("Nazwa produktu jest wymagana".into()))?;
 
     if let Some(existing) = get_product_by_sku(conn, sku)? {
+        if input.release_year.is_some()
+            || input.piece_count.is_some()
+            || input.series.as_deref().is_some_and(|v| !v.trim().is_empty())
+        {
+            products::apply_catalog_meta(
+                conn,
+                &existing.sku,
+                input.series.as_deref(),
+                None,
+                input.release_year,
+                input.piece_count,
+            )?;
+        }
         return Ok(existing.id);
     }
 

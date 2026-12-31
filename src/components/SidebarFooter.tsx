@@ -337,6 +337,12 @@ export function SetupCornerTools({
 
   return createPortal(
     <div ref={rootRef} className="app-setup-theme">
+      <span className="app-setup-version">
+        {t("app.release", { version: APP_VERSION })}
+        <span className="app-setup-version-tip" role="tooltip">
+          {t("app.releaseDate", { date: formatDate(APP_RELEASE_DATE) })}
+        </span>
+      </span>
       <IconMenu
         open={open}
         label={`${t("app.theme")}: ${themeLabel(t, themePref)}`}

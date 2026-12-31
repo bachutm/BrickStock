@@ -21,6 +21,10 @@ import {
 } from "../../lib/settingsApi";
 import { formatDate } from "../../lib/date";
 import { getPurchase } from "../../lib/purchasesApi";
+import {
+  listPurchaseDocMarks,
+  type PurchaseDocMarks,
+} from "../../lib/accountingApi";
 import { listStockMovements } from "../../lib/reportsApi";
 import { getSale } from "../../lib/salesApi";
 import { formatPostalAddress } from "../../lib/address";
@@ -39,6 +43,7 @@ import {
   isOrdinaryAdjustment,
   isPriceAdjustment,
   isStocktakeMove,
+  isValuationMove,
   mmLabel,
   movementDocLabel,
   movementTypeLabelKey,
@@ -50,6 +55,7 @@ export function HistoryPage() {
   const { format } = useMoney();
   const { confirm, dialog } = useConfirm();
   const [rows, setRows] = useState<StockMovementRow[]>([]);
+  const [docMarks, setDocMarks] = useState<PurchaseDocMarks | null>(null);
   const [csvImports, setCsvImports] = useState<CsvImportSummary[]>([]);
   const [priceDocs, setPriceDocs] = useState<PriceCorrectionDoc[]>([]);
   const [priceDoc, setPriceDoc] = useState<PriceCorrectionDoc | null>(null);
@@ -84,14 +90,16 @@ export function HistoryPage() {
 
   const load = useCallback(async () => {
     try {
-      const [data, imports, docs] = await Promise.all([
+      const [data, imports, docs, marks] = await Promise.all([
         listStockMovements(300),
         listCsvImports(),
         listPriceCorrections().catch(() => [] as PriceCorrectionDoc[]),
+        listPurchaseDocMarks().catch(() => null),
       ]);
       setRows(data);
       setCsvImports(imports);
       setPriceDocs(docs);
+      setDocMarks(marks);
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -111,13 +119,13 @@ export function HistoryPage() {
       return;
     }
     let alive = true;
-    void historyDocHtml(docPreview, t, format).then((html) => {
+    void historyDocHtml(docPreview, t, format, docMarks).then((html) => {
       if (alive) setDocHtml(html);
     });
     return () => {
       alive = false;
     };
-  }, [docPreview, t, format]);
+  }, [docPreview, t, format, docMarks]);
 
   function movementLabel(row: StockMovementRow, mmSide?: "plus" | "minus"): string {
     const doc = movementDocLabel(row);
@@ -129,6 +137,7 @@ export function HistoryPage() {
       if (mmSide === "plus") return `${head} · ${t("field.mmPlus")} · ${path}`;
       return `${head} · ${path}`;
     }
+    if (isValuationMove(row)) return t("move.valuation");
     if (isPriceAdjustment(row)) return t("move.priceAdjust");
     if (isStocktakeMove(row)) return doc ?? t("move.stocktake");
     if (isOrdinaryAdjustment(row)) return doc ? `${doc} · ${t("move.adjust")}` : t("move.adjust");
@@ -302,6 +311,7 @@ export function HistoryPage() {
     if (row.movementType === "LOCATION_CHANGE") return ["plus", "minus"];
     if (row.movementType === "SALE") return ["sale"];
     if (isStocktakeMove(row)) return ["stocktake"];
+    if (isValuationMove(row)) return ["valuation"];
     if (isPriceAdjustment(row)) return ["price"];
     if (isOrdinaryAdjustment(row)) return ["adjust"];
     return ["other"];
@@ -346,7 +356,7 @@ export function HistoryPage() {
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
       {dialog}
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <StatusOk text={message} onClose={() => setMessage(null)} />
 
       <div className="flex flex-wrap gap-2">
@@ -359,6 +369,7 @@ export function HistoryPage() {
             ["sale", t("move.sale")],
             ["adjust", t("move.adjust")],
             ["stocktake", t("move.stocktake")],
+            ["valuation", t("move.valuation")],
             ["price", t("move.priceAdjust")],
             ["csv", "CSV"],
           ] as const
@@ -666,7 +677,7 @@ export function HistoryPage() {
           html={docHtml}
           printLabel={t("docs.print")}
           onPrint={() =>
-            void printHistoryDoc(docPreview, t, format).catch((err) => setError(errorMessage(err)))
+            void printHistoryDoc(docPreview, t, format, docMarks).catch((err) => setError(errorMessage(err)))
           }
           onClose={() => setDocPreview(null)}
         />
@@ -685,6 +696,7 @@ async function historyDocHtml(
   },
   t: (key: import("../../i18n").MessageKey, vars?: Record<string, string | number>) => string,
   format: (grosze: number) => string,
+  docMarks: PurchaseDocMarks | null = null,
 ): Promise<string> {
   if (doc.stocktake) {
     return stocktakeDocumentHtml(
@@ -724,7 +736,14 @@ async function historyDocHtml(
         .join(" · "),
       lines: doc.purchase.items.map((item) => ({
         sku: item.productSku,
-        instance: item.instanceNumber || "—",
+        instance: `${item.instanceNumber || "—"}${
+          docMarks &&
+          doc.purchase &&
+          (docMarks.purchaseIds.includes(doc.purchase.purchase.id) ||
+            docMarks.inventoryItemIds.includes(item.inventoryItemId))
+            ? " V"
+            : ""
+        }`,
         name: item.conditionLabel
           ? `${item.productName} · ${conditionDisplay(item.conditionLabel, t)}`
           : item.productName,
@@ -819,6 +838,7 @@ async function printHistoryDoc(
   },
   t: (key: import("../../i18n").MessageKey, vars?: Record<string, string | number>) => string,
   format: (grosze: number) => string,
+  docMarks: PurchaseDocMarks | null = null,
 ): Promise<void> {
   if (doc.stocktake) {
     printStocktake(doc.stocktake, t, format, doc.rows[0]?.toLocationName ?? doc.rows[0]?.fromLocationName ?? "—");
@@ -855,7 +875,14 @@ async function printHistoryDoc(
         .join(" · "),
       lines: doc.purchase.items.map((item) => ({
         sku: item.productSku,
-        instance: item.instanceNumber || "—",
+        instance: `${item.instanceNumber || "—"}${
+          docMarks &&
+          doc.purchase &&
+          (docMarks.purchaseIds.includes(doc.purchase.purchase.id) ||
+            docMarks.inventoryItemIds.includes(item.inventoryItemId))
+            ? " V"
+            : ""
+        }`,
         name: item.conditionLabel
           ? `${item.productName} · ${conditionDisplay(item.conditionLabel, t)}`
           : item.productName,

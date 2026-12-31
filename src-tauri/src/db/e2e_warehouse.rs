@@ -68,6 +68,7 @@ fn ten_steps_on_separate_file_db() {
                 image_path: None,
                 lines: vec![],
                 received_free: false,
+                market_value_grosze: None,
             },
         )
         .expect("1–2: przyjęcie 3 sztuk");

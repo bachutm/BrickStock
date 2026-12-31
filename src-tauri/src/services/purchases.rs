@@ -55,3 +55,17 @@ pub fn update_purchase_meta(
     })?;
     get_purchase(db, id)
 }
+
+pub fn update_purchase_items(
+    db: &Database,
+    id: i64,
+    items: Vec<crate::db::purchases::PurchaseItemEdit>,
+) -> Result<PurchaseDetail, PurchaseServiceError> {
+    db.with_conn(|conn| purchases::update_purchase_items(conn, id, &items))?;
+    get_purchase(db, id)
+}
+
+pub fn delete_receipt(db: &Database, id: i64) -> Result<(), PurchaseServiceError> {
+    db.with_conn(|conn| purchases::delete_receipt(conn, id))?;
+    Ok(())
+}

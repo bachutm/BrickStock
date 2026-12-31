@@ -70,6 +70,15 @@ export function setProfileAvatarFile(id: string, path: string): Promise<ProfileS
   return invoke("set_profile_avatar_file", { id, path });
 }
 
+export type AvatarPreview = {
+  mimeType: string;
+  dataBase64: string;
+};
+
+export function readProfileAvatar(path: string): Promise<AvatarPreview> {
+  return invoke("read_profile_avatar", { path });
+}
+
 export function checkHintAnswer(answer: string): Promise<boolean> {
   return invoke("check_hint_answer", { answer });
 }

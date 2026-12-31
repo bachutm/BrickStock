@@ -35,6 +35,8 @@ pub struct InventoryItem {
     pub bo_min_value_grosze: Option<i64>,
     pub received_free: bool,
     pub purchase_id: Option<i64>,
+    pub product_release_year: Option<i32>,
+    pub product_piece_count: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -433,10 +435,34 @@ pub fn delete_item(conn: &Connection, id: i64) -> Result<DeleteOutcome, DbError>
 
 const MAX_PHOTO_BYTES: usize = 8 * 1024 * 1024;
 
+fn catalog_copy_file_name(image_path: Option<&str>) -> Option<String> {
+    let path = image_path.map(str::trim).filter(|value| !value.is_empty())?;
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(str::to_string)
+}
+
+fn is_catalog_copy(file_name: &str, catalog_file: Option<&str>) -> bool {
+    catalog_file.is_some_and(|name| name.eq_ignore_ascii_case(file_name))
+}
+
 pub fn list_photos(
     conn: &Connection,
     inventory_item_id: i64,
 ) -> Result<Vec<InventoryPhotoMeta>, DbError> {
+    let catalog_file = conn
+        .query_row(
+            "SELECT p.image_path
+             FROM inventory_items i
+             JOIN products p ON p.id = i.product_id
+             WHERE i.id = ?1",
+            [inventory_item_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    let catalog_file = catalog_copy_file_name(catalog_file.as_deref());
     let mut stmt = conn.prepare(
         "SELECT id, inventory_item_id, file_name, mime_type, created_at
          FROM inventory_photos
@@ -454,7 +480,11 @@ pub fn list_photos(
     })?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(row?);
+        let photo = row?;
+        if is_catalog_copy(&photo.file_name, catalog_file.as_deref()) {
+            continue;
+        }
+        out.push(photo);
     }
     Ok(out)
 }
@@ -1154,14 +1184,24 @@ fn select_sql(where_clause: &str) -> String {
                 p.bl_min_price_grosze,
                 p.bo_min_price_grosze,
                 i.received_free,
-                (SELECT pi.purchase_id FROM purchase_items pi WHERE pi.inventory_item_id = i.id LIMIT 1)
+                (SELECT pi.purchase_id FROM purchase_items pi WHERE pi.inventory_item_id = i.id LIMIT 1),
+                p.release_year,
+                p.piece_count
          FROM inventory_items i
          JOIN products p ON p.id = i.product_id
          LEFT JOIN locations l ON l.id = i.location_id
          LEFT JOIN (
-            SELECT inventory_item_id, COUNT(*) AS photo_count, MIN(id) AS first_photo_id
-            FROM inventory_photos
-            GROUP BY inventory_item_id
+            SELECT ip.inventory_item_id, COUNT(*) AS photo_count, MIN(ip.id) AS first_photo_id
+            FROM inventory_photos ip
+            JOIN inventory_items ii ON ii.id = ip.inventory_item_id
+            JOIN products pp ON pp.id = ii.product_id
+            WHERE IFNULL(pp.image_path, '') = ''
+               OR (
+                    ip.file_name != pp.image_path
+                    AND pp.image_path NOT LIKE '%/' || ip.file_name
+                    AND pp.image_path NOT LIKE '%\\' || ip.file_name
+               )
+            GROUP BY ip.inventory_item_id
          ) ph ON ph.inventory_item_id = i.id
          {where_clause}"
     )
@@ -1197,6 +1237,8 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InventoryItem> {
         bo_min_value_grosze: row.get(25)?,
         received_free: row.get::<_, i64>(26)? != 0,
         purchase_id: row.get(27)?,
+        product_release_year: row.get(28)?,
+        product_piece_count: row.get(29)?,
     })
 }
 
@@ -1469,6 +1511,40 @@ mod tests {
             assert_eq!(rows[0].market_value_grosze, 12_000);
             assert_eq!(rows[0].origin, "manual");
             assert_ne!(rows[0].origin, "demo");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn catalog_copy_is_not_counted_as_item_photo() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let product_id = seed_product(conn, "75478");
+            crate::db::products::set_product_image_path(conn, "75478", "/tmp/grafiki/75478.jpg")?;
+            let number = allocate_instance_number(conn, product_id)?;
+            let id = insert_item(conn, &create_input(product_id), &number)?;
+            add_photo_from_bytes(conn, id, "75478.jpg", &[0xFF, 0xD8, 0xFF, 0x00])?;
+            add_photo_from_bytes(conn, id, "extra.jpg", &[0xFF, 0xD8, 0xFF, 0x01])?;
+            let listed = list_items(
+                conn,
+                &InventoryListQuery {
+                    query: Some("75478".into()),
+                    status: None,
+                    product_id: None,
+                    location_id: None,
+                    product_type: None,
+                    series: None,
+                    condition_label: None,
+                    has_photos: None,
+                    sort_by: "instance_number".into(),
+                    sort_dir: "asc".into(),
+                },
+            )?;
+            assert_eq!(listed[0].photo_count, 1);
+            let photos = list_photos(conn, id)?;
+            assert_eq!(photos.len(), 1);
+            assert_eq!(photos[0].file_name, "extra.jpg");
             Ok(())
         })
         .unwrap();

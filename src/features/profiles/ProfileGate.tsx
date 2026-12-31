@@ -1,6 +1,7 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { InfoHover } from "../../components/InfoHover";
+import { StatusOk } from "../../components/StatusOk";
 import { hideAppSplash } from "../../components/SplashScreen";
 import { SetupCornerTools } from "../../components/SidebarFooter";
 import { useI18n } from "../../i18n";
@@ -157,18 +158,19 @@ export function ProfileGate({ onOpened }: { onOpened: (profile: ProfileSummary) 
 
   return (
     <div className="app-shell app-setup-gate profile-gate text-[var(--text)]">
+      <div className="profile-gate-brand" aria-hidden="true">
+        <img src="/app-icon.png" alt="" />
+        <p>{t("app.name")}</p>
+      </div>
+      <div className="profile-gate-panel">
       <div className="app-card w-full max-w-lg p-5">
-        <div className="mb-3 flex items-center gap-3">
-          <img src="/app-icon.png" alt="" className="h-12 w-12 rounded-xl" />
-          <div>
-            <p className="app-muted text-xs">{t("app.name")}</p>
-            <h1 className="flex items-center gap-2 text-lg font-semibold">
-              {t("profiles.title")}
-              {(profiles?.length ?? 0) > 0 ? <InfoHover text={t("profiles.hint")} /> : null}
-            </h1>
-          </div>
+        <div className="mb-3">
+          <h1 className="flex items-center gap-2 text-lg font-semibold">
+            {t("profiles.title")}
+            {(profiles?.length ?? 0) > 0 ? <InfoHover text={t("profiles.hint")} /> : null}
+          </h1>
         </div>
-        {error ? <p className="mt-3 text-sm text-[var(--danger)]">{error}</p> : null}
+        <StatusOk className="mt-3" tone="error" text={error} onClose={() => setError(null)} />
         <ul className="mt-4 flex flex-col gap-2">
           {(profiles ?? []).map((profile) => (
             <li key={profile.id} className="rounded-xl border border-[var(--border)] p-3">
@@ -432,6 +434,8 @@ export function ProfileGate({ onOpened }: { onOpened: (profile: ProfileSummary) 
           </button>
         </div>
         ) : null}
+      </div>
+      <p className="profile-gate-credit">Aplikacja stworzona przy pomocy AI - bachutm © - 2026</p>
       </div>
       <SetupCornerTools themePref={themePref} onThemeChange={setThemePref} />
     </div>

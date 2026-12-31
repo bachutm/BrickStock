@@ -243,6 +243,131 @@ pub struct CatalogLookupResult {
     pub image_url: Option<String>,
 }
 
+pub fn lookup_catalog_price(
+    db: &Database,
+    sku: &str,
+    product_type: Option<&str>,
+    condition_label: Option<&str>,
+) -> Result<Option<i64>, ExternalApiError> {
+    let sku = sku.trim();
+    if sku.is_empty() {
+        return Err(ExternalApiError::Business("SKU jest wymagane".into()));
+    }
+    let kind = product_type.unwrap_or("SET").trim().to_uppercase();
+    let used = condition_is_used(condition_label);
+    let nou = if used { "U" } else { "N" };
+    let currency = db.with_conn(settings::get_currency)?;
+
+    if let Some(account) = db.with_conn(settings::get_bricklink_account)? {
+        note_request(db, crate::db::api_quota::ApiProvider::BrickLink)?;
+        if let Ok(Some(quote)) = lookup_bricklink_avg_price(&account, sku, &kind, nou, &currency) {
+            if let Some(avg) = quote.avg.filter(|value| *value > 0) {
+                return Ok(Some(avg));
+            }
+        }
+    }
+    if let Some(account) = db.with_conn(settings::get_brickowl_account)? {
+        note_request(db, crate::db::api_quota::ApiProvider::BrickOwl)?;
+        let gbp_rate = fetch_fx_quote("GBP", &currency)
+            .map(|quote| quote.rate)
+            .unwrap_or(0.0);
+        if gbp_rate > 0.0 {
+            if let Ok(Some(quote)) =
+                lookup_brickowl_price(&account.api_key, sku, &kind, used, gbp_rate)
+            {
+                if let Some(avg) = quote.avg.filter(|value| *value > 0) {
+                    return Ok(Some(avg));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub fn lookup_catalog_price_guides(
+    db: &Database,
+    sku: &str,
+    product_type: Option<&str>,
+    condition_label: Option<&str>,
+) -> Result<CatalogPriceGuides, ExternalApiError> {
+    let sku = sku.trim();
+    if sku.is_empty() {
+        return Err(ExternalApiError::Business("SKU jest wymagane".into()));
+    }
+    let kind = product_type.unwrap_or("SET").trim().to_uppercase();
+    let used = condition_is_used(condition_label);
+    let nou = if used { "U" } else { "N" };
+    let currency = db.with_conn(settings::get_currency)?;
+    let mut sources = Vec::new();
+
+    let bricklink = db.with_conn(settings::get_bricklink_account)?;
+    if let Some(account) = bricklink {
+        note_request(db, crate::db::api_quota::ApiProvider::BrickLink)?;
+        let quote = lookup_bricklink_avg_price(&account, sku, &kind, nou, &currency)
+            .ok()
+            .flatten();
+        sources.push(CatalogPriceSource {
+            source: "bricklink".into(),
+            connected: true,
+            min_grosze: quote.as_ref().and_then(|row| row.min),
+            avg_grosze: quote.as_ref().and_then(|row| row.avg),
+            max_grosze: quote.as_ref().and_then(|row| row.max),
+            period_months: 6,
+            new_or_used: nou.into(),
+        });
+    } else {
+        sources.push(CatalogPriceSource {
+            source: "bricklink".into(),
+            connected: false,
+            min_grosze: None,
+            avg_grosze: None,
+            max_grosze: None,
+            period_months: 6,
+            new_or_used: nou.into(),
+        });
+    }
+
+    let brickowl = db.with_conn(settings::get_brickowl_account)?;
+    if let Some(account) = brickowl {
+        note_request(db, crate::db::api_quota::ApiProvider::BrickOwl)?;
+        let gbp_rate = fetch_fx_quote("GBP", &currency)
+            .map(|quote| quote.rate)
+            .unwrap_or(0.0);
+        let quote = if gbp_rate > 0.0 {
+            lookup_brickowl_price(&account.api_key, sku, &kind, used, gbp_rate)
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        sources.push(CatalogPriceSource {
+            source: "brickowl".into(),
+            connected: true,
+            min_grosze: quote.as_ref().and_then(|row| row.min),
+            avg_grosze: quote.as_ref().and_then(|row| row.avg),
+            max_grosze: quote.as_ref().and_then(|row| row.max),
+            period_months: 6,
+            new_or_used: nou.into(),
+        });
+    } else {
+        sources.push(CatalogPriceSource {
+            source: "brickowl".into(),
+            connected: false,
+            min_grosze: None,
+            avg_grosze: None,
+            max_grosze: None,
+            period_months: 6,
+            new_or_used: nou.into(),
+        });
+    }
+
+    Ok(CatalogPriceGuides {
+        sku: sku.to_string(),
+        condition_label: condition_label.unwrap_or("").to_string(),
+        sources,
+    })
+}
+
 pub fn lookup_catalog_sku(
     db: &Database,
     sku: &str,
@@ -262,17 +387,32 @@ pub fn lookup_catalog_sku(
         if let Some(account) = db.with_conn(settings::get_bricklink_account)? {
             note_request(db, crate::db::api_quota::ApiProvider::BrickLink)?;
             if let Some(found) = lookup_bricklink(&account, sku, &kind)? {
-                return Ok(attach_catalog_image(db, found));
+                return Ok(attach_catalog_image(db, fill_missing_release_year(db, found)?));
             }
         }
         if let Some(account) = db.with_conn(settings::get_rebrickable_account)? {
             note_request(db, crate::db::api_quota::ApiProvider::Rebrickable)?;
             if let Some(found) = lookup_rebrickable(&account.api_key, sku, &kind)? {
-                return Ok(attach_catalog_image(db, found));
+                return Ok(attach_catalog_image(db, fill_missing_release_year(db, found)?));
+            }
+        }
+        if let Some(account) = db.with_conn(settings::get_brickowl_account)? {
+            note_request(db, crate::db::api_quota::ApiProvider::BrickOwl)?;
+            match lookup_brickowl_catalog(&account.api_key, sku, &kind)? {
+                BrickOwlCatalogLookup::Found(found) => {
+                    return Ok(attach_catalog_image(db, fill_missing_release_year(db, found)?));
+                }
+                BrickOwlCatalogLookup::NeedsCatalogAccess => {
+                    return Err(ExternalApiError::Business(
+                        "BrickOwl nie oddaje danych przedmiotu. Konto wymaga zgody katalogu BrickOwl."
+                            .into(),
+                    ));
+                }
+                BrickOwlCatalogLookup::Missing => {}
             }
         }
         return Err(ExternalApiError::Business(
-            "Nie znaleziono SKU w Rebrickable/BrickLink. Połącz konto w Ustawieniach albo wpisz dane ręcznie."
+            "Nie znaleziono SKU w Rebrickable/BrickLink/BrickOwl. Połącz konto w Ustawieniach albo wpisz dane ręcznie."
                 .into(),
         ));
     }
@@ -280,19 +420,120 @@ pub fn lookup_catalog_sku(
     if let Some(account) = db.with_conn(settings::get_rebrickable_account)? {
         note_request(db, crate::db::api_quota::ApiProvider::Rebrickable)?;
         if let Some(found) = lookup_rebrickable(&account.api_key, sku, &kind)? {
-            return Ok(attach_catalog_image(db, found));
+            return Ok(attach_catalog_image(db, fill_missing_release_year(db, found)?));
         }
     }
     if let Some(account) = db.with_conn(settings::get_bricklink_account)? {
         note_request(db, crate::db::api_quota::ApiProvider::BrickLink)?;
         if let Some(found) = lookup_bricklink(&account, sku, &kind)? {
-            return Ok(attach_catalog_image(db, found));
+            return Ok(attach_catalog_image(db, fill_missing_release_year(db, found)?));
+        }
+    }
+    if let Some(account) = db.with_conn(settings::get_brickowl_account)? {
+        note_request(db, crate::db::api_quota::ApiProvider::BrickOwl)?;
+        match lookup_brickowl_catalog(&account.api_key, sku, &kind)? {
+            BrickOwlCatalogLookup::Found(found) => {
+                return Ok(attach_catalog_image(db, fill_missing_release_year(db, found)?));
+            }
+            BrickOwlCatalogLookup::NeedsCatalogAccess => {
+                return Err(ExternalApiError::Business(
+                    "BrickOwl nie oddaje danych przedmiotu. Konto wymaga zgody katalogu BrickOwl."
+                        .into(),
+                ));
+            }
+            BrickOwlCatalogLookup::Missing => {}
         }
     }
     Err(ExternalApiError::Business(
-        "Nie znaleziono SKU w Rebrickable/BrickLink. Połącz konto w Ustawieniach albo wpisz dane ręcznie."
+        "Nie znaleziono SKU w Rebrickable/BrickLink/BrickOwl. Połącz konto w Ustawieniach albo wpisz dane ręcznie."
             .into(),
     ))
+}
+
+fn fill_missing_release_year(
+    db: &Database,
+    mut found: CatalogLookupResult,
+) -> Result<CatalogLookupResult, ExternalApiError> {
+    if found.release_year.is_none() && found.source != "bricklink" {
+        if let Some(account) = db.with_conn(settings::get_bricklink_account)? {
+            note_request(db, crate::db::api_quota::ApiProvider::BrickLink)?;
+            if let Some(item) = lookup_bricklink(&account, &found.sku, &found.product_type)? {
+                found.release_year = item.release_year;
+            }
+        }
+    }
+    found.piece_count = usable_piece_count(found.piece_count);
+    if found.piece_count.is_none() && found.source != "rebrickable" {
+        if let Some(account) = db.with_conn(settings::get_rebrickable_account)? {
+            note_request(db, crate::db::api_quota::ApiProvider::Rebrickable)?;
+            if let Some(item) = lookup_rebrickable(&account.api_key, &found.sku, &found.product_type)? {
+                found.piece_count = usable_piece_count(item.piece_count);
+            }
+        }
+    }
+    // Rebrickable dla nowych zestawów często oddaje num_parts = 0, dopóki nie ma inwentarza.
+    if found.piece_count.is_none() && found.product_type.eq_ignore_ascii_case("SET") {
+        found.piece_count = fetch_brickset_pieces(&found.sku);
+    }
+    Ok(found)
+}
+
+fn usable_piece_count(value: Option<i32>) -> Option<i32> {
+    value.filter(|count| *count > 0)
+}
+
+fn brickset_set_num(sku: &str) -> String {
+    let sku = sku.trim();
+    if sku.contains('-') {
+        sku.to_string()
+    } else {
+        format!("{sku}-1")
+    }
+}
+
+fn parse_brickset_pieces(html: &str) -> Option<i32> {
+    let rest = html.split("<dt>Pieces</dt>").nth(1)?;
+    let dd = rest.split("<dd>").nth(1)?;
+    let inner = dd.split("</dd>").next()?;
+    let mut digits = String::new();
+    let mut in_tag = false;
+    for ch in inner.chars() {
+        if ch == '<' {
+            in_tag = true;
+            continue;
+        }
+        if ch == '>' {
+            in_tag = false;
+            continue;
+        }
+        if in_tag {
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else if !digits.is_empty() {
+            break;
+        }
+    }
+    usable_piece_count(digits.parse().ok())
+}
+
+fn fetch_brickset_pieces(sku: &str) -> Option<i32> {
+    let set_num = brickset_set_num(sku);
+    if set_num.is_empty() {
+        return None;
+    }
+    let client = brickowl_client().ok()?;
+    pace_external_api();
+    let response = client
+        .get(format!("https://brickset.com/sets/{set_num}"))
+        .header("Accept", "text/html")
+        .send()
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    parse_brickset_pieces(&response.text().ok()?)
 }
 
 pub fn fetch_catalog_photos_for_skus<F>(
@@ -706,7 +947,7 @@ fn catalog_from_rb_minifig(body: RbMinifig, fallback_sku: &str) -> Option<Catalo
         product_type: "FIGURE".into(),
         series: None,
         release_year: None,
-        piece_count: body.num_parts,
+        piece_count: usable_piece_count(body.num_parts),
         source: "rebrickable".into(),
         rebrickable_sku: fig,
         image_path: None,
@@ -1052,7 +1293,7 @@ fn lookup_rebrickable(
             product_type: "SET".into(),
             series,
             release_year: body.year,
-            piece_count: body.num_parts,
+            piece_count: usable_piece_count(body.num_parts),
             source: "rebrickable".into(),
             rebrickable_sku: None,
             image_path: None,
@@ -1130,6 +1371,27 @@ fn lookup_bricklink(
 pub struct GuideQuote {
     pub avg: Option<i64>,
     pub min: Option<i64>,
+    pub max: Option<i64>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPriceSource {
+    pub source: String,
+    pub connected: bool,
+    pub min_grosze: Option<i64>,
+    pub avg_grosze: Option<i64>,
+    pub max_grosze: Option<i64>,
+    pub period_months: i64,
+    pub new_or_used: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPriceGuides {
+    pub sku: String,
+    pub condition_label: String,
+    pub sources: Vec<CatalogPriceSource>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1295,8 +1557,22 @@ where
     })
 }
 
+fn filter_locations(
+    items: Vec<crate::db::inventory::InventoryItem>,
+    location_ids: Option<&[i64]>,
+) -> Vec<crate::db::inventory::InventoryItem> {
+    let Some(ids) = location_ids.filter(|rows| !rows.is_empty()) else {
+        return items;
+    };
+    items
+        .into_iter()
+        .filter(|item| item.location_id.is_some_and(|id| ids.contains(&id)))
+        .collect()
+}
+
 pub fn refresh_inventory_prices<F>(
     db: &Database,
+    location_ids: Option<Vec<i64>>,
     mut progress: F,
 ) -> Result<WantedPriceRefresh, ExternalApiError>
 where
@@ -1306,23 +1582,26 @@ where
         .with_conn(settings::get_bricklink_account)?
         .ok_or_else(|| ExternalApiError::Business("BrickLink nie jest połączony".into()))?;
     let currency = db.with_conn(settings::get_currency)?;
-    let items = db.with_conn(|conn| {
-        crate::db::inventory::list_items(
-            conn,
-            &crate::db::inventory::InventoryListQuery {
-                query: None,
-                status: Some("IN_STOCK".into()),
-                product_id: None,
-                location_id: None,
-                product_type: None,
-                series: None,
-                condition_label: None,
-                has_photos: None,
-                sort_by: "instance_number".into(),
-                sort_dir: "asc".into(),
-            },
-        )
-    })?;
+    let items = filter_locations(
+        db.with_conn(|conn| {
+            crate::db::inventory::list_items(
+                conn,
+                &crate::db::inventory::InventoryListQuery {
+                    query: None,
+                    status: Some("IN_STOCK".into()),
+                    product_id: None,
+                    location_id: None,
+                    product_type: None,
+                    series: None,
+                    condition_label: None,
+                    has_photos: None,
+                    sort_by: "instance_number".into(),
+                    sort_dir: "asc".into(),
+                },
+            )
+        })?,
+        location_ids.as_deref(),
+    );
     let mut cache: HashMap<(String, String, String), Option<GuideQuote>> = HashMap::new();
     let total = items.len() as i64;
     let mut updated = 0i64;
@@ -1413,6 +1692,7 @@ where
 
 pub fn refresh_inventory_prices_brickowl<F>(
     db: &Database,
+    location_ids: Option<Vec<i64>>,
     mut progress: F,
 ) -> Result<WantedPriceRefresh, ExternalApiError>
 where
@@ -1423,23 +1703,26 @@ where
         .ok_or_else(|| ExternalApiError::Business("BrickOwl nie jest połączony".into()))?;
     let currency = db.with_conn(settings::get_currency)?;
     let gbp_rate = fetch_fx_quote("GBP", &currency)?.rate;
-    let items = db.with_conn(|conn| {
-        crate::db::inventory::list_items(
-            conn,
-            &crate::db::inventory::InventoryListQuery {
-                query: None,
-                status: Some("IN_STOCK".into()),
-                product_id: None,
-                location_id: None,
-                product_type: None,
-                series: None,
-                condition_label: None,
-                has_photos: None,
-                sort_by: "instance_number".into(),
-                sort_dir: "asc".into(),
-            },
-        )
-    })?;
+    let items = filter_locations(
+        db.with_conn(|conn| {
+            crate::db::inventory::list_items(
+                conn,
+                &crate::db::inventory::InventoryListQuery {
+                    query: None,
+                    status: Some("IN_STOCK".into()),
+                    product_id: None,
+                    location_id: None,
+                    product_type: None,
+                    series: None,
+                    condition_label: None,
+                    has_photos: None,
+                    sort_by: "instance_number".into(),
+                    sort_dir: "asc".into(),
+                },
+            )
+        })?,
+        location_ids.as_deref(),
+    );
     let mut cache: HashMap<(String, String, bool), Option<GuideQuote>> = HashMap::new();
     let total = items.len() as i64;
     let mut updated = 0i64;
@@ -1513,7 +1796,7 @@ where
 fn brickowl_client() -> Result<reqwest::blocking::Client, ExternalApiError> {
     Ok(reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("BrickStock/0.1.6")
+        .user_agent("BrickStock/0.1.7")
         .build()?)
 }
 
@@ -1674,6 +1957,112 @@ fn first_id_string(value: &serde_json::Value) -> Option<String> {
     })
 }
 
+enum BrickOwlCatalogLookup {
+    Found(CatalogLookupResult),
+    NeedsCatalogAccess,
+    Missing,
+}
+
+fn lookup_brickowl_catalog(
+    api_key: &str,
+    sku: &str,
+    kind: &str,
+) -> Result<BrickOwlCatalogLookup, ExternalApiError> {
+    let client = brickowl_client()?;
+    let auth = format!("Bearer {}", api_key.trim());
+    let Some(boid) = brickowl_resolve_boid(&client, &auth, sku, kind)? else {
+        return Ok(BrickOwlCatalogLookup::Missing);
+    };
+    pace_external_api();
+    let response = client
+        .get("https://api.brickowl.com/v1/catalog/lookup")
+        .header("Authorization", &auth)
+        .query(&[("boid", boid.as_str())])
+        .send()?;
+    let status = response.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Ok(BrickOwlCatalogLookup::NeedsCatalogAccess);
+    }
+    if !status.is_success() {
+        return Ok(BrickOwlCatalogLookup::Missing);
+    }
+    let body = response.text().unwrap_or_default();
+    if body.to_ascii_lowercase().contains("catalog") && body.to_ascii_lowercase().contains("permission")
+    {
+        return Ok(BrickOwlCatalogLookup::NeedsCatalogAccess);
+    }
+    Ok(match parse_brickowl_catalog(&body, sku, kind) {
+        Some(found) => BrickOwlCatalogLookup::Found(found),
+        None => BrickOwlCatalogLookup::Missing,
+    })
+}
+
+fn parse_brickowl_catalog(body: &str, sku: &str, kind: &str) -> Option<CatalogLookupResult> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let name = value.get("name")?.as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let product_type = match value
+        .get("type")
+        .and_then(|item| item.as_str())
+        .unwrap_or(kind)
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "minifigure" | "minifig" => "FIGURE",
+        "part" => "PART",
+        "gear" => "GEAR",
+        "instructions" => "INSTRUCTION",
+        "packaging" => "BOX",
+        _ => {
+            if kind.eq_ignore_ascii_case("FIGURE") {
+                "FIGURE"
+            } else if kind.eq_ignore_ascii_case("PART") {
+                "PART"
+            } else {
+                "SET"
+            }
+        }
+    };
+    let release_year = value
+        .get("first_available")
+        .and_then(|item| item.as_str())
+        .and_then(|raw| raw.trim().get(..4))
+        .and_then(|year| year.parse::<i32>().ok());
+    let series = value
+        .get("cat_name_path")
+        .and_then(|item| item.as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let image_url = value
+        .get("images")
+        .and_then(|item| item.as_array())
+        .and_then(|images| images.first())
+        .and_then(|image| {
+            image
+                .get("medium")
+                .or_else(|| image.get("large"))
+                .or_else(|| image.get("small"))
+                .and_then(|url| url.as_str())
+        })
+        .map(str::to_string);
+    Some(CatalogLookupResult {
+        sku: sku.to_string(),
+        name: name.to_string(),
+        product_type: product_type.into(),
+        series,
+        release_year,
+        piece_count: None,
+        source: "brickowl".into(),
+        rebrickable_sku: None,
+        image_path: None,
+        image_url,
+    })
+}
+
 fn lookup_brickowl_price(
     api_key: &str,
     sku: &str,
@@ -1707,10 +2096,11 @@ fn lookup_brickowl_price(
     };
     let avg = scale(quote.avg);
     let min = scale(quote.min);
-    if avg.is_none() && min.is_none() {
+    let max = scale(quote.max);
+    if avg.is_none() && min.is_none() && max.is_none() {
         return Ok(None);
     }
-    Ok(Some(GuideQuote { avg, min }))
+    Ok(Some(GuideQuote { avg, min, max }))
 }
 
 fn brickowl_item_type(kind: &str) -> &'static str {
@@ -1841,10 +2231,24 @@ fn parse_brickowl_quote(body: &str, used: bool) -> Option<GuideQuote> {
             }
         }
     }
-    if avg.is_none() && min.is_none() {
+    let max_keys: &[&str] = if used {
+        &["6months_max_used", "current_max_used", "6months_max_all", "current_max_all"]
+    } else {
+        &["6months_max_new", "current_max_new", "6months_max_all", "current_max_all"]
+    };
+    let mut max = None;
+    for key in max_keys {
+        if let Some(raw) = parsed.get(*key).and_then(json_number_string) {
+            if let Some(price) = parse_bl_price(&raw) {
+                max = Some(price);
+                break;
+            }
+        }
+    }
+    if avg.is_none() && min.is_none() && max.is_none() {
         None
     } else {
-        Some(GuideQuote { avg, min })
+        Some(GuideQuote { avg, min, max })
     }
 }
 
@@ -1969,6 +2373,7 @@ fn fetch_bricklink_price(
         qty_avg_price: Option<String>,
         avg_price: Option<String>,
         min_price: Option<String>,
+        max_price: Option<String>,
     }
     #[derive(Deserialize)]
     struct BlPriceEnvelope {
@@ -1986,10 +2391,11 @@ fn fetch_bricklink_price(
         .and_then(parse_bl_price)
         .or_else(|| data.avg_price.as_deref().and_then(parse_bl_price));
     let min = data.min_price.as_deref().and_then(parse_bl_price);
-    if avg.is_none() && min.is_none() {
+    let max = data.max_price.as_deref().and_then(parse_bl_price);
+    if avg.is_none() && min.is_none() && max.is_none() {
         return Ok(None);
     }
-    Ok(Some(GuideQuote { avg, min }))
+    Ok(Some(GuideQuote { avg, min, max }))
 }
 
 pub fn parse_bl_price(raw: &str) -> Option<i64> {
@@ -2216,6 +2622,26 @@ mod tests {
     }
 
     #[test]
+    fn parse_brickowl_quote_reads_six_month_min_avg_max() {
+        let body = r#"{
+            "6months_average_new": "6.27",
+            "6months_min_new": "4.10",
+            "6months_max_new": "9.50",
+            "6months_average_used": "0.16",
+            "6months_min_used": "0.10",
+            "6months_max_used": "0.40"
+        }"#;
+        let new = parse_brickowl_quote(body, false).expect("new");
+        assert_eq!(new.min, Some(410));
+        assert_eq!(new.avg, Some(627));
+        assert_eq!(new.max, Some(950));
+        let used = parse_brickowl_quote(body, true).expect("used");
+        assert_eq!(used.min, Some(10));
+        assert_eq!(used.avg, Some(16));
+        assert_eq!(used.max, Some(40));
+    }
+
+    #[test]
     fn parse_brickowl_inventory_keeps_minifigs() {
         let figs = parse_brickowl_inventory_minifigs(
             r#"[
@@ -2245,5 +2671,40 @@ mod tests {
     fn same_currency_quote_is_one() {
         let quote = fetch_fx_quote("eur", "EUR").unwrap();
         assert_eq!(quote.rate, 1.0);
+    }
+
+    #[test]
+    fn parse_brickowl_catalog_reads_name_and_image() {
+        let body = r#"{
+          "name": "X-Wing Starfighter",
+          "type": "Set",
+          "first_available": "2018",
+          "cat_name_path": "Sets / Star Wars",
+          "images": [{"medium": "https://img.example/x.jpg"}]
+        }"#;
+        let found = parse_brickowl_catalog(body, "75301", "SET").expect("catalog");
+        assert_eq!(found.name, "X-Wing Starfighter");
+        assert_eq!(found.product_type, "SET");
+        assert_eq!(found.release_year, Some(2018));
+        assert_eq!(found.series.as_deref(), Some("Sets / Star Wars"));
+        assert_eq!(found.source, "brickowl");
+        assert_eq!(found.image_url.as_deref(), Some("https://img.example/x.jpg"));
+    }
+
+    #[test]
+    fn parse_brickset_pieces_reads_plain_and_linked_counts() {
+        assert_eq!(
+            parse_brickset_pieces("<dt>Pieces</dt>\n            <dd>676</dd>"),
+            Some(676)
+        );
+        assert_eq!(
+            parse_brickset_pieces(
+                "<dt>Pieces</dt>\n            <dd><a class='plain' href='/inventories/75301-1'>474</a></dd>"
+            ),
+            Some(474)
+        );
+        assert_eq!(parse_brickset_pieces("<dt>Pieces</dt><dd></dd>"), None);
+        assert_eq!(usable_piece_count(Some(0)), None);
+        assert_eq!(brickset_set_num("75478"), "75478-1");
     }
 }

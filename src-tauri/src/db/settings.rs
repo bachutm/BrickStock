@@ -28,6 +28,7 @@ const SALES_CHANNELS_KEY: &str = "sales.channels";
 pub const BACKUP_KEEP_DEFAULT: i64 = 5;
 pub const IMPORT_HASHES_KEY: &str = "import.file_hashes";
 pub const CATALOG_IMAGES_DIR_KEY: &str = "catalog_images_dir";
+pub const ACCOUNTING_DOCS_DIR_KEY: &str = "accounting_docs_dir";
 const CURRENCIES: &[&str] = &["PLN", "EUR", "USD", "GBP", "CZK"];
 const FX_INTERVALS: &[i64] = &[15, 60, 360, 1440];
 
@@ -261,21 +262,24 @@ pub fn wipe_business_data(conn: &Connection) -> Result<(), DbError> {
             DELETE FROM issue_counters;
             DELETE FROM reverse_counters;
             DELETE FROM activity_limits;
+            DELETE FROM custom_product_types;
+            DELETE FROM price_corrections;
+            DELETE FROM doc_counters;
+            DELETE FROM activity_other_income;
+            DELETE FROM accounting_purchase_dismissed;
+            DELETE FROM tax_year_params;
+            DELETE FROM app_settings;
+            UPDATE settings SET value = 'PLN' WHERE key = 'currency';
             ",
         )?;
         let _ = tx.execute("DELETE FROM sqlite_sequence", []);
         crate::db::accounting::seed_default_limit_if_empty(&tx)?;
-        clear_bricklink_account(&tx)?;
-        clear_rebrickable_account(&tx)?;
-        clear_brickowl_account(&tx)?;
-        clear_klockoradar_account(&tx)?;
-        delete_setting(&tx, SELLER_KEY)?;
-        delete_setting(&tx, RESET_PASSWORD_KEY)?;
-        delete_setting(&tx, RESET_PASSWORD_PLAIN_KEY)?;
-        delete_setting(&tx, RESET_RECOVERY_KEY)?;
-        delete_setting(&tx, RESET_HINT_QUESTION_KEY)?;
-        delete_setting(&tx, RESET_HINT_ANSWER_KEY)?;
-        delete_setting(&tx, IMPORT_HASHES_KEY)?;
+        tx.execute(
+            "INSERT INTO tax_year_params (year, pit_threshold_grosze, vat_limit_grosze, notes)
+             VALUES (2026, 12000000, 20000000, 'Próg PIT 12/32 120000 PLN; limit VAT 200000 PLN')",
+            [],
+        )?;
+        set_setting(&tx, "vat_status", "exempt")?;
         tx.commit()?;
         Ok(())
     })();
@@ -799,6 +803,27 @@ mod tests {
                 "INSERT INTO issue_counters (year, last_n) VALUES (2026, 3)",
                 [],
             )?;
+            conn.execute("INSERT INTO custom_product_types (name) VALUES ('MOC')", [])?;
+            conn.execute(
+                "INSERT INTO price_corrections (doc_number, lines_json) VALUES ('KC/1', '[]')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO doc_counters (kind, year, last_n) VALUES ('KC', 2026, 4)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO activity_other_income (income_date, amount_grosze, description)
+                 VALUES ('2026-01-01', 1000, 'x')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO accounting_purchase_dismissed (purchase_id) VALUES (1)",
+                [],
+            )?;
+            set_currency(conn, "EUR")?;
+            set_setting(conn, "origin_pl", "1")?;
+            set_setting(conn, ACCOUNTING_DOCS_DIR_KEY, "/tmp/docs")?;
             save_reset_hint(conn, "Ulubiony zestaw?", "75301")?;
             assert_eq!(
                 get_reset_hint_question(conn)?.as_deref(),
@@ -837,6 +862,31 @@ mod tests {
             assert!(!has_reset_password(conn)?);
             assert!(!verify_reset_password(conn, "nowehaslo")?);
             assert!(get_setting(conn, RESET_PASSWORD_PLAIN_KEY)?.is_none());
+            let leftover_types: i64 =
+                conn.query_row("SELECT COUNT(*) FROM custom_product_types", [], |row| row.get(0))?;
+            assert_eq!(leftover_types, 0);
+            let leftover_kc: i64 =
+                conn.query_row("SELECT COUNT(*) FROM price_corrections", [], |row| row.get(0))?;
+            assert_eq!(leftover_kc, 0);
+            let leftover_docs: i64 =
+                conn.query_row("SELECT COUNT(*) FROM doc_counters", [], |row| row.get(0))?;
+            assert_eq!(leftover_docs, 0);
+            let leftover_income: i64 =
+                conn.query_row("SELECT COUNT(*) FROM activity_other_income", [], |row| row.get(0))?;
+            assert_eq!(leftover_income, 0);
+            let leftover_dismissed: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM accounting_purchase_dismissed",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(leftover_dismissed, 0);
+            let tax_years: i64 =
+                conn.query_row("SELECT COUNT(*) FROM tax_year_params", [], |row| row.get(0))?;
+            assert_eq!(tax_years, 1);
+            assert_eq!(get_currency(conn)?, "PLN");
+            assert!(get_setting(conn, "origin_pl")?.is_none());
+            assert!(get_setting(conn, ACCOUNTING_DOCS_DIR_KEY)?.is_none());
+            assert_eq!(get_setting(conn, "vat_status")?.as_deref(), Some("exempt"));
             save_rebrickable_account(
                 conn,
                 &RebrickableAccount {

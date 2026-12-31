@@ -1,13 +1,14 @@
 use crate::commands::CommandError;
 use crate::db::Database;
 use crate::services::external_api::{
-    self, CatalogLookupResult, ConnectionTestResult, FxQuote, MinifigAddResult, SetMinifig,
-    SetMinifigJob,
+    self, CatalogLookupResult, CatalogPriceGuides, ConnectionTestResult, FxQuote, MinifigAddResult,
+    SetMinifig, SetMinifigJob,
 };
 use crate::services::settings::{
     self, BrickLinkAccount, BrickOwlAccount, ConnectedAccountsStatus, KlockoradarAccount,
     RebrickableAccount, SalesChannels, SellerProfile,
 };
+use crate::commands::profiles::ProfileRuntime;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Clone, serde::Serialize)]
@@ -200,17 +201,18 @@ pub fn issue_reset_recovery_code(
 pub fn reset_application(
     app: AppHandle,
     db: State<'_, Database>,
+    runtime: State<'_, ProfileRuntime>,
     password: String,
     delete_backups: bool,
 ) -> Result<(), CommandError> {
     let (config_dir, data_dir) = app_dirs(&app)?;
-    Ok(settings::reset_application(
-        &db,
-        password,
-        delete_backups,
-        &config_dir,
-        &data_dir,
-    )?)
+    settings::reset_application(&db, password, delete_backups, &config_dir, &data_dir)?;
+    crate::phone::stop_phone_bridge();
+    db.close();
+    *runtime.active_id.lock().map_err(|_| CommandError {
+        message: "mutex profilu".into(),
+    })? = None;
+    Ok(())
 }
 
 #[tauri::command]
@@ -438,6 +440,44 @@ pub async fn fetch_catalog_photos_for_skus(
 }
 
 #[tauri::command]
+pub async fn lookup_catalog_price(
+    app: AppHandle,
+    sku: String,
+    product_type: Option<String>,
+    condition_label: Option<String>,
+) -> Result<Option<i64>, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        external_api::lookup_catalog_price(
+            &db,
+            &sku,
+            product_type.as_deref(),
+            condition_label.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn lookup_catalog_price_guides(
+    app: AppHandle,
+    sku: String,
+    product_type: Option<String>,
+    condition_label: Option<String>,
+) -> Result<CatalogPriceGuides, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        external_api::lookup_catalog_price_guides(
+            &db,
+            &sku,
+            product_type.as_deref(),
+            condition_label.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn lookup_catalog_sku(
     app: AppHandle,
     sku: String,
@@ -517,11 +557,12 @@ pub async fn refresh_wanted_prices_brickowl(
 #[tauri::command]
 pub async fn refresh_inventory_prices(
     app: AppHandle,
+    location_ids: Option<Vec<i64>>,
 ) -> Result<external_api::WantedPriceRefresh, CommandError> {
     join_api(
         tauri::async_runtime::spawn_blocking(move || {
             let db = app.state::<Database>();
-            let result = external_api::refresh_inventory_prices(&db, |current, total, sku| {
+            let result = external_api::refresh_inventory_prices(&db, location_ids, |current, total, sku| {
                 emit_api_progress(&app, current, total, sku, "prices");
             });
             emit_api_progress(&app, 0, 0, "", "prices");
@@ -534,12 +575,13 @@ pub async fn refresh_inventory_prices(
 #[tauri::command]
 pub async fn refresh_inventory_prices_brickowl(
     app: AppHandle,
+    location_ids: Option<Vec<i64>>,
 ) -> Result<external_api::WantedPriceRefresh, CommandError> {
     join_api(
         tauri::async_runtime::spawn_blocking(move || {
             let db = app.state::<Database>();
             let result =
-                external_api::refresh_inventory_prices_brickowl(&db, |current, total, sku| {
+                external_api::refresh_inventory_prices_brickowl(&db, location_ids, |current, total, sku| {
                     emit_api_progress(&app, current, total, sku, "prices");
                 });
             emit_api_progress(&app, 0, 0, "", "prices");

@@ -24,3 +24,18 @@ export async function updatePurchaseMeta(
     notes: input.notes,
   });
 }
+
+export async function updatePurchaseItems(
+  id: number,
+  items: Array<{
+    inventoryItemId: number;
+    unitCostGrosze: number;
+    conditionLabel: string | null;
+  }>,
+): Promise<PurchaseDetail> {
+  return invoke<PurchaseDetail>("update_purchase_items", { id, items });
+}
+
+export async function deleteReceipt(id: number): Promise<void> {
+  return invoke("delete_receipt", { id });
+}

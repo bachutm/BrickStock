@@ -1,3 +1,28 @@
+v0.1.7 — 2026-12-31
+
+Co doszło od 0.1.6:
+
+Księga i sprzedaż
+- Sprzedaż ma rodzaj: działalność nierejestrowana albo sprzedaż prywatna
+- Wysyłka od kupującego i zakładka Podatki
+- Przyjęcie: faktura albo paragon. Dokument widać przy sztuce
+- Finanse i Raporty: czytelniejszy układ i podpowiedzi przy liczbach
+
+Magazyn i sztuki
+- Przyjęcie: Pobierz ściąga katalog. Zestaw najpierw z Rebrickable, razem z elementami
+- Przyjęcie kilku sztuk nie kopiuje zdjęcia katalogu na każdą sztukę
+- Karta sztuki: dwa słupki, kody, notatki, data sprzedaży bez VAT
+- Pulpit: sprzedaż bez VAT przed i po terminie. Klik otwiera listę sztuk
+- Klienci: liczba klientów i nowi w 30 dniach
+
+Ustawienia i start
+- Ścieżki danych: jeden folder albo osobne miejsca
+- Teksty w aplikacji są prostsze
+- Komunikat błędu i sukcesu zamyka się krzyżykiem
+
+Kopie
+- Dwa ZIP-y w tej samej sekundzie nie nadpisują sobie plików tymczasowych
+
 v0.1.6 — 2026-12-26
 
 Co doszło od 0.1.5:

@@ -1,6 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
+import {
+  setDownloadHiddenToPanel,
+  subscribeDownloadUi,
+} from "../lib/downloadUi";
 
 export function BusyOverlay({
   title,
@@ -25,11 +29,14 @@ export function BusyOverlay({
 }) {
   const { t } = useI18n();
   const [minimized, setMinimized] = useState(false);
-  const dock = !blocking || minimized;
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => subscribeDownloadUi(setHidden), []);
+  const dock = !blocking || minimized || hidden;
   const pct =
     total != null && total > 0
       ? Math.min(100, Math.round((Math.max(0, current ?? 0) / total) * 100))
       : null;
+  if (hidden) return null;
   return createPortal(
     <div
       className={dock ? "api-busy-dock" : "api-busy-overlay"}
@@ -42,9 +49,16 @@ export function BusyOverlay({
           <button
             type="button"
             className="app-btn app-btn-secondary api-busy-toggle"
-            onClick={() => setMinimized((value) => !value)}
+            onClick={() => {
+              if (minimized) {
+                setMinimized(false);
+                return;
+              }
+              setMinimized(true);
+              setDownloadHiddenToPanel(true);
+            }}
           >
-            {minimized ? t("api.expand") : t("api.minimize")}
+            {minimized ? t("api.expand") : t("api.hidePanel")}
           </button>
         </div>
         {minimized ? null : detail ? <p className="app-muted mt-2 text-sm">{detail}</p> : null}

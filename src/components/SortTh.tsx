@@ -1,26 +1,32 @@
 import { useState } from "react";
+import { InfoHover } from "./InfoHover";
 
 export function SortTh({
   label,
   active,
   hint,
+  info,
   onClick,
 }: {
   label: string;
   active: boolean;
   hint: string;
+  info?: string;
   onClick: () => void;
 }) {
   return (
     <th>
-      <button
-        type="button"
-        className={`app-th-sort${active ? " is-active" : ""}`}
-        title={hint}
-        onClick={onClick}
-      >
-        {label}
-      </button>
+      <span className="inline-flex items-center gap-1">
+        <button
+          type="button"
+          className={`app-th-sort${active ? " is-active" : ""}`}
+          title={hint}
+          onClick={onClick}
+        >
+          {label}
+        </button>
+        {info ? <InfoHover text={info} /> : null}
+      </span>
     </th>
   );
 }

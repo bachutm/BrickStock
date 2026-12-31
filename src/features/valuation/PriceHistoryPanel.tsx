@@ -3,6 +3,7 @@ import { type MessageKey, useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { listProductPriceHistory } from "../../lib/inventoryApi";
 import { useMoney } from "../../lib/CurrencyProvider";
+import { StatusOk } from "../../components/StatusOk";
 import type { PriceHistoryRow } from "../../types/inventory";
 
 type Props = {
@@ -46,7 +47,7 @@ export function PriceHistoryPanel({ productId, productSku }: Props) {
       <h4 className="mb-3 font-semibold tracking-tight">
         {t("priceHistory.product", { sku: productSku })}
       </h4>
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       {rows === null ? (
         <p className="app-muted text-sm">{t("common.loading")}</p>
       ) : rows.length === 0 ? (

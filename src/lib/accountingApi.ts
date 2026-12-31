@@ -318,11 +318,13 @@ export async function fetchProfitability(
   query?: string,
   includeWanted = false,
   wantedOnly = false,
+  locationId?: number | null,
 ): Promise<ProfitabilityRow[]> {
   return invoke("accounting_profitability", {
     query: query || null,
     includeWanted,
     wantedOnly,
+    locationId: locationId ?? null,
   });
 }
 
@@ -376,6 +378,24 @@ export async function upsertActivityLimit(input: {
 
 export async function listAccountingDocs(): Promise<AccountingDocRow[]> {
   return invoke("list_accounting_docs", { limit: 200 });
+}
+
+export type PurchaseDocMarks = {
+  purchaseIds: number[];
+  inventoryItemIds: number[];
+};
+
+export async function listPurchaseDocMarks(): Promise<PurchaseDocMarks> {
+  return invoke("list_purchase_doc_marks");
+}
+
+export function itemHasPurchaseDoc(
+  item: { id: number; purchaseId?: number | null },
+  marks: PurchaseDocMarks | null,
+): boolean {
+  if (!marks) return false;
+  if (marks.inventoryItemIds.includes(item.id)) return true;
+  return item.purchaseId != null && marks.purchaseIds.includes(item.purchaseId);
 }
 
 export async function addAccountingDoc(input: {

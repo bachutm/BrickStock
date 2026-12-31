@@ -230,6 +230,28 @@ pub fn get(config_dir: &Path, id: &str) -> Result<ProfileRecord, DbError> {
         .ok_or_else(|| DbError::Business("Nie ma takiego profilu".into()))
 }
 
+pub fn id_for_db(config_dir: &Path, db_path: &Path) -> Result<Option<String>, DbError> {
+    if !index_exists(config_dir) {
+        return Ok(None);
+    }
+    Ok(load_index(config_dir)?
+        .profiles
+        .into_iter()
+        .find(|profile| same_file(Path::new(&profile.db_path), db_path))
+        .map(|profile| profile.id))
+}
+
+/// Zdejmuje profil z listy. Plików otwartej bazy nie rusza — kasuje je następny start.
+pub fn drop_open_profile(config_dir: &Path, id: &str) -> Result<(), DbError> {
+    let mut index = load_index(config_dir)?;
+    let Some(pos) = index.profiles.iter().position(|profile| profile.id == id) else {
+        return Ok(());
+    };
+    let profile = index.profiles.remove(pos);
+    remove_custom_avatar(config_dir, &profile);
+    save_index(config_dir, &index)
+}
+
 pub fn create(
     config_dir: &Path,
     data_dir: &Path,
@@ -476,6 +498,15 @@ pub fn delete(config_dir: &Path, id: &str, delete_backups: bool) -> Result<(), D
 }
 
 const AVATAR_PRESETS: [&str; 4] = ["1", "2", "3", "4"];
+const AVATAR_MAX_BYTES: usize = 20_000_000;
+const AVATAR_SIZE: u32 = 256;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvatarPreview {
+    pub mime_type: String,
+    pub data_base64: String,
+}
 
 fn avatar_dir(config_dir: &Path) -> PathBuf {
     config_dir.join("profile-avatars")
@@ -519,6 +550,142 @@ pub fn set_avatar(config_dir: &Path, id: &str, avatar: Option<&str>) -> Result<P
     Ok(summary)
 }
 
+fn is_margin_pixel(pixel: image::Rgba<u8>, background: image::Rgba<u8>) -> bool {
+    if pixel[3] < 16 {
+        return true;
+    }
+    pixel[0].abs_diff(background[0]) <= 18
+        && pixel[1].abs_diff(background[1]) <= 18
+        && pixel[2].abs_diff(background[2]) <= 18
+}
+
+fn content_box(img: &image::RgbaImage) -> (u32, u32, u32, u32) {
+    let (width, height) = img.dimensions();
+    if width == 0 || height == 0 {
+        return (0, 0, width, height);
+    }
+    let background = *img.get_pixel(0, 0);
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0;
+    let mut max_y = 0;
+    for y in 0..height {
+        for x in 0..width {
+            if is_margin_pixel(*img.get_pixel(x, y), background) {
+                continue;
+            }
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    if min_x > max_x || min_y > max_y {
+        return (0, 0, width, height);
+    }
+    let pad_x = ((max_x - min_x + 1) / 20).max(1);
+    let pad_y = ((max_y - min_y + 1) / 20).max(1);
+    let left = min_x.saturating_sub(pad_x);
+    let top = min_y.saturating_sub(pad_y);
+    let right = (max_x + pad_x + 1).min(width);
+    let bottom = (max_y + pad_y + 1).min(height);
+    (left, top, right - left, bottom - top)
+}
+
+fn shrink_for_scan(decoded: image::DynamicImage) -> image::RgbaImage {
+    let max_side = decoded.width().max(decoded.height());
+    if max_side <= 512 {
+        return decoded.to_rgba8();
+    }
+    let scale = 512.0 / max_side as f32;
+    let width = ((decoded.width() as f32) * scale).round().max(1.0) as u32;
+    let height = ((decoded.height() as f32) * scale).round().max(1.0) as u32;
+    decoded
+        .resize_exact(width, height, image::imageops::FilterType::Nearest)
+        .to_rgba8()
+}
+
+fn avatar_mime(path: &Path, bytes: &[u8]) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "png" || bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if ext == "gif" || bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if ext == "webp" {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    }
+}
+
+pub fn normalize_avatar(bytes: &[u8]) -> Result<(Vec<u8>, &'static str), DbError> {
+    let decoded = image::load_from_memory(bytes)
+        .map_err(|_| DbError::Business("Nie można odczytać avatara".into()))?;
+    let rgba = shrink_for_scan(decoded);
+    let (left, top, crop_w, crop_h) = content_box(&rgba);
+    let cropped = image::imageops::crop_imm(&rgba, left, top, crop_w.max(1), crop_h.max(1)).to_image();
+    let side = cropped.width().max(cropped.height()).max(1);
+    let background = *rgba.get_pixel(0, 0);
+    let mut square = image::RgbaImage::from_pixel(side, side, background);
+    let offset_x = (side - cropped.width()) / 2;
+    let offset_y = (side - cropped.height()) / 2;
+    image::imageops::overlay(&mut square, &cropped, i64::from(offset_x), i64::from(offset_y));
+    let resized = image::imageops::resize(
+        &square,
+        AVATAR_SIZE,
+        AVATAR_SIZE,
+        image::imageops::FilterType::Triangle,
+    );
+    let has_alpha = resized.pixels().any(|pixel| pixel[3] < 250);
+    let mut out = Vec::new();
+    if has_alpha {
+        image::DynamicImage::ImageRgba8(resized)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .map_err(|_| DbError::Business("Nie można zapisać avatara".into()))?;
+        Ok((out, "image/png"))
+    } else {
+        image::DynamicImage::ImageRgba8(resized)
+            .to_rgb8()
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)
+            .map_err(|_| DbError::Business("Nie można zapisać avatara".into()))?;
+        Ok((out, "image/jpeg"))
+    }
+}
+
+pub fn read_avatar_preview(config_dir: &Path, path: &Path) -> Result<AvatarPreview, DbError> {
+    let dir = avatar_dir(config_dir);
+    let canon = path
+        .canonicalize()
+        .map_err(|_| DbError::Business("Nie ma pliku avatara".into()))?;
+    let dir_canon = dir
+        .canonicalize()
+        .map_err(|_| DbError::Business("Nie ma pliku avatara".into()))?;
+    if !canon.starts_with(&dir_canon) || !canon.is_file() {
+        return Err(DbError::Business("Nie ma pliku avatara".into()));
+    }
+    let bytes = std::fs::read(&canon)?;
+    if let Ok(img) = image::load_from_memory(&bytes) {
+        if img.width() <= AVATAR_SIZE && img.height() <= AVATAR_SIZE {
+            return Ok(AvatarPreview {
+                mime_type: avatar_mime(&canon, &bytes).to_string(),
+                data_base64: base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    bytes,
+                ),
+            });
+        }
+    }
+    let (preview, mime) = normalize_avatar(&bytes)?;
+    Ok(AvatarPreview {
+        mime_type: mime.to_string(),
+        data_base64: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, preview),
+    })
+}
+
 pub fn set_avatar_file(config_dir: &Path, id: &str, source: &Path) -> Result<ProfileSummary, DbError> {
     let ext = source
         .extension()
@@ -529,22 +696,24 @@ pub fn set_avatar_file(config_dir: &Path, id: &str, source: &Path) -> Result<Pro
         return Err(DbError::Business("Avatar: png, jpg, webp albo gif".into()));
     }
     let bytes = std::fs::read(source)?;
-    if bytes.len() > 2_000_000 {
-        return Err(DbError::Business("Avatar może mieć najwyżej 2 MB".into()));
+    if bytes.len() > AVATAR_MAX_BYTES {
+        return Err(DbError::Business("Avatar może mieć najwyżej 20 MB".into()));
     }
+    let (normalized, mime) = normalize_avatar(&bytes)?;
+    let stored_ext = if mime == "image/png" { "png" } else { "jpg" };
     let dir = avatar_dir(config_dir);
     std::fs::create_dir_all(&dir)?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_millis())
         .unwrap_or(0);
-    let mut dest = dir.join(format!("{id}-{stamp}.{ext}"));
+    let mut dest = dir.join(format!("{id}-{stamp}.{stored_ext}"));
     let mut n = 0u32;
     while dest.exists() {
         n += 1;
-        dest = dir.join(format!("{id}-{stamp}-{n}.{ext}"));
+        dest = dir.join(format!("{id}-{stamp}-{n}.{stored_ext}"));
     }
-    layout::write_atomic(&dest, &bytes)?;
+    layout::write_atomic(&dest, &normalized)?;
     let mut index = load_index(config_dir)?;
     let profile = index
         .profiles
@@ -835,8 +1004,8 @@ mod tests {
         let listed = prepare(&config, &data).unwrap();
         let first = dir.path().join("one.png");
         let second = dir.path().join("two.png");
-        std::fs::write(&first, [0x89, b'P', b'N', b'G', 1]).unwrap();
-        std::fs::write(&second, [0x89, b'P', b'N', b'G', 2]).unwrap();
+        write_test_png(&first, [220, 30, 30, 255]);
+        write_test_png(&second, [30, 30, 220, 255]);
         let saved = set_avatar_file(&config, &listed[0].id, &first).unwrap();
         let first_path = saved.avatar.clone().unwrap();
         assert!(std::path::Path::new(&first_path).is_file());
@@ -844,7 +1013,53 @@ mod tests {
         let second_path = replaced.avatar.unwrap();
         assert_ne!(first_path, second_path);
         assert!(!std::path::Path::new(&first_path).is_file());
-        assert_eq!(std::fs::read(&second_path).unwrap(), [0x89, b'P', b'N', b'G', 2]);
+        let stored = image::load_from_memory(&std::fs::read(&second_path).unwrap()).unwrap();
+        assert_eq!(stored.width(), 256);
+        assert_eq!(stored.height(), 256);
+    }
+
+    fn write_test_png(path: &std::path::Path, color: [u8; 4]) {
+        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba(color));
+        img.save(path).unwrap();
+    }
+
+    #[test]
+    fn avatar_preview_crops_black_margins_and_squares() {
+        let mut img = image::RgbaImage::from_pixel(80, 40, image::Rgba([0, 0, 0, 255]));
+        for y in 12..28 {
+            for x in 30..50 {
+                img.put_pixel(x, y, image::Rgba([220, 40, 40, 255]));
+            }
+        }
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        let (preview, mime) = normalize_avatar(&bytes).unwrap();
+        assert_eq!(mime, "image/jpeg");
+        let out = image::load_from_memory(&preview).unwrap().to_rgb8();
+        assert_eq!(out.dimensions(), (256, 256));
+        let center = out.get_pixel(128, 128);
+        assert!(center[0] > 150);
+        let corner = out.get_pixel(2, 2);
+        assert!(corner[0] < 40 && corner[1] < 40 && corner[2] < 40);
+    }
+
+    #[test]
+    fn avatar_preview_skips_normalize_for_ready_square() {
+        let dir = tempdir().unwrap();
+        let data = dir.path().join("data");
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        seed_collection(&data.join("warehouse.sqlite"));
+        let listed = prepare(&config, &data).unwrap();
+        let source = dir.path().join("ready.png");
+        write_test_png(&source, [40, 180, 40, 255]);
+        let saved = set_avatar_file(&config, &listed[0].id, &source).unwrap();
+        let preview = read_avatar_preview(&config, std::path::Path::new(&saved.avatar.unwrap())).unwrap();
+        assert_eq!(preview.mime_type, "image/jpeg");
+        assert!(!preview.data_base64.is_empty());
     }
 
     #[test]
@@ -1025,8 +1240,14 @@ mod tests {
         assert!(PathBuf::from(&other_rec.backups_dir)
             .join("warehouse-1.sqlite")
             .is_file());
-        assert!(password_matches(&config, &default.id, "profil12").unwrap());
-        assert_eq!(list(&config).unwrap().len(), 2);
+        assert!(get(&config, &default.id).is_err());
+        assert_eq!(list(&config).unwrap().len(), 1);
+        assert_eq!(list(&config).unwrap()[0].id, other.id);
+        let stored = crate::db::layout::load(&config).unwrap();
+        assert_eq!(
+            stored.db_path,
+            data.join("warehouse.sqlite").display().to_string()
+        );
     }
 
     #[test]

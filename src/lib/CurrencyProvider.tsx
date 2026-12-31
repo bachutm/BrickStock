@@ -46,6 +46,7 @@ type CurrencyValue = {
   fxRate: number | null;
   fxDate: string | null;
   fxError: string | null;
+  setFxError: (value: string | null) => void;
   setBookCurrency: (value: Currency) => void;
   setDisplayCurrency: (value: Currency) => void;
   setCurrency: (value: Currency) => void;
@@ -198,6 +199,7 @@ export function CurrencyProvider({ children }: { children: ReactNode }) {
       fxRate,
       fxDate,
       fxError,
+      setFxError,
       setBookCurrency,
       setDisplayCurrency: setDisplay,
       setCurrency,
@@ -228,6 +230,7 @@ export function CurrencyProvider({ children }: { children: ReactNode }) {
       fxRate,
       fxDate,
       fxError,
+      setFxError,
       setBookCurrency,
       setDisplay,
       setCurrency,

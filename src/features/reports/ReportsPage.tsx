@@ -7,6 +7,7 @@ import { locationLabel } from "../../lib/locationLabel";
 import { listLocations } from "../../lib/locationsApi";
 import { useMoney } from "../../lib/CurrencyProvider";
 import { BarChart } from "../../components/BarChart";
+import { StatusOk } from "../../components/StatusOk";
 import { CustomerChartList } from "../../components/CustomerChartList";
 import { PieChart } from "../../components/PieChart";
 import { FinanceStats } from "../../components/FinanceStats";
@@ -22,6 +23,7 @@ import { getSalesChannels } from "../../lib/settingsApi";
 import { printStocktake, stocktakeDocumentHtml } from "../stocktake/printStocktake";
 import { PaperPreview } from "../../components/PaperPreview";
 import { InfoHover } from "../../components/InfoHover";
+import { PinnedSelect } from "../../components/PinnedSelect";
 import { useI18n } from "../../i18n";
 import type { Location } from "../../types/location";
 import type { ChannelStat, FinancialReport, WarehouseReportRow } from "../../types/reports";
@@ -79,7 +81,7 @@ export function ReportsPage() {
     return <p className="app-muted text-sm">{t("common.reportLoading")}</p>;
   }
   if (error && !report) {
-    return <p className="app-error">{error}</p>;
+    return <StatusOk tone="error" text={error} onClose={() => setError(null)} />;
   }
   if (!report) {
     return <p className="app-muted text-sm">{t("common.empty")}</p>;
@@ -91,28 +93,34 @@ export function ReportsPage() {
 
   const cards: Array<{
     key: string;
+    group: "stock" | "sales";
     label: string;
     value: string;
     hint: string;
     icon: ReactNode;
-    info?: string;
+    info: string;
   }> = [
     {
       key: "purchase_value",
+      group: "stock",
       label: t("dash.purchaseValue"),
       value: format(report.stockPurchaseValueGrosze),
       hint: t("reports.hintInStock"),
       icon: <IconWallet />,
+      info: t("reports.purchaseValueHint"),
     },
     {
       key: "market_value",
+      group: "stock",
       label: t("dash.marketValue"),
       value: format(report.stockMarketValueGrosze),
       hint: t("reports.hintMarket"),
       icon: <IconSpark />,
+      info: t("reports.marketValueHint"),
     },
     {
       key: "unrealized",
+      group: "stock",
       label: t("dash.unrealized"),
       value: format(report.unrealizedSpreadGrosze),
       hint: t("reports.hintSpread"),
@@ -120,22 +128,26 @@ export function ReportsPage() {
       info: t("dash.unrealizedInfo"),
     },
     {
-      key: "realized",
-      label: t("dash.realized"),
-      value: format(report.realizedProfitGrosze),
-      hint: t("reports.hintClosed"),
-      icon: <IconCheckCircle />,
-      info: t("dash.realizedInfo"),
+      key: "items",
+      group: "stock",
+      label: t("field.items"),
+      value: `${report.inWarehouseCount} / ${report.soldCount}`,
+      hint: t("reports.hintStockSold"),
+      icon: <IconWarehouseMini />,
+      info: t("reports.itemsHint"),
     },
     {
       key: "revenue",
+      group: "sales",
       label: t("common.revenue"),
       value: format(report.salesRevenueGrosze),
       hint: t("reports.pcs", { count: report.salesCount }),
       icon: <IconBag />,
+      info: t("reports.revenueHint"),
     },
     {
       key: "sale_costs",
+      group: "sales",
       label: t("reports.saleCosts"),
       value: format(
         report.salesCommissionGrosze +
@@ -150,13 +162,16 @@ export function ReportsPage() {
         other: format(report.salesOtherGrosze),
       }),
       icon: <IconBag />,
+      info: t("reports.saleCostsInfo"),
     },
     {
-      key: "items",
-      label: t("field.items"),
-      value: `${report.inWarehouseCount} / ${report.soldCount}`,
-      hint: t("reports.hintStockSold"),
-      icon: <IconWarehouseMini />,
+      key: "realized",
+      group: "sales",
+      label: t("dash.realized"),
+      value: format(report.realizedProfitGrosze),
+      hint: t("reports.hintClosed"),
+      icon: <IconCheckCircle />,
+      info: t("dash.realizedInfo"),
     },
   ];
 
@@ -186,8 +201,18 @@ export function ReportsPage() {
                 <tr>
                   <th>{t("stocktake.doc")}</th>
                   <th>{t("field.warehouse")}</th>
-                  <th>{t("stocktake.missing")}</th>
-                  <th>{t("stocktake.surplus")}</th>
+                  <th>
+                    <span className="inline-flex items-center gap-1">
+                      {t("stocktake.missing")}
+                      <InfoHover text={t("stocktake.missingHint")} />
+                    </span>
+                  </th>
+                  <th>
+                    <span className="inline-flex items-center gap-1">
+                      {t("stocktake.surplus")}
+                      <InfoHover text={t("stocktake.surplusHint")} />
+                    </span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -273,69 +298,72 @@ export function ReportsPage() {
         </div>
       ) : (
       <>
-      <div className="flex flex-nowrap items-center gap-3 overflow-x-auto">
-        <select
-          className="app-input app-input-fit"
+      <div className="flex flex-wrap items-center gap-3">
+        <PinnedSelect
+          label={t("field.warehouse")}
           value={locationId}
-          onChange={(e) => setLocationId(e.target.value)}
-          aria-label={t("locations.allWarehouses")}
-        >
-          <option value="">{t("locations.allWarehouses")}</option>
-          <option value="-1">{t("reports.wantedWarehouse")}</option>
-          {locations.map((location) => (
-            <option key={location.id} value={location.id}>
-              {locationLabel(location)}
-            </option>
-          ))}
-        </select>
-        <span className="app-muted shrink-0 text-sm">{t("reports.priceSource")}</span>
-        <select
-          className="app-input app-input-fit"
+          onChange={setLocationId}
+          options={[
+            { value: "", label: t("locations.allWarehouses") },
+            { value: "-1", label: t("reports.wantedWarehouse") },
+            ...locations.map((location) => ({
+              value: String(location.id),
+              label: locationLabel(location),
+            })),
+          ]}
+        />
+        <InfoHover text={t("reports.warehouseFilterHint")} />
+        <PinnedSelect
+          label={t("reports.priceSource")}
           value={priceSource}
-          onChange={(e) => setPriceSource(e.target.value as ReportPriceSource)}
-          aria-label={t("reports.priceSource")}
-        >
-          <option value="stored">{t("reports.priceStored")}</option>
-          <option value="bricklink">{t("reports.priceBl")}</option>
-          <option value="brickowl">{t("reports.priceBo")}</option>
-        </select>
+          onChange={(value) => setPriceSource(value as ReportPriceSource)}
+          options={[
+            { value: "stored", label: t("reports.priceStored") },
+            { value: "bricklink", label: t("reports.priceBl") },
+            { value: "brickowl", label: t("reports.priceBo") },
+          ]}
+        />
+        <InfoHover text={t("reports.priceSourceHint")} />
       </div>
 
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
 
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {cards.map((card) => (
-          <article key={card.key} className="app-card p-4">
-            <div className="flex items-center gap-2">
-              <span className="text-[var(--accent)]">{card.icon}</span>
-              <p className="app-muted text-sm">{card.label}</p>
-              {card.info ? <InfoHover text={card.info} /> : null}
-            </div>
-            <p className="mt-2 text-2xl font-semibold tracking-tight">{card.value}</p>
-            <p className="app-muted mt-1 text-xs">{card.hint}</p>
-          </article>
-        ))}
-      </div>
+      {(["stock", "sales"] as const).map((group) => (
+        <section key={group} className="flex flex-col gap-3">
+          <h3 className="font-medium">
+            {group === "stock" ? t("reports.sectionStock") : t("reports.sectionSales")}
+          </h3>
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+            {cards
+              .filter((card) => card.group === group)
+              .map((card) => (
+                <article key={card.key} className="app-card p-4">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[var(--accent)]">{card.icon}</span>
+                    <p className="app-muted text-sm">{card.label}</p>
+                    <InfoHover text={card.info} />
+                  </div>
+                  <p className="mt-2 text-2xl font-semibold tracking-tight">{card.value}</p>
+                  <p className="app-muted mt-1 text-xs">{card.hint}</p>
+                </article>
+              ))}
+          </div>
+        </section>
+      ))}
 
-      <div className="grid gap-3 xl:grid-cols-4">
+      <div className="grid gap-3 xl:grid-cols-3">
         <FinanceStats />
         <section className="app-card p-4">
           <h3 className="mb-3 font-medium">{t("charts.byCustomer")}</h3>
-          <p className="app-muted mb-2 text-xs">{t("charts.orders")}</p>
           <CustomerChartList rows={customers} />
         </section>
         <section className="app-card p-4">
-          <h3 className="mb-3 font-medium">{t("charts.byCustomer")}</h3>
+          <h3 className="mb-3 font-medium">{t("reports.customerRevenue")}</h3>
           <p className="app-muted mb-1 text-xs">{t("charts.revenue")}</p>
           <BarChart
             rows={customers.map((row) => ({ label: row.name, value: row.revenueGrosze }))}
             format={format}
           />
-        </section>
-        <section className="app-card p-4">
-          <h3 className="mb-3 font-medium">{t("charts.items")}</h3>
-          <p className="text-2xl font-semibold">{report.inWarehouseCount}</p>
-          <p className="app-muted text-xs">{t("reports.hintInStock")}</p>
         </section>
       </div>
       <div className="grid gap-3 md:grid-cols-2">
@@ -384,6 +412,13 @@ export function ReportsPage() {
                   key={key}
                   label={label}
                   hint={t("field.sortHint")}
+                  info={
+                    key === "potential"
+                      ? t("dash.unrealizedInfo")
+                      : key === "realized"
+                        ? t("dash.realizedInfo")
+                        : undefined
+                  }
                   active={warehouseSort.spec?.key === key}
                   onClick={() => warehouseSort.toggle(key)}
                 />
@@ -450,9 +485,24 @@ export function ReportsPage() {
         <table className="app-table">
           <thead>
             <tr>
-              <th>{t("reports.wantedItems")}</th>
-              <th>{t("reports.wantedTargetSum")}</th>
-              <th>{t("reports.wantedBlSum")}</th>
+              <th>
+                <span className="inline-flex items-center gap-1">
+                  {t("reports.wantedItems")}
+                  <InfoHover text={t("reports.wantedItemsHint")} />
+                </span>
+              </th>
+              <th>
+                <span className="inline-flex items-center gap-1">
+                  {t("reports.wantedTargetSum")}
+                  <InfoHover text={t("reports.wantedTargetHint")} />
+                </span>
+              </th>
+              <th>
+                <span className="inline-flex items-center gap-1">
+                  {t("reports.wantedBlSum")}
+                  <InfoHover text={t("reports.wantedBlHint")} />
+                </span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -494,6 +544,7 @@ export function ReportsPage() {
                   key={key}
                   label={label}
                   hint={t("field.sortHint")}
+                  info={key === "result" ? t("reports.byChannelInfo") : undefined}
                   active={channelSort.spec?.key === key}
                   onClick={() => channelSort.toggle(key)}
                 />

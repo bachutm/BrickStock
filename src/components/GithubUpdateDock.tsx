@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { ChangelogDialog } from "./ChangelogDialog";
+import { StatusOk } from "./StatusOk";
 import { useI18n } from "../i18n";
 import { subscribeAccountProbe, type AccountProbeRow } from "../lib/accountProbe";
 import { APP_VERSION, GITHUB_URL } from "../lib/appMeta";
@@ -10,8 +11,10 @@ import { hasUnseenChangelog, readSeenVersion } from "../lib/changelog";
 import { notifyDataChanged } from "../lib/dataEvents";
 import { formatDateTime } from "../lib/date";
 import { loadDownloadAt } from "../lib/downloadStamp";
-import { enqueueFetchBatch } from "../lib/fetchQueue";
+import { enqueueFetchBatch, requestApiCancel } from "../lib/fetchQueue";
 import { listInventory } from "../lib/inventoryApi";
+import { listLocations } from "../lib/locationsApi";
+import { locationLabel } from "../lib/locationLabel";
 import { loadPriceStamp } from "../lib/priceFetchStamp";
 import { listWishlist } from "../lib/productsApi";
 import {
@@ -23,6 +26,13 @@ import {
   refreshWantedPrices,
   refreshWantedPricesBrickowl,
 } from "../lib/settingsApi";
+import {
+  setDownloadHiddenToPanel,
+  subscribeDownloadUi,
+} from "../lib/downloadUi";
+import { subscribeFetchQueue, type FetchQueueState } from "../lib/fetchQueue";
+import { subscribeApiProgress, type ApiProgress } from "../lib/apiProgress";
+import type { Location } from "../types/location";
 import { openExternalUrl } from "../lib/skuLinks";
 import { loadWantedBlUsed, loadWantedBoUsed } from "../lib/wantedPrefs";
 
@@ -31,9 +41,11 @@ type Status = "current" | "available" | "unknown" | "downloading" | "restart";
 export function GithubUpdateDock({
   onOpenSettings,
   compact = false,
+  downloading = false,
 }: {
   onOpenSettings: () => void;
   compact?: boolean;
+  downloading?: boolean;
 }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<Status>("unknown");
@@ -49,6 +61,34 @@ export function GithubUpdateDock({
   const [tick, setTick] = useState(0);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const hideTimer = useRef<number | null>(null);
+  const [locations, setLocations] = useState<Location[]>([]);
+  const [ask, setAsk] = useState(false);
+  const [pickedLocs, setPickedLocs] = useState<number[]>([]);
+  const [kinds, setKinds] = useState({
+    pricesBl: false,
+    pricesBo: false,
+    photos: false,
+    minifigs: false,
+  });
+  const [queue, setQueue] = useState<FetchQueueState>({
+    current: null,
+    pending: [],
+    cancelling: false,
+  });
+  const [hiddenPanel, setHiddenPanel] = useState(false);
+  const [progress, setProgress] = useState<ApiProgress | null>(null);
+
+  useEffect(() => subscribeFetchQueue(setQueue), []);
+  useEffect(() => subscribeDownloadUi(setHiddenPanel), []);
+  useEffect(() => subscribeApiProgress(setProgress), []);
+  useEffect(() => {
+    void listLocations()
+      .then((rows) => {
+        setLocations(rows);
+        setPickedLocs(rows.map((row) => row.id));
+      })
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => subscribeAccountProbe((value) => setProbe(value?.rows ?? [])), []);
 
@@ -97,6 +137,7 @@ export function GithubUpdateDock({
 
   useEffect(() => {
     if (!panel) return;
+    if (busy || ask || queue.current || downloading) return;
     const arm = () => {
       if (hideTimer.current != null) window.clearTimeout(hideTimer.current);
       hideTimer.current = window.setTimeout(() => setPanel(false), 3000);
@@ -110,61 +151,85 @@ export function GithubUpdateDock({
     return () => {
       if (hideTimer.current != null) window.clearTimeout(hideTimer.current);
     };
-  }, [panel]);
+  }, [panel, busy, ask, queue.current, downloading]);
 
-  async function runDownload(kind: "pricesBl" | "pricesBo" | "photos" | "minifigs") {
-    setBusy(kind);
+  function openAsk(kind?: "pricesBl" | "pricesBo" | "photos" | "minifigs") {
+    setPanel(true);
+    setAsk(true);
+    setKinds({
+      pricesBl: kind === "pricesBl" || kind == null,
+      pricesBo: kind === "pricesBo" || kind == null,
+      photos: kind === "photos" || kind == null,
+      minifigs: kind === "minifigs" || kind == null,
+    });
+  }
+
+  async function runDownload() {
+    const locationIds = pickedLocs.length > 0 ? pickedLocs : locations.map((row) => row.id);
+    setAsk(false);
+    setBusy("run");
     setError(null);
     setNote(null);
+    setDownloadHiddenToPanel(false);
     try {
-      const batch = await enqueueFetchBatch([
-        {
-          kind: kind === "minifigs" ? "sku" : kind === "photos" ? "photos" : "prices",
-          label: t(
-            kind === "pricesBl"
-              ? "downloads.pricesBl"
-              : kind === "pricesBo"
-                ? "downloads.pricesBo"
-                : kind === "photos"
-                  ? "downloads.photos"
-                  : "downloads.minifigs",
-          ),
+      const jobs: Array<{ kind: "prices" | "photos" | "sku"; label: string; run: () => Promise<void> }> = [];
+      if (kinds.pricesBl) {
+        jobs.push({
+          kind: "prices",
+          label: t("downloads.pricesBl"),
           run: async () => {
-            if (kind === "pricesBl") {
-              const accounts = await connectedAccountsStatus();
-              if (accounts.bricklink.connected) {
-                await refreshWantedPrices(loadWantedBlUsed());
-                await refreshInventoryPrices();
-              }
-              return;
-            }
-            if (kind === "pricesBo") {
-              const accounts = await connectedAccountsStatus();
-              if (accounts.brickowl.connected) {
-                await refreshWantedPricesBrickowl(loadWantedBoUsed());
-                await refreshInventoryPricesBrickowl();
-              }
-              return;
-            }
-            if (kind === "photos") {
-              const [stock, wanted] = await Promise.all([
-                listInventory({ status: "IN_STOCK" }),
-                listWishlist(),
-              ]);
-              const skus = [
-                ...new Set(
-                  [...stock.map((item) => item.productSku), ...wanted.map((row) => row.sku)].filter(
-                    Boolean,
-                  ),
+            const accounts = await connectedAccountsStatus();
+            if (!accounts.bricklink.connected) return;
+            await refreshWantedPrices(loadWantedBlUsed());
+            await refreshInventoryPrices(locationIds);
+          },
+        });
+      }
+      if (kinds.pricesBo) {
+        jobs.push({
+          kind: "prices",
+          label: t("downloads.pricesBo"),
+          run: async () => {
+            const accounts = await connectedAccountsStatus();
+            if (!accounts.brickowl.connected) return;
+            await refreshWantedPricesBrickowl(loadWantedBoUsed());
+            await refreshInventoryPricesBrickowl(locationIds);
+          },
+        });
+      }
+      if (kinds.photos) {
+        jobs.push({
+          kind: "photos",
+          label: t("downloads.photos"),
+          run: async () => {
+            const stockLists = await Promise.all(
+              (locationIds.length > 0 ? locationIds : [null]).map((locationId) =>
+                listInventory({ status: "IN_STOCK", locationId }),
+              ),
+            );
+            const wanted = await listWishlist();
+            const skus = [
+              ...new Set(
+                [...stockLists.flat().map((item) => item.productSku), ...wanted.map((row) => row.sku)].filter(
+                  Boolean,
                 ),
-              ];
-              if (skus.length > 0) await fetchCatalogPhotosForSkus(skus);
-              return;
-            }
+              ),
+            ];
+            if (skus.length > 0) await fetchCatalogPhotosForSkus(skus);
+          },
+        });
+      }
+      if (kinds.minifigs) {
+        jobs.push({
+          kind: "sku",
+          label: t("downloads.minifigs"),
+          run: async () => {
             await fetchImportMinifigSkus(null);
           },
-        },
-      ]);
+        });
+      }
+      if (jobs.length === 0) return;
+      const batch = await enqueueFetchBatch(jobs);
       if (batch !== "ran") {
         setNote(batch === "queued" ? t("api.capQueued") : null);
         return;
@@ -203,8 +268,13 @@ export function GithubUpdateDock({
   };
   void tick;
 
+  const fetchBusy = Boolean(busy || downloading || queue.current || queue.pending.length > 0);
+
+  useEffect(() => {
+    if (fetchBusy && !hiddenPanel) setPanel(true);
+  }, [fetchBusy, hiddenPanel]);
   const iconBtn = `update-icon is-${
-    kind === "dl" ? "dl" : accountPhase === "bad" || kind === "warn" ? "warn" : "ok"
+    fetchBusy || kind === "dl" ? "dl" : accountPhase === "bad" || kind === "warn" ? "warn" : "ok"
   }`;
 
   return (
@@ -270,52 +340,154 @@ export function GithubUpdateDock({
           </div>
           <div className="status-panel-section">
             <p className="status-panel-label">{t("downloads.title")}</p>
-            <div className="status-panel-grid">
-              <button
-                type="button"
-                className="status-icon-btn"
-                title={stampTitle("pricesBl")}
-                disabled={busy != null}
-                onClick={() => void runDownload("pricesBl")}
-              >
-                <IconPrices />
-                <span>{busy === "pricesBl" ? "…" : `BrickLink · ${stampShort("pricesBl")}`}</span>
-              </button>
-              <button
-                type="button"
-                className="status-icon-btn"
-                title={stampTitle("pricesBo")}
-                disabled={busy != null}
-                onClick={() => void runDownload("pricesBo")}
-              >
-                <IconPrices />
-                <span>{busy === "pricesBo" ? "…" : `BrickOwl · ${stampShort("pricesBo")}`}</span>
-              </button>
-              <button
-                type="button"
-                className="status-icon-btn"
-                title={stampTitle("photos")}
-                disabled={busy != null}
-                onClick={() => void runDownload("photos")}
-              >
-                <IconPhotos />
-                <span>{busy === "photos" ? "…" : stampShort("photos")}</span>
-              </button>
-              <button
-                type="button"
-                className="status-icon-btn"
-                title={stampTitle("minifigs")}
-                disabled={busy != null}
-                onClick={() => void runDownload("minifigs")}
-              >
-                <IconMinifigs />
-                <span>{busy === "minifigs" ? "…" : stampShort("minifigs")}</span>
-              </button>
-            </div>
+            {ask ? (
+              <div className="flex flex-col gap-2 text-sm">
+                <p className="font-medium">{t("downloads.askTitle")}</p>
+                <p className="app-muted text-xs">{t("downloads.askWarehouses")}</p>
+                {locations.map((location) => (
+                  <label key={location.id} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={pickedLocs.includes(location.id)}
+                      onChange={() =>
+                        setPickedLocs((current) =>
+                          current.includes(location.id)
+                            ? current.filter((id) => id !== location.id)
+                            : [...current, location.id],
+                        )
+                      }
+                    />
+                    {locationLabel(location)}
+                  </label>
+                ))}
+                <p className="app-muted text-xs">{t("downloads.askKinds")}</p>
+                {(
+                  [
+                    ["pricesBl", "downloads.pricesBl"],
+                    ["pricesBo", "downloads.pricesBo"],
+                    ["photos", "downloads.photos"],
+                    ["minifigs", "downloads.minifigs"],
+                  ] as const
+                ).map(([id, key]) => (
+                  <label key={id} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={kinds[id]}
+                      onChange={() => setKinds((current) => ({ ...current, [id]: !current[id] }))}
+                    />
+                    {t(key)}
+                  </label>
+                ))}
+                <div className="flex gap-2">
+                  <button type="button" className="app-btn app-btn-primary" onClick={() => void runDownload()}>
+                    {t("downloads.run")}
+                  </button>
+                  <button type="button" className="app-btn app-btn-secondary" onClick={() => setAsk(false)}>
+                    {t("common.cancel")}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="status-panel-grid">
+                <button
+                  type="button"
+                  className="status-icon-btn"
+                  title={stampTitle("pricesBl")}
+                  disabled={busy != null}
+                  onClick={() => openAsk("pricesBl")}
+                >
+                  <IconPrices />
+                  <span>{busy != null ? "…" : `BrickLink · ${stampShort("pricesBl")}`}</span>
+                </button>
+                <button
+                  type="button"
+                  className="status-icon-btn"
+                  title={stampTitle("pricesBo")}
+                  disabled={busy != null}
+                  onClick={() => openAsk("pricesBo")}
+                >
+                  <IconPrices />
+                  <span>{busy != null ? "…" : `BrickOwl · ${stampShort("pricesBo")}`}</span>
+                </button>
+                <button
+                  type="button"
+                  className="status-icon-btn"
+                  title={stampTitle("photos")}
+                  disabled={busy != null}
+                  onClick={() => openAsk("photos")}
+                >
+                  <IconPhotos />
+                  <span>{busy != null ? "…" : stampShort("photos")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="status-icon-btn"
+                  title={stampTitle("minifigs")}
+                  disabled={busy != null}
+                  onClick={() => openAsk("minifigs")}
+                >
+                  <IconMinifigs />
+                  <span>{busy != null ? "…" : stampShort("minifigs")}</span>
+                </button>
+              </div>
+            )}
+            {fetchBusy ? (
+              <div className="flex flex-col gap-2 text-sm">
+                <p>
+                  {t("downloads.busy")}
+                  {queue.current ? ` · ${queue.current.label}` : ""}
+                </p>
+                {progress && progress.total > 0 ? (
+                  <p className="app-muted">
+                    {t("api.progress", {
+                      sku: progress.sku || "—",
+                      current: progress.current,
+                      total: progress.total,
+                    })}
+                  </p>
+                ) : (
+                  <p className="app-muted">{t("api.waiting")}</p>
+                )}
+                {queue.pending.length > 0 ? (
+                  <p className="app-muted">{t("api.queue", { n: queue.pending.length })}</p>
+                ) : null}
+                {progress && progress.total > 0 ? (
+                  <div className="api-progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((progress.current / progress.total) * 100)}>
+                    <div
+                      className="api-progress-bar"
+                      style={{ width: `${Math.min(100, Math.round((progress.current / progress.total) * 100))}%` }}
+                    />
+                  </div>
+                ) : (
+                  <div className="api-progress">
+                    <div className="api-progress-bar is-wait" />
+                  </div>
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="app-btn app-btn-secondary"
+                    onClick={() => {
+                      setPanel(false);
+                      setDownloadHiddenToPanel(true);
+                    }}
+                  >
+                    {t("api.hidePanel")}
+                  </button>
+                  <button
+                    type="button"
+                    className="app-btn app-btn-secondary"
+                    onClick={() => void requestApiCancel()}
+                  >
+                    {t("api.cancel")}
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
           <p className="app-muted text-xs">{label}</p>
           {note ? <p className="text-sm">{note}</p> : null}
-          {error ? <p className="app-error">{error}</p> : null}
+          <StatusOk tone="error" text={error} onClose={() => setError(null)} />
         </div>
       ) : null}
       <div className={compact ? "update-dock is-compact" : "update-dock"} role="status" aria-label={t("dash.statusTitle")}>
@@ -327,14 +499,17 @@ export function GithubUpdateDock({
         <button
           type="button"
           className={iconBtn}
-          title={`${label}${
+          title={`${fetchBusy ? t("downloads.busy") : label}${
             accountPhase === "idle"
               ? ""
               : ` · ${accountPhase === "ok" ? t("dash.accountsOk") : t("dash.accountsBad")}`
           }`}
-          onClick={() => setPanel(true)}
+          onClick={() => {
+            setPanel(true);
+            if (hiddenPanel) setDownloadHiddenToPanel(false);
+          }}
         >
-          {kind === "dl" ? (
+          {fetchBusy || kind === "dl" ? (
             <IconDownload />
           ) : accountPhase === "bad" || kind === "warn" ? (
             <IconWarn />

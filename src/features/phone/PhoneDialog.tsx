@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import QRCode from "qrcode";
+import { StatusOk } from "../../components/StatusOk";
 import { useI18n } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import {
@@ -21,6 +22,7 @@ export function PhoneDialog({ onClose, onRunning }: Props) {
   const [status, setStatus] = useState<PhoneStatus | null>(null);
   const [qr, setQr] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [hideLocalOnly, setHideLocalOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const scannerUrl = status?.urls[0] ?? "";
   const url = scannerUrl;
@@ -121,10 +123,16 @@ export function PhoneDialog({ onClose, onRunning }: Props) {
         </div>
         <div className="space-y-3 px-5 py-4 text-sm">
           <p className="app-muted">{t("phone.hint")}</p>
-          {error ? <p className="app-error">{error}</p> : null}
+          <StatusOk tone="error" text={error} onClose={() => setError(null)} />
           {status?.running && url ? (
             <>
-              {localOnly ? <p className="app-error">{t("phone.localOnly")}</p> : null}
+              {localOnly && !hideLocalOnly ? (
+                <StatusOk
+                  tone="error"
+                  text={t("phone.localOnly")}
+                  onClose={() => setHideLocalOnly(true)}
+                />
+              ) : null}
               {qr ? (
                 <div
                   className="mx-auto w-fit max-w-full bg-white p-2 text-black [&_svg]:block"

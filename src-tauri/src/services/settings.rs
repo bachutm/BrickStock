@@ -161,6 +161,9 @@ pub fn reset_application(
     if delete_backups {
         db.delete_all_local_backups()?;
     }
+    if let Some(id) = crate::db::profiles::id_for_db(config_dir, &db.db_path())? {
+        crate::db::profiles::drop_open_profile(config_dir, &id)?;
+    }
     reset_locations(db, config_dir, data_dir)
 }
 

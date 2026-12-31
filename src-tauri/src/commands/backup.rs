@@ -215,6 +215,16 @@ pub fn set_catalog_images_dir(
 }
 
 #[tauri::command]
+pub fn set_accounting_docs_dir(
+    db: State<'_, Database>,
+    path: Option<String>,
+) -> Result<String, CommandError> {
+    Ok(db
+        .set_accounting_docs_dir(path.as_deref())
+        .map(|dir| dir.display().to_string())?)
+}
+
+#[tauri::command]
 pub fn get_backup_keep(db: State<'_, Database>) -> Result<i64, CommandError> {
     Ok(db.with_conn(crate::db::settings::get_backup_keep)?)
 }
@@ -239,13 +249,49 @@ pub async fn apply_data_paths(
         })?;
     spawn_cmd(move || {
         let db = app.state::<Database>();
-        backup::apply_data_paths(
+        let result = backup::apply_data_paths(
             &db,
             &config_dir,
             db_path,
             secrets_dir,
             backups_dir,
-        )
+        )?;
+        if result.needs_relaunch {
+            let opened = Database::open_with_layout(
+                &result.db_path,
+                &result.secrets_dir,
+                &result.backups_dir,
+            )?;
+            db.replace_with(opened)?;
+        }
+        Ok::<_, CommandError>(result)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn apply_data_root(
+    app: AppHandle,
+    root: String,
+) -> Result<ApplyPathsResult, CommandError> {
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|err| CommandError {
+            message: err.to_string(),
+        })?;
+    spawn_cmd(move || {
+        let db = app.state::<Database>();
+        let result = backup::apply_data_root(&db, &config_dir, root)?;
+        if result.needs_relaunch {
+            let opened = Database::open_with_layout(
+                &result.db_path,
+                &result.secrets_dir,
+                &result.backups_dir,
+            )?;
+            db.replace_with(opened)?;
+        }
+        Ok::<_, CommandError>(result)
     })
     .await
 }

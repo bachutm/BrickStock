@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { conditionDisplay, formatCondition, parseCondition } from "./condition";
+import {
+  conditionDisplay,
+  conditionTokens,
+  formatCondition,
+  parseCondition,
+  toggleCondition,
+} from "./condition";
 
 const t = (key: string) =>
   ({
@@ -22,5 +28,12 @@ describe("condition pair", () => {
     expect(formatCondition("New", "Sealed")).toBe("New · Sealed");
     expect(conditionDisplay("New · Sealed", t)).toBe("Nowy, zafoliowany");
     expect(conditionDisplay("Used · Complete", t)).toBe("Używany, kompletny");
+  });
+
+  it("toggles several states like the stock filter", () => {
+    expect(toggleCondition("New", "Sealed")).toBe("New · Sealed");
+    expect(toggleCondition("New · Sealed", "Used")).toBe("Used · Sealed");
+    expect(toggleCondition("Used · Sealed", "Sealed")).toBe("Used");
+    expect(conditionTokens("New · Complete")).toEqual(["New", "Complete"]);
   });
 });

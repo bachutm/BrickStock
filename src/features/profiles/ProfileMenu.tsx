@@ -210,17 +210,19 @@ export function ProfileMenu({
                         </div>
                       ))}
                   </div>
-                  {error ? <p className="text-sm text-[var(--danger)]">{error}</p> : null}
-                  <button
-                    type="button"
-                    className="app-btn app-btn-secondary w-full"
-                    onClick={() => {
-                      onOpenChange(false);
-                      onSwitchProfile();
-                    }}
-                  >
-                    {t("profiles.backToPicker")}
-                  </button>
+                  <StatusOk tone="error" text={error} onClose={() => setError(null)} />
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      className="app-btn app-btn-secondary profile-hub-back"
+                      onClick={() => {
+                        onOpenChange(false);
+                        onSwitchProfile();
+                      }}
+                    >
+                      {t("profiles.backToPicker")}
+                    </button>
+                  </div>
                   <AccountsConnectSection compact onChanged={() => undefined} />
                 </div>
               </div>

@@ -105,6 +105,10 @@ export async function readCatalogImage(sku: string): Promise<CatalogImage | null
   return invoke<CatalogImage | null>("read_catalog_image", { sku });
 }
 
+export async function findCatalogImagePath(sku: string): Promise<string | null> {
+  return invoke<string | null>("find_catalog_image_path", { sku });
+}
+
 export async function addInventoryPhoto(
   inventoryItemId: number,
   sourcePath: string,

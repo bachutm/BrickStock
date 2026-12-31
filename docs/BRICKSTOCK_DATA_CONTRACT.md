@@ -8,7 +8,7 @@ Szkic specyfikacji dla dwóch osobnych projektów:
 Źródło główne: repozytorium Desktop, plik `docs/BRICKSTOCK_DATA_CONTRACT.md`.  
 Repozytorium iOS dostanie kontrolowaną kopię. Ten dokument nie jest migracją i nie zmienia bazy.
 
-Data przeglądu: 2026-12-26.
+Data przeglądu: 2026-12-27.
 
 ---
 
@@ -24,8 +24,8 @@ W każdej dziedzinie są trzy kategorie. Nie wolno ich mieszać.
 
 Dodatkowe znaczniki:
 
-- **ORIGIN/MAIN** — zatwierdzona gałąź `origin/main`, HEAD `174edc8`.
-- **DRZEWO LOKALNE** — niezacommitowane pliki na dysku. To nie jest wydanie.
+- **ORIGIN/MAIN** — zatwierdzona gałąź `origin/main`, HEAD `362de07`.
+- **DRZEWO LOKALNE** — niezacommitowane pliki na dysku. To nie jest wydanie. Kod aplikacji na dzień przeglądu był równy `origin/main`. Ten plik kontraktu jest późniejszą poprawką opisu.
 - **OGRANICZENIE** — obecne zachowanie Desktop jest niedoskonałe albo przypadkowe. Nie utrwalać go jako reguły docelowej. Nie zmieniać go w tym zadaniu.
 - **DECYZJA** — właściciel projektu musi rozstrzygnąć. Kontrakt nie wybiera za niego.
 
@@ -35,25 +35,32 @@ iOS nie musi od początku mieć fizycznych tabel księgowych.
 iOS nie musi od razu otwierać pliku bazy Desktop.  
 Obie aplikacje mają własne SQLite i działają offline.
 
-Żywej bazy użytkownika nie otwierano. Schemat złożono z `src-tauri/migrations/001`–`028`. Przed jakąkolwiek migracją trzeba porównać kopię prawdziwego `warehouse.sqlite` z tym opisem.
+Żywej bazy użytkownika nie otwierano. Schemat złożono z `src-tauri/migrations/001`–`029` na pustej bazie tymczasowej. Przed jakąkolwiek migracją trzeba porównać kopię prawdziwego `warehouse.sqlite` z tym opisem.
 
 ---
 
 ## 1. Stan repozytorium Desktop
 
-Sprawdzone 2026-12-26. Nic nie resetowano.
+Sprawdzone 2026-12-27. Nic nie resetowano. Żywej bazy nie otwierano.
 
 | Fakt | Wartość |
 |---|---|
 | Gałąź | `main`, śledzi `origin/main` |
-| HEAD | `174edc8` |
-| Migracje na `origin/main` i na dysku | `001`–`026`, ostatnia `026_accounting_snapshot_qty`. Katalog migracji nie jest zmieniony lokalnie. |
+| HEAD | `362de07adf0a67b51fcbc7978761e0d8ea6aed30` |
+| Data commita | 2026-12-27 10:33:24 +0100 |
+| Wydanie | 0.1.7 |
+| Migracje na `origin/main` i na dysku | `001`–`029`, ostatnia `029_item_docs`. Katalog migracji nie jest zmieniony lokalnie. |
+| Ostatni numer po pełnej migracji | 29 |
 | Profile kolekcji | Na `origin/main`. Są `db/profiles.rs` i `ProfileGate`. |
 | BrickAir | Na `origin/main`. Jest `phone.rs`. |
 | Sprzedaż wielu sztuk z własną ceną (`extra_items`) | Na `origin/main`. Sprzedaż ma pozycję główną, opcjonalne `extra_items` i opcjonalne gratisy `PROMO`. |
 | Inwentaryzacja i status `MISSING` | Na `origin/main`. Migracje `021`–`024`, tabele `stocktakes` / `stocktake_lines` / `stocktake_counts`. |
-| Zdjęcie księgowe sprzedaży | Na `origin/main`: `qty = COUNT(sale_items)`, nowe zdjęcie `shipping_charged_grosze = 0`. Patrz §10. |
+| `received_free` | Na `origin/main`. Migracja `027`. Patrz §5.4 i §7.5. |
+| Rodzaj sprzedaży i wysyłka kupującego | Na `origin/main`. Migracja `028`: `sales.sale_kind`, `sales.shipping_charged_grosze`. Patrz §7.8 i §10. |
+| Zdjęcie księgowe sprzedaży | Na `origin/main`: `qty = COUNT(sale_items)`. Nowe zdjęcie kopiuje `sales.shipping_charged_grosze` do `accounting_sales.buyer_shipping_grosze`. Patrz §10. |
+| Dokument księgowy sztuki | Na `origin/main`. Migracja `029`: `accounting_docs.inventory_item_id`. |
 | Cofnięcie sprzedaży wielosztuk | Na `origin/main`: `from_status` per sztuka. Patrz §8.2. |
+| Pierwsza zgodność iOS | Decyzja właściciela 2026-12-27: `origin/main` `362de07`, schemat 29. |
 
 `BRICKSTOCK_IOS_ARCHITECTURE_PLAN.md` opisuje drzewo z dnia pierwszej analizy. Ten kontrakt jest nowszym źródłem zasad danych. Raportu architektury ten przegląd nie poprawia.
 
@@ -137,7 +144,7 @@ Na `origin/main` nie ma `profile_id` kolekcji w wierszach SQLite ani `device_id`
 
 ### 4.3 PRZYSZŁE FUNKCJE
 
-Kolumny, których nie ma w migracjach 001–026:
+Kolumny, których nie ma w migracjach 001–029:
 
 | Kolumna | Znaczenie |
 |---|---|
@@ -164,6 +171,7 @@ Przykład: `75301.001`, `SW0001.002`.
 ### 5.1 OBECNY STAN
 
 - Zapis: `INTEGER` groszy, 1/100 waluty zapisu.
+- W schemacie 29 kolumny kwot są `INTEGER`. Typu `REAL` w migracjach `001`–`029` nie ma. Źródło: zrzut pustej bazy tymczasowej.
 - Waluty Desktop: `PLN`, `EUR`, `USD`, `GBP`, `CZK`.
 - Klucze `app_settings`: `currency` (zapis), `display_currency` (podgląd), `fx_enabled`, `fx_interval_min`.
 - Zmiana waluty zapisu nie przelicza kwot w tabelach.
@@ -205,6 +213,8 @@ cena − purchase_price_grosze − prowizja − wysyłka − pakowanie − inne
 
 `sales.rs` nie czyta kolumny `allocated_extra_grosze`. Jeśli koszt sztuki zawiera udział dostawy, wynik już go uwzględnia przez `purchase_price_grosze`.
 
+`sales.shipping_charged_grosze` to opłata kupującego. Nie wchodzi do `realized_result`. Koszt wysyłki sprzedawcy zostaje w `sale_items.shipping_cost_grosze`. Źródło: `sales.rs`; `crates/domain/src/lib.rs`.
+
 **ORIGIN/MAIN i drzewo lokalne:**
 
 - jedna pozycja główna z ceną i kosztami dokumentu;
@@ -225,7 +235,19 @@ Korekta (`update_sale`) zmienia nagłówek i pierwszą pozycję. Nie podmienia g
 
 **DECYZJA.** Jak obie aplikacje mają zapisywać koszty przy sprzedaży wielu egzemplarzy: na dokumencie, na pierwszej linii, czy rozdzielone na linie. Do decyzji iOS nie powinien kopiować ograniczenia „koszty tylko na pierwszej pozycji” jako prawa.
 
-### 5.4 DOCELOWE ZACHOWANIE — pieniądze
+### 5.4 Zakup otrzymany bezpłatnie
+
+**OBECNY STAN.** Źródło: migracja `027`; `inventory.rs`; `receipts.rs`; `reports.rs`.
+
+- kolumna `inventory_items.received_free INTEGER NOT NULL DEFAULT 0 CHECK (received_free IN (0, 1))`;
+- `mark_purchase_received_free` ustawia `received_free = 1`, `purchase_price_grosze = 0` na sztukach zakupu oraz `purchase_items.unit_cost_grosze = 0`;
+- przyjęcie z flagą `received_free` woła tę funkcję;
+- edycja sztuki: gdy `received_free = 1`, `purchase_price_grosze` zapisuje się jako 0;
+- suma zakupu stanu w `reports.rs` bierze `purchase_price_grosze` tylko gdy `purchase_price_grosze > 0` albo `received_free = 1`;
+- cena 0 bez flagi nie wchodzi do sumy zakupu stanu;
+- `crates/domain` `stock_purchase_value` nie zna `received_free` i sumuje każdy koszt sztuki na stanie. Raport Desktop używa `reports.rs`, nie tej funkcji domeny.
+
+### 5.5 DOCELOWE ZACHOWANIE — pieniądze
 
 - zapis i sumy w groszach całkowitych;
 - waluta zapisu oddzielona od waluty podglądu;
@@ -262,15 +284,15 @@ Konflikt synchronizacji nie wolno rozstrzygać samym `updated_at`.
 
 ## 7. Struktura danych — obecny schemat Desktop
 
-Poniżej **OBECNY STAN** migracji 001–026. To opis Desktop. iOS może mieć inny układ fizyczny, o ile zachowa znaczenie pól przy wymianie danych.
+Poniżej **OBECNY STAN** migracji 001–029. To opis Desktop. iOS może mieć inny układ fizyczny, o ile zachowa znaczenie pól przy wymianie danych.
 
-Kolumn `sync_id` / `rev` / `parent_rev` / `updated_by` / `deleted_at` nie ma.
+Pusta baza tymczasowa po pełnej migracji ma 31 tabel, w tym `schema_migrations`. Kolumn `sync_id` / `rev` / `parent_rev` / `updated_by` / `deleted_at` nie ma.
 
 ### 7.1 `schema_migrations`
 
-`version`, `name`, `applied_at`. Po pełnej migracji ostatni numer to 26.
+`version`, `name`, `applied_at`. Tworzy `migrate.rs`, nie plik SQL. Po pełnej migracji ostatni numer to 29. Wiersze: `001_init` … `029_item_docs`.
 
-Testy `migrates_memory_db_to_version_1` i `migrates_file_db_and_is_idempotent` w `db/mod.rs` oczekują 26.
+Testy `migrates_memory_db_to_version_1` i `migrates_file_db_and_is_idempotent` w `db/mod.rs` oczekują 29. Test `second_migrate_is_noop` w `migrate.rs` też oczekuje 29.
 
 ### 7.2 `products`
 
@@ -303,12 +325,14 @@ Drzewo `parent_id`. `code`, `name`, `notes`, `kind`.
 
 Jeden wiersz = jedna sztuka.
 
-Pola: `product_id`, `instance_number`, `purchase_price_grosze`, `allocated_extra_grosze`, `purchase_date`, `purchase_source`, `condition_label`, `market_value_grosze`, `location_id`, `status`, `notes`, znaczniki.
+Kolumny: `id`, `product_id`, `instance_number`, `purchase_price_grosze`, `purchase_date`, `purchase_source`, `condition_label`, `market_value_grosze`, `location_id`, `status`, `notes`, `created_at`, `updated_at`, `allocated_extra_grosze`, `received_free`.
 
 CHECK statusu: `IN_STOCK`, `RESERVED`, `SOLD`, `MISSING`.  
 Przy `MISSING` migracja `024` ustawia `instance_number` na NULL.
 
-Stany UI: `New`, `Used`, `Sealed`, `Complete`, `Incomplete`.
+`received_free`: migracja `027`. CHECK 0/1. Patrz §5.4.
+
+`condition_label` zostaje tekstem. CHECK listy stanów nie ma. UI Desktop na `362de07` składa parę BrickLink: ocena `New` albo `Used` oraz kompletność `Sealed`, `Complete` albo `Incomplete`. Zapis pary: `New · Sealed`. Samodzielne stare etykiety `New`, `Used`, `Sealed`, `Complete`, `Incomplete` UI nadal czyta. Źródło: `src/lib/condition.ts`, `ConditionSelect.tsx`.
 
 Ręczne utworzenie egzemplarza nie tworzy zakupu. Taka sztuka może nie mieć `purchase_items`.
 
@@ -337,6 +361,15 @@ Edycja metadanych zakupu poprawia datę i źródło sztuk. Nie przelicza kosztó
 Od migracji 13 dokument może mieć wiele pozycji. Ponowna sprzedaż sztuki jest zablokowana, dopóki istnieje pozycja na sprzedaży z `reversed_at IS NULL`.
 
 Pola dokumentu: data, kanał, notatki, klient, `WZ n/rok`, płatność, wysyłka, `reversed_at`, `PR n/rok`, ocena klienta.
+
+Migracja `028` dodaje:
+
+- `sale_kind TEXT NOT NULL DEFAULT 'UNREGISTERED_ACTIVITY' CHECK (sale_kind IN ('UNREGISTERED_ACTIVITY', 'PRIVATE_ASSET'))`;
+- `shipping_charged_grosze INTEGER NOT NULL DEFAULT 0 CHECK (shipping_charged_grosze >= 0)`.
+
+Walidacja: tylko `PRIVATE_ASSET` zostaje prywatne; każda inna wartość, też pusta, staje się `UNREGISTERED_ACTIVITY`. `shipping_charged_grosze` < 0 jest błędem. Źródło: `validation/sale.rs`.
+
+`shipping_charged_grosze` to opłata kupującego. Nie jest kosztem kuriera sprzedawcy i nie wchodzi do wyniku magazynowego.
 
 Cofnięcie nie kasuje wiersza.
 
@@ -469,14 +502,16 @@ Pięć różnych rzeczy. Nie wolno ich składać w jedną liczbę.
 
 | Nazwa | Definicja Desktop |
 |---|---|
-| Wartość zakupu stanu | `SUM(purchase_price_grosze)` dla `IN_STOCK` + `RESERVED` |
-| Szacunek rynkowy stanu | `SUM(market_value_grosze)` albo `COALESCE(cena BL/BO, market_value)` |
+| Wartość zakupu stanu | suma `purchase_price_grosze` dla `IN_STOCK` + `RESERVED`, tylko gdy cena `> 0` albo `received_free = 1` |
+| Szacunek rynkowy stanu | suma wartości `> 0`; źródło `Stored` = `market_value_grosze`; BL/BO = `COALESCE(cena źródła, market_value)` |
 | Szacunek kolekcji na pulpicie | szacunek stanu przy źródle `Stored` |
-| Różnica szacunku | szacunek − zakup; to nie jest zysk |
+| Różnica szacunku | liczona tylko gdy szacunek `> 0` oraz koszt znany jak wyżej; to nie jest zysk |
 | Przychód | `SUM(sale_price_grosze)` pozycji sprzedaży z `reversed_at IS NULL` |
 | Koszty sprzedaży | sumy prowizji, wysyłki, pakowania, innych z tych pozycji |
 | Wynik sprzedaży | `SUM(result_grosze)` tych pozycji |
 | Liczba sprzedaży w raporcie | liczba pozycji `sale_items`, nie dokumentów `sales` |
+
+Cena zakupu 0 bez `received_free = 1` nie wchodzi do sumy zakupu stanu. Wycena `0` albo brak wyceny nie wchodzi do szacunku rynkowego. Brak ceny rynkowej to brak danych, nie 0 zł w znaczeniu „wiadomo, że zero”.
 
 `allocated_extra_grosze` nie jest osobnym składnikiem sum. Udział dostawy, jeśli jest, siedzi w `purchase_price_grosze`.
 
@@ -509,17 +544,19 @@ Księgowość może zejść do `sale_items` tylko tam, gdzie Desktop już tak ro
 
 Księgowość Desktop pomaga w działalności nierejestrowanej w PL. Kod PIT ma zastrzeżenie, że to nie jest deklaracja.
 
-Tabele schematu 28:
+Tabele schematu 29:
 
 - `activity_limits` — limit roku; kwartał = `min_wage * multiplier_pct / 100`; seed 2026: 480600 × 225% = 1081350 groszy;
 - `accounting_sales` — zdjęcie sprzedaży, `sale_id` UNIQUE; `sale_kind`, `refund_grosze`, `buyer_shipping_grosze`;
 - `accounting_purchases` — zdjęcie zakupu;
 - `accounting_purchase_dismissed` — zakup ukryty w księdze;
 - `accounting_costs` — koszty poza linią sprzedaży; `paid_date`;
-- `accounting_docs` — pliki dokumentów;
+- `accounting_docs` — pliki dokumentów; migracja `029` dodaje `inventory_item_id` z `ON DELETE SET NULL`;
 - `accounting_audit` — ślad zmian;
 - `activity_other_income` — ręczne przychody DN spoza LEGO;
-- `tax_year_params` — próg PIT 12/32 i limit VAT roku.
+- `tax_year_params` — próg PIT 12/32 i limit VAT roku; seed 2026: PIT 12000000 groszy, VAT 20000000 groszy.
+
+`app_settings.vat_status`: `active`, `review` albo `exempt`. Migracja `028` wstawia `exempt`, gdy klucza nie ma. Inna wartość zapisu jest błędem. Źródło: `accounting.rs` `set_vat_status`.
 
 `on_sale_created` / `updated` / `undone` oraz `on_purchase_created` wołane z zapisu magazynu.
 
@@ -548,7 +585,7 @@ Migracja `026` przelicza stare zdjęcia sprzedaży.
 
 **OBECNY STAN.** Formularz sprzedaży ma `sale_kind` i `shipping_charged_grosze`. Zdjęcie kopiuje opłatę kupującego do `buyer_shipping_grosze`. Koszt kuriera sprzedawcy zostaje w `result_grosze`. Stare `shipping_charged_grosze` z migracji `026` nie jest opłatą kupującego.
 
-**OGRANICZENIE.** Migracja `026` wpisała do starych zdjęć sumę `shipping_cost_grosze`. Te wiersze nie są przeliczane. Korekta sprzedaży ustawia `shipping_charged_grosze = 0`.
+**OGRANICZENIE.** Migracja `026` wpisała do starych zdjęć sumę `shipping_cost_grosze`. Te wiersze nie są przeliczane same z siebie. Nowe i synchronizowane zdjęcie bierze `sales.shipping_charged_grosze`. Korekta sprzedaży zapisuje `sale_kind` i `shipping_charged_grosze` z formularza.
 
 ### 10.3 DOCELOWE ZACHOWANIE
 
@@ -557,6 +594,8 @@ Migracja `026` przelicza stare zdjęcia sprzedaży.
 - Pierwsza baza iOS nie musi zawierać tabel `accounting_*`.
 - Gdy iOS dostanie księgowość, użyje tych samych definicji: zdjęcie sprzedaży, zakup księgowy, koszty, dokumenty, audyt, limity, rozdział przychodu należnego / podatkowego / gotówki, eksport zestawień.
 - Schemat 28 dodaje rodzaj sprzedaży, wysyłkę kupującego, inne przychody DN, parametry roku i status VAT.
+- Schemat 29 dodaje powiązanie dokumentu księgowego ze sztuką: `accounting_docs.inventory_item_id`.
+- Pierwsza zgodność magazynu iOS bierze znaczenie pól schematu 29, w tym `received_free`, `sale_kind` i `shipping_charged_grosze`. Ekranów księgowości iOS to nie wymaga.
 - Raport magazynowy nie staje się księgą.
 
 ### 10.4 PRZYSZŁE FUNKCJE
@@ -726,7 +765,7 @@ Zmiana kontraktu: najpierw Desktop, potem świadoma kopia do iOS, potem pin, pot
 
 Zakaz poprawki tylko w jednym repo.
 
-Ostatnia migracja Desktop (`026`) jest faktem schematu, nie numerem wydania aplikacji.
+Ostatnia migracja Desktop (`029`) jest faktem schematu, nie numerem wydania aplikacji.
 
 ---
 
@@ -779,10 +818,16 @@ Sprzedaż wielu sztuk z ceną, inwentaryzacja, księgowość iOS i sync — dopi
 
 ## 18. Decyzje otwarte
 
-1. Czy pierwsza zgodność iOS ma brać `origin/main`, czy poczekać na zatwierdzenie drzewa lokalnego.
-2. Kiedy profile i BrickAir trafią na gałąź główną.
+Zamknięte faktami `362de07` albo decyzją właściciela 2026-12-27:
+
+1. Pierwsza zgodność iOS bierze `origin/main` `362de07`, schemat 29.
+2. Profile i BrickAir są na gałęzi głównej.
+4. Zdjęcie księgowe `qty` = liczba pozycji jest na gałęzi głównej od migracji `026`.
+13. Sprzedaż wielu sztuk jest na gałęzi głównej.
+
+Nadal otwarte:
+
 3. Zapis kosztów przy sprzedaży wielu egzemplarzy.
-4. Czy `origin/main` ma dostać zdjęcie księgowe z drzewa lokalnego: `qty` = liczba pozycji, suma cen, wszystkie SKU na liście i w eksporcie PIT.
 5. Czy `purchase_price_grosze` nadal zawiera udział dostawy.
 6. Format znacznika czasu.
 7. Typ ruchu przy ręcznej zmianie statusu.
@@ -791,7 +836,6 @@ Sprzedaż wielu sztuk z ceną, inwentaryzacja, księgowość iOS i sync — dopi
 10. Numeracja dokumentów na dwóch urządzeniach.
 11. Czy księgowość jedzie w pierwszej paczce sync.
 12. Kolejność migracji `MISSING` i pól sync.
-13. Czy sprzedaż wielu sztuk ma wejść na gałąź główną przed startem iOS.
 
 ---
 
@@ -809,12 +853,14 @@ Sprzedaż wielu sztuk z ceną, inwentaryzacja, księgowość iOS i sync — dopi
 - hasło resetu jako hasło logowania;
 - przedstawianie drzewa lokalnego jako wydania;
 - utrwalanie kosztów tylko na pierwszej linii jako reguły docelowej;
-- traktowanie starego `shipping_charged_grosze` z migracji `026` jako opłaty od kupującego.
+- traktowanie starego `shipping_charged_grosze` z migracji `026` jako opłaty od kupującego;
+- traktowanie ceny zakupu 0 bez `received_free = 1` jako znanego kosztu w sumie stanu;
+- przedstawianie schematu 26 albo 27 jako obecnego schematu Desktop.
 
 ---
 
 ## 20. Źródła
 
-`origin/main` `174edc8` z 2026-12-26.
+`origin/main` `362de07adf0a67b51fcbc7978761e0d8ea6aed30` z 2026-12-27.
 
-Migracje `001`–`026`, `migrate.rs`, `reports.rs`, `inventory.rs`, `sales.rs`, `purchases.rs`, `receipts.rs`, `products.rs`, `product_types.rs`, `locations.rs`, `customers.rs`, `secret.rs`, `settings.rs`, `accounting.rs`, `import_csv.rs`, `exchange.rs`, `backup.rs`, `profiles.rs`, `phone.rs`, `stocktake.rs`, walidacje, `crates/domain`, `src/lib/money.ts`, `date.ts`, `ItemCodes.tsx`, `testdata/contract/`.
+Migracje `001`–`029`, zrzut pustej bazy tymczasowej po pełnej migracji, `migrate.rs`, `reports.rs`, `inventory.rs`, `sales.rs`, `purchases.rs`, `receipts.rs`, `products.rs`, `product_types.rs`, `locations.rs`, `customers.rs`, `secret.rs`, `settings.rs`, `accounting.rs`, `import_csv.rs`, `exchange.rs`, `backup.rs`, `profiles.rs`, `phone.rs`, `stocktake.rs`, walidacje, `crates/domain`, `src/lib/money.ts`, `date.ts`, `condition.ts`, `ItemCodes.tsx`, `testdata/contract/`.

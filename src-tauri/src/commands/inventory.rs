@@ -120,6 +120,15 @@ pub fn read_catalog_image(
 }
 
 #[tauri::command]
+pub fn find_catalog_image_path(
+    db: State<'_, Database>,
+    sku: String,
+) -> Result<Option<String>, CommandError> {
+    let dir = db.resolved_catalog_images_dir();
+    Ok(db.with_conn(|conn| crate::db::inventory::find_catalog_image_path(conn, &dir, &sku))?)
+}
+
+#[tauri::command]
 pub fn add_inventory_photo(
     db: State<'_, Database>,
     inventory_item_id: i64,

@@ -349,7 +349,7 @@ export function CustomersPage({ active = true }: { active?: boolean }) {
   return (
     <div className="flex h-full min-h-0 flex-col gap-5">
       {dialog}
-      {error ? <p className="app-error">{error}</p> : null}
+      <StatusOk tone="error" text={error} onClose={() => setError(null)} />
       <StatusOk text={message} onClose={() => setMessage(null)} />
 
       <div className="flex flex-wrap items-end gap-2">

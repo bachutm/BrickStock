@@ -113,6 +113,46 @@ export async function fetchImportMinifigSkus(purchaseId?: number | null): Promis
   return n;
 }
 
+export async function lookupCatalogPrice(
+  sku: string,
+  productType?: string | null,
+  conditionLabel?: string | null,
+): Promise<number | null> {
+  return invoke<number | null>("lookup_catalog_price", {
+    sku,
+    productType: productType ?? null,
+    conditionLabel: conditionLabel ?? null,
+  });
+}
+
+export type CatalogPriceSource = {
+  source: string;
+  connected: boolean;
+  minGrosze: number | null;
+  avgGrosze: number | null;
+  maxGrosze: number | null;
+  periodMonths: number;
+  newOrUsed: string;
+};
+
+export type CatalogPriceGuides = {
+  sku: string;
+  conditionLabel: string;
+  sources: CatalogPriceSource[];
+};
+
+export async function lookupCatalogPriceGuides(
+  sku: string,
+  productType?: string | null,
+  conditionLabel?: string | null,
+): Promise<CatalogPriceGuides> {
+  return invoke<CatalogPriceGuides>("lookup_catalog_price_guides", {
+    sku,
+    productType: productType ?? null,
+    conditionLabel: conditionLabel ?? null,
+  });
+}
+
 export async function lookupCatalogSku(
   sku: string,
   productType?: string | null,
@@ -211,14 +251,22 @@ export async function refreshWantedPricesBrickowl(
   return result;
 }
 
-export async function refreshInventoryPrices(): Promise<WantedPriceRefresh> {
-  const result = await invoke<WantedPriceRefresh>("refresh_inventory_prices");
+export async function refreshInventoryPrices(
+  locationIds?: number[] | null,
+): Promise<WantedPriceRefresh> {
+  const result = await invoke<WantedPriceRefresh>("refresh_inventory_prices", {
+    locationIds: locationIds && locationIds.length > 0 ? locationIds : null,
+  });
   markInventoryStamp("BrickLink");
   return result;
 }
 
-export async function refreshInventoryPricesBrickowl(): Promise<WantedPriceRefresh> {
-  const result = await invoke<WantedPriceRefresh>("refresh_inventory_prices_brickowl");
+export async function refreshInventoryPricesBrickowl(
+  locationIds?: number[] | null,
+): Promise<WantedPriceRefresh> {
+  const result = await invoke<WantedPriceRefresh>("refresh_inventory_prices_brickowl", {
+    locationIds: locationIds && locationIds.length > 0 ? locationIds : null,
+  });
   markInventoryStamp("BrickOwl");
   return result;
 }

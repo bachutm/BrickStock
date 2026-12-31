@@ -1,5 +1,5 @@
-export const APP_VERSION = "0.1.6";
-export const APP_RELEASE_DATE = "2026-12-26";
+export const APP_VERSION = "0.1.7";
+export const APP_RELEASE_DATE = "2026-12-31";
 
 /** Zmień na swój e-mail. Pusty = tylko tekst kontaktu. */
 export const CONTACT_EMAIL = "";
