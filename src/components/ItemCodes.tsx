@@ -135,7 +135,7 @@ export function ItemCodes({ instanceNumber, sku, name }: Props) {
         {barcode ? (
           <button
             type="button"
-            className="w-full max-w-full rounded-xl border border-[var(--border)] bg-white p-3 text-center text-black"
+            className="w-[calc(100%-0.85rem)] max-w-[calc(100%-0.85rem)] rounded-xl border border-[var(--border)] bg-white p-3 text-center text-black"
             onClick={() => setOpen("barcode")}
             aria-label={t("item.enlargeCode")}
           >

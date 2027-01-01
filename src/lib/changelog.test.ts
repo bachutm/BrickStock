@@ -86,6 +86,8 @@ Neu seit 0.1.4:
     expect(pickChangelog(bundled, remote)[0]?.version).toBe("0.1.5");
     expect(pickChangelog(remote, remote)[0]?.version).toBe("0.1.1");
     expect(pickChangelog(bundled, null)[0]?.version).toBe("0.1.5");
+    const sameRemote = parseChangelog(`v0.1.5 — 2026-12-26\n\n- GitHub\n\n${SAMPLE}`);
+    expect(pickChangelog(bundled, sameRemote)[0]?.body).toContain("Local");
   });
 
   it("keeps src changelog copies equal to public", () => {

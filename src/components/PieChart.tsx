@@ -28,7 +28,7 @@ export function PieChart({
     });
 
   return (
-    <div className="mx-auto flex w-fit max-w-full flex-col items-center justify-center gap-3 sm:flex-row sm:items-center">
+    <div className="mx-auto flex w-full max-w-full flex-col items-center justify-center gap-3 sm:flex-row sm:items-center">
       <svg viewBox="0 0 100 100" className="h-44 w-44 shrink-0" role="img">
         {slices.length === 0 ? (
           <circle cx="50" cy="50" r="40" fill="var(--surface-2)" />
@@ -38,7 +38,7 @@ export function PieChart({
           slices.map((slice) => <path key={slice.label} d={slice.d} fill={slice.color} />)
         )}
       </svg>
-      <ul className="min-w-0 space-y-1 text-sm">
+      <ul className={`pie-legend min-w-0 flex-1 text-sm${rows.length > 2 ? " is-split" : ""}`}>
         {rows.map((row, index) => (
           <li key={row.label} className="flex items-center justify-between gap-2">
             <span className="flex min-w-0 items-center gap-2">

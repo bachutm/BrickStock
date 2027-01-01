@@ -28,11 +28,21 @@ export type InventoryItem = {
   boValueGrosze?: number | null;
   blMinValueGrosze?: number | null;
   boMinValueGrosze?: number | null;
+  blMaxValueGrosze?: number | null;
+  boMaxValueGrosze?: number | null;
   receivedFree?: boolean;
   purchaseId?: number | null;
   productReleaseYear?: number | null;
   productPieceCount?: number | null;
 };
+
+/** Najwyższa sprzedaż z 6 miesięcy z BrickLink albo BrickOwl. */
+export function soldMaxGrosze(
+  blMaxGrosze: number | null | undefined,
+  boMaxGrosze: number | null | undefined,
+): number {
+  return Math.max(blMaxGrosze ?? 0, boMaxGrosze ?? 0);
+}
 
 /** Większy zysk tylko gdy są obie wyceny BL i BO. */
 export function betterProfitSource(

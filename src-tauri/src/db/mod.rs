@@ -444,7 +444,7 @@ mod tests {
     #[test]
     fn migrates_memory_db_to_version_1() {
         let db = Database::open_in_memory().expect("open");
-        assert_eq!(db.schema_version().unwrap(), 29);
+        assert_eq!(db.schema_version().unwrap(), 30);
         db.with_conn(|conn| {
             let count: i64 = conn
                 .query_row(
@@ -464,11 +464,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("warehouse.sqlite");
         let db = Database::open(&path).expect("open");
-        assert_eq!(db.schema_version().unwrap(), 29);
+        assert_eq!(db.schema_version().unwrap(), 30);
         drop(db);
 
         let db2 = Database::open(&path).expect("reopen");
-        assert_eq!(db2.schema_version().unwrap(), 29);
+        assert_eq!(db2.schema_version().unwrap(), 30);
         assert!(path.is_file());
 
         db2.with_conn(|conn| {
@@ -493,7 +493,7 @@ mod tests {
         drop(db2);
 
         let db3 = Database::open(&path).unwrap();
-        assert_eq!(db3.schema_version().unwrap(), 29);
+        assert_eq!(db3.schema_version().unwrap(), 30);
         db3.with_conn(|conn| {
             let (price, extra): (i64, i64) = conn.query_row(
                 "SELECT purchase_price_grosze, allocated_extra_grosze FROM inventory_items",

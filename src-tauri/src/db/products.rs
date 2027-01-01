@@ -320,21 +320,26 @@ pub fn set_bl_price(
     id: i64,
     avg_grosze: Option<i64>,
     min_grosze: Option<i64>,
+    max_grosze: Option<i64>,
 ) -> Result<bool, DbError> {
-    if avg_grosze.is_none() && min_grosze.is_none() {
+    if avg_grosze.is_none() && min_grosze.is_none() && max_grosze.is_none() {
         return Ok(false);
     }
-    if avg_grosze.is_some_and(|v| v < 0) || min_grosze.is_some_and(|v| v < 0) {
+    if avg_grosze.is_some_and(|v| v < 0)
+        || min_grosze.is_some_and(|v| v < 0)
+        || max_grosze.is_some_and(|v| v < 0)
+    {
         return Err(DbError::Business("Cena BrickLink nie może być ujemna".into()));
     }
     let changed = conn.execute(
         "UPDATE products SET
             bl_price_grosze = COALESCE(?1, bl_price_grosze),
             bl_min_price_grosze = COALESCE(?2, bl_min_price_grosze),
+            bl_max_price_grosze = COALESCE(?3, bl_max_price_grosze),
             bl_price_fetched_at = datetime('now'),
             updated_at = datetime('now')
-         WHERE id = ?3",
-        params![avg_grosze, min_grosze, id],
+         WHERE id = ?4",
+        params![avg_grosze, min_grosze, max_grosze, id],
     )?;
     Ok(changed > 0)
 }
@@ -344,21 +349,26 @@ pub fn set_bo_price(
     id: i64,
     avg_grosze: Option<i64>,
     min_grosze: Option<i64>,
+    max_grosze: Option<i64>,
 ) -> Result<bool, DbError> {
-    if avg_grosze.is_none() && min_grosze.is_none() {
+    if avg_grosze.is_none() && min_grosze.is_none() && max_grosze.is_none() {
         return Ok(false);
     }
-    if avg_grosze.is_some_and(|v| v < 0) || min_grosze.is_some_and(|v| v < 0) {
+    if avg_grosze.is_some_and(|v| v < 0)
+        || min_grosze.is_some_and(|v| v < 0)
+        || max_grosze.is_some_and(|v| v < 0)
+    {
         return Err(DbError::Business("Cena BrickOwl nie może być ujemna".into()));
     }
     let changed = conn.execute(
         "UPDATE products SET
             bo_price_grosze = COALESCE(?1, bo_price_grosze),
             bo_min_price_grosze = COALESCE(?2, bo_min_price_grosze),
+            bo_max_price_grosze = COALESCE(?3, bo_max_price_grosze),
             bo_price_fetched_at = datetime('now'),
             updated_at = datetime('now')
-         WHERE id = ?3",
-        params![avg_grosze, min_grosze, id],
+         WHERE id = ?4",
+        params![avg_grosze, min_grosze, max_grosze, id],
     )?;
     Ok(changed > 0)
 }
@@ -681,6 +691,31 @@ mod tests {
             assert!(list_wishlist(conn)?.is_empty());
             let still = get_product(conn, stockless)?.expect("product");
             assert!(!still.wanted);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn stores_sold_max_from_price_guide() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            insert_product(conn, &validated("75192", "Falcon", "SET"))?;
+            let product = get_product_by_sku(conn, "75192")?.expect("product");
+            set_bl_price(conn, product.id, Some(12_000), Some(9_000), Some(18_000))?;
+            set_bo_price(conn, product.id, Some(11_000), Some(8_000), Some(17_000))?;
+            let max_bl: Option<i64> = conn.query_row(
+                "SELECT bl_max_price_grosze FROM products WHERE id = ?1",
+                [product.id],
+                |row| row.get(0),
+            )?;
+            let max_bo: Option<i64> = conn.query_row(
+                "SELECT bo_max_price_grosze FROM products WHERE id = ?1",
+                [product.id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(max_bl, Some(18_000));
+            assert_eq!(max_bo, Some(17_000));
             Ok(())
         })
         .unwrap();

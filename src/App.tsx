@@ -8,6 +8,7 @@ import { ReceiptPage } from "./features/receipts/ReceiptPage";
 import { ReportsPage } from "./features/reports/ReportsPage";
 import { CustomersPage } from "./features/customers/CustomersPage";
 import { SalesPage } from "./features/sales/SalesPage";
+import { BrickLinkPage } from "./features/bricklink/BrickLinkPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { FirstWarehouseGate } from "./features/setup/FirstWarehouseGate";
 import { ProfileGate } from "./features/profiles/ProfileGate";
@@ -125,6 +126,7 @@ const NAV = [
   { id: "sales", labelKey: "nav.sales" },
   { id: "valuation", labelKey: "nav.valuation" },
   { id: "customers", labelKey: "nav.customers" },
+  { id: "bricklink", labelKey: "nav.bricklink" },
   { id: "reports", labelKey: "nav.reports" },
   { id: "history", labelKey: "nav.history" },
   { id: "accounting", labelKey: "nav.accounting" },
@@ -354,6 +356,7 @@ function WarehouseApp({
   const grouped = new Set<ViewId>([
     ...WAREHOUSE_IDS,
     ...SALES_IDS,
+    "bricklink",
     ...ADMIN_IDS,
     ...FINANCE_IDS,
     ...FOOTER_IDS,
@@ -487,13 +490,12 @@ function WarehouseApp({
         setQuotaRows(rows);
         setQuotaAccounts(accounts);
         setQuotaHint(worstQuota(rows));
-        setQuotaHintHidden(false);
       } catch {
         if (alive) setQuotaHint(null);
       }
     }
     void refreshQuota();
-    const timer = window.setInterval(() => void refreshQuota(), 30_000);
+    const timer = window.setInterval(() => void refreshQuota(), 5_000);
     return () => {
       alive = false;
       window.clearInterval(timer);
@@ -970,6 +972,29 @@ function WarehouseApp({
               </button>
             ))}
           </NavGroup>
+          <div className="mt-3">
+            <button
+              type="button"
+              aria-current={view === "bricklink" ? "page" : undefined}
+              onClick={() => openTab("bricklink")}
+              className="app-nav-disclosure app-nav-btn-beta"
+            >
+              <span className="app-nav-beta-label">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M9 3h6M10 3v5.2L5.6 18.1A2.4 2.4 0 0 0 7.8 21.5h8.4a2.4 2.4 0 0 0 2.2-3.4L14 8.2V3"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <path d="M8.2 14h7.6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+                <span>{t("nav.bricklink")}</span>
+              </span>
+              <span className="app-nav-beta">{t("nav.bricklinkBeta")}</span>
+            </button>
+          </div>
           {accountingOn ? (
             <NavGroup
               label={t("app.groupFinance")}
@@ -1159,6 +1184,8 @@ function WarehouseApp({
                 <ValuationPage />
               ) : id === "customers" ? (
                 <CustomersPage active={id === view} />
+              ) : id === "bricklink" ? (
+                <BrickLinkPage active={id === view} />
               ) : id === "locations" ? (
                 <LocationsPage active={id === view} />
               ) : id === "reports" ? (

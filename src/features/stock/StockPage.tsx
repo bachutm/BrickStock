@@ -14,6 +14,14 @@ import {
   type StockColumn,
   type StockColumnPrefs,
 } from "../../lib/stockColumns";
+import {
+  groupStockBySku,
+  loadStockGroupBySku,
+  saveStockGroupBySku,
+  stockGroupSame,
+  type StockSkuGroup,
+} from "../../lib/stockGroups";
+import { openWarehousePreview } from "../../lib/warehousePreview";
 import { InstanceAppLink } from "../../components/InstanceAppLink";
 import { NameWarehouseLink } from "../../components/NameWarehouseLink";
 import { SkuLink } from "../../components/SkuLink";
@@ -78,6 +86,7 @@ export function StockPage() {
   closeSelected.current = () => setSelected(null);
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
   const [columns, setColumns] = useState<StockColumnPrefs>(() => loadStockColumns());
+  const [groupBySku, setGroupBySku] = useState(() => loadStockGroupBySku());
   const promoView = locations.some(
     (row) => row.kind === "PROMO" && String(row.id) === locationFilter,
   );
@@ -363,14 +372,19 @@ export function StockPage() {
     });
   }, [items, priceFilter, statusFilter, freeFilter, vatFocusIds]);
 
+  const groupedRows = useMemo(
+    () => (groupBySku ? groupStockBySku(visibleItems) : visibleItems.map((item) => ({ item, count: 1, members: [item] }))),
+    [visibleItems, groupBySku],
+  );
+
   const paged = useMemo(
-    () => pageSlice(visibleItems, page, pageSize),
-    [visibleItems, page, pageSize],
+    () => pageSlice(groupedRows, page, pageSize),
+    [groupedRows, page, pageSize],
   );
 
   useEffect(() => {
     setPage(0);
-  }, [query, locationFilter, productTypeFilter, seriesFilter, conditionFilter, photosFilter, priceFilter, statusFilter, freeFilter, sortBy, sortDir]);
+  }, [query, locationFilter, productTypeFilter, seriesFilter, conditionFilter, photosFilter, priceFilter, statusFilter, freeFilter, sortBy, sortDir, groupBySku]);
 
   useEffect(() => {
     return () => itemDetailSlot.release(closeSelected.current);
@@ -470,6 +484,18 @@ export function StockPage() {
             }}
           />
         </div>
+        <label className="flex items-center gap-2 pb-1 text-sm">
+          <input
+            type="checkbox"
+            checked={groupBySku}
+            onChange={(event) => {
+              const next = event.target.checked;
+              setGroupBySku(next);
+              saveStockGroupBySku(next);
+            }}
+          />
+          {t("stock.groupBySku")}
+        </label>
         {promoView ? null : (
           <ColumnPicker
             value={columns}
@@ -504,18 +530,30 @@ export function StockPage() {
                 </td>
               </tr>
             ) : (
-              paged.rows.map((item) => (
+              paged.rows.map((group) => (
                 <tr
-                  key={item.id}
+                  key={groupBySku ? group.item.productSku.trim().toLowerCase() : group.item.id}
                   className="cursor-pointer hover:bg-[var(--surface-2)]"
                   onClick={() => {
+                    if (groupBySku && group.count > 1) {
+                      openWarehousePreview(group.item.productSku);
+                      return;
+                    }
                     itemDetailSlot.take(closeSelected.current);
-                    setSelected(item);
+                    setSelected(group.item);
                   }}
                 >
                   {colOrder.map((id) => (
                     <td key={id} className={id === "number" ? "font-medium" : undefined}>
-                      {stockCell(id, item, t, format, setZoomSrc, docMarks)}
+                      {stockCell(
+                        id,
+                        group.item,
+                        t,
+                        format,
+                        setZoomSrc,
+                        docMarks,
+                        groupBySku ? group : null,
+                      )}
                     </td>
                   ))}
                 </tr>
@@ -524,7 +562,7 @@ export function StockPage() {
           </tbody>
         </table>
       </div>
-      <PageBar page={paged.page} pages={paged.pages} total={visibleItems.length} onPage={setPage} />
+      <PageBar page={paged.page} pages={paged.pages} total={groupedRows.length} onPage={setPage} />
 
       {selected ? (
         <ItemDetailModal
@@ -620,9 +658,12 @@ function stockCell(
   format: (grosze: number) => string,
   onZoom: (src: string) => void,
   docMarks: PurchaseDocMarks | null,
+  group: StockSkuGroup | null = null,
 ) {
+  const grouped = group != null && group.count > 1;
   switch (id) {
     case "number":
+      if (grouped) return "—";
       return (
         <span
           onClick={(event) => event.stopPropagation()}
@@ -639,6 +680,7 @@ function stockCell(
           onMouseDown={(event) => event.stopPropagation()}
         >
           <SkuLink sku={item.productSku} productType={item.productType} />
+          {group ? <span className="app-muted"> ({group.count})</span> : null}
         </span>
       );
     case "name":
@@ -666,15 +708,25 @@ function stockCell(
       return customProductTypeName(item.productType) ?? item.productType;
     }
     case "condition":
+      if (grouped && group && !stockGroupSame(group.members, (row) => row.conditionLabel)) return "—";
       return conditionLabel(item.conditionLabel, t);
     case "warehouse":
+      if (grouped && group && !stockGroupSame(group.members, (row) => row.locationName)) return "—";
       return item.locationName ?? "—";
     case "status":
+      if (grouped && group && !stockGroupSame(group.members, (row) => row.status)) return "—";
       return t(statusLabelKey(item.status));
     case "purchase":
+      if (grouped && group) {
+        return format(group.members.reduce((sum, row) => sum + row.purchasePriceGrosze, 0));
+      }
       return format(item.purchasePriceGrosze);
-    case "valuation":
-      return item.marketValueGrosze > 0 ? format(item.marketValueGrosze) : "—";
+    case "valuation": {
+      const value = grouped && group
+        ? group.members.reduce((sum, row) => sum + row.marketValueGrosze, 0)
+        : item.marketValueGrosze;
+      return value > 0 ? format(value) : "—";
+    }
     case "photos":
       return (
         <span

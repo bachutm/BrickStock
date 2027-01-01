@@ -875,24 +875,35 @@ export function ReceiptPage({ active = true }: { active?: boolean }) {
       const figSkus: string[] = [];
       if (addMinifigs) {
         setApiBusy(t("settings.krMinifigsBusy"));
+        const figCache = new Map<string, Awaited<ReturnType<typeof lookupSetMinifigs>>>();
         for (const line of lines) {
           if (!line.addMinifigs) continue;
-          const figs = await lookupSetMinifigs(line.sku);
+          const key = line.sku.trim().toLowerCase();
+          let figs = figCache.get(key);
+          if (!figs) {
+            figs = await lookupSetMinifigs(line.sku);
+            figCache.set(key, figs);
+          }
           figSkus.push(line.sku);
-          for (const fig of figs) {
+          if (figs.length > 0) {
             const figReceipt = await createReceipt({
-              sku: fig.sku,
-              name: fig.name,
-              productType: "FIGURE",
-              quantity: fig.quantity * line.quantity,
+              quantity: 1,
               unitCostGrosze: 0,
               locationId: Number(resolvedLocationId),
               purchaseDate,
               vendor: vendor.trim() || null,
               notes: `Z zestawu ${line.sku}`,
               conditionLabel: line.conditionLabel,
-              description: fig.rebrickableSku ?? null,
               receivedFree: true,
+              lines: figs.map((fig) => ({
+                sku: fig.sku,
+                name: fig.name,
+                productType: "FIGURE",
+                quantity: fig.quantity * line.quantity,
+                unitCostGrosze: 0,
+                conditionLabel: line.conditionLabel,
+                description: fig.rebrickableSku ?? null,
+              })),
             });
             figCount += figReceipt.items.length;
           }

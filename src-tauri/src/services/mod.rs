@@ -1,6 +1,7 @@
 pub mod accounting;
 pub mod backup;
 pub mod exchange;
+pub mod bricklink_api;
 pub mod external_api;
 pub mod import_csv;
 pub mod inventory;

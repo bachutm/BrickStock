@@ -1,3 +1,52 @@
+v0.1.9 — 2027-01-01
+
+Neu seit 0.1.8:
+
+BrickLink
+- Das BrickLink-Fenster ist Beta. Es steht im Menü vor Finanzen, außerhalb von Verkauf.
+- Erhaltene und aufgegebene Bestellungen: Positionen, Nachrichten, Import als Verkauf oder Eingang.
+- Aufgegebene Bestellungen: Alle importieren überspringt schon übernommene, stornierte und geleerte.
+- Bestellpositionen: Bild, Typ, Bildzoom. Überschrift und × liegen nicht unter der Scrollleiste.
+- BrickLink-Namen zeigen normale Klammern statt HTML-Codes.
+- Shop: Vergleich mit dem Lager, Lagerwahl, Suche und Filter für Typ, Einstellung und Zustand.
+- Shop: Angebot einstellen, ändern und löschen nach Bestätigung.
+- Shop: Einkaufspreis, Marge % und Betrag. Plus grün, minus rot. Der Angebotspreis gilt für 1 Stück.
+- Shop: SKU prüfen, eigenes Foto und Wahl der Exemplare vor dem Einstellen.
+- Shop: schmalere Spalten für Menge Lager und Shop.
+- Stückkarte: aktuelle BrickLink-Angebote. Teil und Figur: Sets mit diesem Element.
+- Bewertungen: Liste, Antwort und Abgabe. Das Öffnen der Karte Bewertungen lädt die Liste nicht.
+- Bestellungen, Shop und Bewertungen bleiben auf der Platte. Das Öffnen einer Karte liest den Speicher. Sind die Daten älter als 24 h, fragt die App nach dem Laden.
+- Die Zeit des letzten Ladens ist sichtbar.
+- Bei Bewertungen: Nutzerwertung, Shopwertung und Award Brick. Der Link öffnet die BrickLink-Hilfe zu Award Bricks.
+- Ein Wolkensymbol markiert eine Aktion, die BrickLink fragt und das Tageslimit nutzt.
+- Fehler- und Erfolgsmeldung verschwindet nach 3 s. Sie schließt weiter mit einem Kreuz.
+- Nach einem Klick scrollt das Fenster zur neuen Karte. Das große Foto sitzt in der Mitte.
+- Das Einstellen eines Kartons sendet den Typ ORIGINAL_BOX.
+
+Navigation
+- BrickLink hat eine eigene Taste mit Kolben-Symbol und Beta-Markierung.
+
+Übersicht
+- Potenzieller Gewinn: höchster Verkauf der letzten 6 Monate minus Einkaufskosten. Ohne diesen Preis gilt der Marktwert.
+
+Wunschliste und Bewertung
+- Die Bewertung zeigt den höchsten Verkauf der letzten 6 Monate.
+- Das Feld Bewertung (PLN) bekommt den höchsten Verkauf der letzten 6 Monate.
+- Die Bewertungsdifferenz rechnet mit dem höchsten Verkauf der letzten 6 Monate.
+- Höchster Verkauf 6 Mon.: der höhere Wert ist grün, der niedrigere rot.
+- BrickLink und BrickOwl stehen in eigenen Blöcken.
+- Die Gruppen Mit Preis und Ohne Preis sind zugeklappt.
+- Nach SKU gruppieren: neben der SKU steht die Stückzahl in Klammern.
+
+Wareneingang
+- Geladene Minifiguren, Kartons und Anleitungen aus dem Set ergeben einen Wareneingang.
+
+Bestand und Stückkarte
+- Nach SKU gruppieren: neben der SKU steht die Stückzahl in Klammern.
+
+Anfragen
+- Der Anfragezähler aktualisiert sich alle 5 s. Eine geschlossene Limitwarnung kommt beim Aktualisieren nicht zurück.
+
 v0.1.8 — 2026-12-31
 
 Neu seit 0.1.7:

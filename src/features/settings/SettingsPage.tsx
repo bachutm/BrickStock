@@ -708,18 +708,31 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
           wanted: Boolean(job.wanted),
         }));
       if (setJobs.length === 0) return { extra: "", error: null, stopped: false };
+      const uniqueJobs: typeof setJobs = [];
+      const seenJobs = new Map<string, number>();
+      for (const job of setJobs) {
+        const key = job.sku.toLowerCase();
+        const slot = seenJobs.get(key);
+        if (slot != null) {
+          uniqueJobs[slot]!.quantity = Math.min(999, uniqueJobs[slot]!.quantity + job.quantity);
+          uniqueJobs[slot]!.wanted = uniqueJobs[slot]!.wanted || job.wanted;
+          continue;
+        }
+        seenJobs.set(key, uniqueJobs.length);
+        uniqueJobs.push({ ...job });
+      }
       stopMinifigs.current = false;
       await clearApiCancel();
       let stopped = false;
-      for (let index = 0; index < setJobs.length; index += 1) {
+      for (let index = 0; index < uniqueJobs.length; index += 1) {
         if (stopMinifigs.current) {
           stopped = true;
           break;
         }
-        const job = setJobs[index]!;
+        const job = uniqueJobs[index]!;
         setMinifigsJob({
           current: index + 1,
-          total: setJobs.length,
+          total: uniqueJobs.length,
           sku: job.sku,
         });
         const figs = await addMinifigsFromSets([job], locationId, purchaseId);
@@ -732,7 +745,7 @@ export function SettingsPage({ onSwitchProfile }: { onSwitchProfile?: () => void
       return {
         extra: ` ${t("settings.krMinifigsResult", {
           ok: setsOk,
-          sets: setJobs.length,
+          sets: uniqueJobs.length,
           figs: minifigsAdded,
           items: itemsCreated,
           wanted: wishlistRows,

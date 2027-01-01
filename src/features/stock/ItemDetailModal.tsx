@@ -30,6 +30,12 @@ import {
   lookupSetContents,
   type CatalogPriceSource,
 } from "../../lib/settingsApi";
+import {
+  lookupBricklinkStockPrice,
+  lookupBricklinkSupersets,
+  type BricklinkStockPrice,
+  type BricklinkSuperset,
+} from "../../lib/bricklinkApi";
 import { createReceipt } from "../../lib/receiptsApi";
 import { notifyDataChanged } from "../../lib/dataEvents";
 import {
@@ -113,6 +119,11 @@ export function ItemDetailModal({
   const [notesOpen, setNotesOpen] = useState(false);
   const [guides, setGuides] = useState<CatalogPriceSource[] | null>(null);
   const [guidesBusy, setGuidesBusy] = useState(false);
+  const [stockGuide, setStockGuide] = useState<BricklinkStockPrice | null>(null);
+  const [stockBusy, setStockBusy] = useState(false);
+  const [supersetsOpen, setSupersetsOpen] = useState(false);
+  const [supersets, setSupersets] = useState<BricklinkSuperset[] | null>(null);
+  const [supersetsBusy, setSupersetsBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -187,6 +198,9 @@ export function ItemDetailModal({
     setDocsOpen(false);
     setHistoryOpen(false);
     setMoreOpen(false);
+    setSupersetsOpen(false);
+    setSupersets(null);
+    setStockGuide(null);
   }, [item]);
 
   useEffect(() => {
@@ -209,6 +223,28 @@ export function ItemDetailModal({
       alive = false;
     };
   }, [current.productSku, current.productType, current.conditionLabel]);
+
+  useEffect(() => {
+    if (!guidesOpen) return;
+    let alive = true;
+    setStockBusy(true);
+    lookupBricklinkStockPrice(current.productSku, current.productType, current.conditionLabel)
+      .then((data) => {
+        if (!alive) return;
+        setStockGuide(data);
+      })
+      .catch((err: unknown) => {
+        if (!alive) return;
+        setStockGuide(null);
+        setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (alive) setStockBusy(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [guidesOpen, current.productSku, current.productType, current.conditionLabel]);
 
   useEffect(() => {
     void load();
@@ -366,27 +402,36 @@ export function ItemDetailModal({
         if (row.productType === "INSTRUCTION") return wantInstructions;
         return false;
       });
-      let added = 0;
+      const lines = [];
       for (const row of contents) {
         const existing = await listInventory({ query: row.sku, status: "IN_STOCK" });
         if (existing.some((item) => (item.notes ?? "").includes(note) && item.productSku === row.sku && item.productType === row.productType)) {
           continue;
         }
-        const created = await createReceipt({
+        lines.push({
           sku: row.sku,
           name: row.name,
           productType: row.productType,
           quantity: row.quantity,
+          unitCostGrosze: 0,
+          conditionLabel: current.conditionLabel,
+          description: row.rebrickableSku ?? null,
+        });
+      }
+      let added = 0;
+      if (lines.length > 0) {
+        const created = await createReceipt({
+          quantity: 1,
           unitCostGrosze: 0,
           locationId: current.locationId,
           purchaseDate: current.purchaseDate ?? new Date().toISOString().slice(0, 10),
           vendor: current.purchaseSource,
           notes: note,
           conditionLabel: current.conditionLabel,
-          description: row.rebrickableSku ?? null,
           receivedFree: true,
+          lines,
         });
-        added += created.items.length;
+        added = created.items.length;
       }
       if (added === 0) {
         setNotice(t("item.fetchSetPartsNone", { sku: current.productSku }));
@@ -829,8 +874,61 @@ export function ItemDetailModal({
                   );
                 })
               )}
+              {stockBusy ? (
+                <p className="app-muted text-sm">{t("receipts.priceGuideLoading")}</p>
+              ) : stockGuide ? (
+                <div className="item-detail-guide-row">
+                  <p className="font-medium">{t("bl.stockGuide")}</p>
+                  <p className="text-sm">
+                    {t("receipts.priceGuideMin")}{" "}
+                    {stockGuide.minGrosze != null ? format(stockGuide.minGrosze) : "—"}
+                    {" · "}
+                    {t("receipts.priceGuideMax")}{" "}
+                    {stockGuide.maxGrosze != null ? format(stockGuide.maxGrosze) : "—"}
+                    {" · "}
+                    {t("receipts.priceGuideAvg")}{" "}
+                    {stockGuide.avgGrosze != null ? format(stockGuide.avgGrosze) : "—"}
+                  </p>
+                </div>
+              ) : null}
             </div>
           </FoldSection>
+
+          {current.productType === "PART" || current.productType === "FIGURE" ? (
+            <FoldSection
+              title={t("bl.supersets")}
+              open={supersetsOpen}
+              onToggle={() => setSupersetsOpen((value) => !value)}
+            >
+              <button
+                type="button"
+                className="app-btn app-btn-secondary self-start"
+                disabled={supersetsBusy}
+                onClick={() => {
+                  setSupersetsBusy(true);
+                  lookupBricklinkSupersets(current.productSku, current.productType)
+                    .then(setSupersets)
+                    .catch((err: unknown) => setError(errorMessage(err)))
+                    .finally(() => setSupersetsBusy(false));
+                }}
+              >
+                {t("bl.loadSupersets")}
+              </button>
+              {supersetsBusy ? (
+                <p className="app-muted text-sm">{t("receipts.priceGuideLoading")}</p>
+              ) : supersets && supersets.length === 0 ? (
+                <p className="app-muted text-sm">{t("bl.noSupersets")}</p>
+              ) : supersets ? (
+                <ul className="mt-2 text-sm">
+                  {supersets.map((row) => (
+                    <li key={`${row.productType}-${row.sku}`}>
+                      {row.sku} · {row.name} · {row.quantity}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </FoldSection>
+          ) : null}
 
           {allowPhotos ? (
             <FoldSection

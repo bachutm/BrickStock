@@ -9,21 +9,26 @@ export function StatusOk({
   className = "",
   tone = "ok",
   persist = false,
+  autoMs = AUTO_MS,
+  closeErrors = false,
 }: {
   text: string | null;
   onClose: () => void;
   className?: string;
   tone?: "ok" | "error";
   persist?: boolean;
+  autoMs?: number;
+  closeErrors?: boolean;
 }) {
   const { t } = useI18n();
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
-    if (!text || tone === "error" || persist) return;
-    const timer = window.setTimeout(() => closeRef.current(), AUTO_MS);
+    if (!text || persist) return;
+    if (tone === "error" && !closeErrors) return;
+    const timer = window.setTimeout(() => closeRef.current(), autoMs);
     return () => window.clearTimeout(timer);
-  }, [text, tone, persist]);
+  }, [text, tone, persist, autoMs, closeErrors]);
   if (!text) return null;
   return (
     <p className={`${tone === "error" ? "app-error" : "app-ok"} app-ok-toast ${className}`.trim()}>

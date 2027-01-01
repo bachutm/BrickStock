@@ -103,7 +103,7 @@ export function pickChangelog(
   if (!remote || remote.length === 0) return bundled;
   const bundledVer = bundled[0]?.version;
   const remoteVer = remote[0]?.version;
-  if (bundledVer && remoteVer && compareSemver(bundledVer, remoteVer) > 0) {
+  if (bundledVer && remoteVer && compareSemver(bundledVer, remoteVer) >= 0) {
     return bundled;
   }
   return remote;

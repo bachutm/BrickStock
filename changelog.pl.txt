@@ -1,3 +1,52 @@
+v0.1.9 — 2027-01-01
+
+Co doszło od 0.1.8:
+
+BrickLink
+- Okno BrickLink jest w beta. Stoi w menu przed Finanse, poza grupą Sprzedaż.
+- Zamówienia otrzymane i złożone: podgląd pozycji, wiadomości, import do sprzedaży albo przyjęcia.
+- Zamówienia złożone: Zaimportuj wszystkie pomija już wzięte, anulowane i wyczyszczone.
+- Pozycje zamówienia: grafika, typ, powiększenie zdjęcia. Nagłówek i × nie chowają się pod paskiem.
+- Nazwy z BrickLink pokazują zwykłe nawiasy zamiast kodów HTML.
+- Sklep: porównanie z magazynem, wybór magazynu, szukanie i filtry typu, wystawienia i stanu.
+- Sklep: wystawienie, zmiana i usunięcie oferty po potwierdzeniu.
+- Sklep: cena zakupu, marża % i kwota. Plus na zielono, minus na czerwono. Cena oferty jest za 1 szt.
+- Sklep: Sprawdź SKU, własne zdjęcie i wybór egzemplarzy przed wystawieniem.
+- Sklep: węższe kolumny ilości magazyn i sklep.
+- Karta sztuki: aktualne oferty BrickLink. Część i figurka: zestawy z tym elementem.
+- Opinie: lista, odpowiedź i wystawienie. Otwarcie karty Opinie nie pobiera listy.
+- Zamówienia, sklep i opinie zostają na dysku. Otwarcie karty czyta zapis. Gdy dane mają ponad 24 h, program pyta o pobranie.
+- Widać czas ostatniego pobrania.
+- Przy opiniach: ocena użytkownika, ocena sklepu i cegiełka. Link otwiera pomoc BrickLink o cegiełkach.
+- Ikona chmury oznacza działanie, które pyta BrickLink i zużywa dzienny limit.
+- Komunikat błędu i sukcesu znika po 3 s. Nadal zamyka się krzyżykiem.
+- Po kliknięciu okno przewija się do nowej karty. Zdjęcie w powiększeniu jest na środku.
+- Wystawienie pudełka wysyła typ ORIGINAL_BOX.
+
+Nawigacja
+- BrickLink ma własny przycisk z ikoną kolby i oznaczeniem beta.
+
+Pulpit
+- Potencjalny zysk: najwyższa sprzedaż z 6 miesięcy minus koszt zakupu. Bez tej ceny liczy się wartość rynkowa.
+
+Lista życzeń i wycena
+- Wycena pokazuje najwyższą sprzedaż z 6 miesięcy.
+- Pole Wycena (PLN) dostaje najwyższą sprzedaż z 6 miesięcy.
+- Różnica w wycenie liczy się z najwyższej sprzedaży z 6 miesięcy.
+- Najwyższa sprzedaż 6 mies.: wyższa wartość na zielono, niższa na czerwono.
+- BrickLink i BrickOwl są w osobnych blokach.
+- Grupy Z ceną i Bez ceny są zwinięte.
+- Grupuj po SKU: obok SKU liczba egzemplarzy w nawiasie.
+
+Przyjęcie
+- Pobrane minifigurki, pudełka i instrukcje z zestawu tworzą jedno przyjęcie.
+
+Stan i karta sztuki
+- Grupuj po SKU: obok SKU liczba egzemplarzy w nawiasie.
+
+Zapytania
+- Licznik zapytań odświeża się co 5 s. Zamknięte ostrzeżenie o limicie nie wraca przy odświeżeniu.
+
 v0.1.8 — 2026-12-31
 
 Co doszło od 0.1.7:

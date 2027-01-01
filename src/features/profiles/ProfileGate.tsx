@@ -435,7 +435,7 @@ export function ProfileGate({ onOpened }: { onOpened: (profile: ProfileSummary) 
         </div>
         ) : null}
       </div>
-      <p className="profile-gate-credit">Aplikacja stworzona przy pomocy AI - bachutm © - 2026</p>
+      <p className="profile-gate-credit">{t("profiles.credit")}</p>
       </div>
       <SetupCornerTools themePref={themePref} onThemeChange={setThemePref} />
     </div>

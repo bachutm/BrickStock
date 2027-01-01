@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { betterProfitSource } from "./inventory";
+import { betterProfitSource, soldMaxGrosze } from "./inventory";
 import {
   discountPct,
   formatDiscountPct,
@@ -86,5 +86,11 @@ describe("valuation profit source", () => {
     expect(betterProfitSource(10_000, 12_000, 15_000)).toBe("bo");
     expect(betterProfitSource(10_000, 16_000, 15_000)).toBe("bl");
     expect(betterProfitSource(10_000, 12_000, 12_000)).toBe(null);
+  });
+
+  it("takes the higher 6-month sale from BrickLink or BrickOwl", () => {
+    expect(soldMaxGrosze(18_000, 15_000)).toBe(18_000);
+    expect(soldMaxGrosze(null, 15_000)).toBe(15_000);
+    expect(soldMaxGrosze(null, null)).toBe(0);
   });
 });

@@ -1,3 +1,52 @@
+v0.1.9 — 2027-01-01
+
+New since 0.1.8:
+
+BrickLink
+- The BrickLink window is beta. It sits in the menu before Finance, outside Sales.
+- Received and placed orders: item preview, messages, import to a sale or a receipt.
+- Placed orders: Import all skips orders already taken, cancelled, and purged.
+- Order items: image, type, photo zoom. The heading and × stay clear of the scrollbar.
+- BrickLink names show plain brackets instead of HTML codes.
+- Store: compare with stock, warehouse choice, search, and filters for type, listing, and condition.
+- Store: list, update, and delete an offer after confirm.
+- Store: purchase price, margin % and amount. Plus in green, minus in red. The offer price is for 1 piece.
+- Store: Check SKU, own photo, and copy choice before listing.
+- Store: narrower warehouse and store quantity columns.
+- Item card: current BrickLink offers. Part and minifig: sets that contain the item.
+- Feedback: list, reply, and post. Opening the Feedback tab does not fetch the list.
+- Orders, store and feedback stay on disk. Opening a tab reads the saved copy. If the data is older than 24 h, the app asks to fetch.
+- The last fetch time is shown.
+- On Feedback: user rating, store rating and award brick. The link opens BrickLink help about award bricks.
+- A cloud icon marks an action that asks BrickLink and uses the daily limit.
+- An error or success message disappears after 3 s. It still closes with a cross.
+- After a click the window scrolls to the new card. The zoomed photo sits in the centre.
+- Listing a box sends type ORIGINAL_BOX.
+
+Navigation
+- BrickLink has its own button with a flask icon and a beta mark.
+
+Dashboard
+- Potential profit: highest sale from the last 6 months minus purchase cost. Without that price, market value is used.
+
+Wish list and valuation
+- Valuation shows the highest sale from the last 6 months.
+- The Valuation field gets the highest sale from the last 6 months.
+- The valuation difference uses the highest sale from the last 6 months.
+- Highest sale 6 mo.: the higher value is green, the lower is red.
+- BrickLink and BrickOwl sit in separate blocks.
+- The Priced and No price groups start collapsed.
+- Group by SKU: the copy count sits next to the SKU in parentheses.
+
+Receipt
+- Downloaded minifigs, boxes and instructions from a set make one receipt.
+
+Stock and piece card
+- Group by SKU: the copy count sits next to the SKU in parentheses.
+
+Requests
+- The request counter refreshes every 5 s. A closed limit warning does not come back on refresh.
+
 v0.1.8 — 2026-12-31
 
 New since 0.1.7:

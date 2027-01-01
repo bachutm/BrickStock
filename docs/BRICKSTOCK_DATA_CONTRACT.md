@@ -35,7 +35,7 @@ iOS nie musi od początku mieć fizycznych tabel księgowych.
 iOS nie musi od razu otwierać pliku bazy Desktop.  
 Obie aplikacje mają własne SQLite i działają offline.
 
-Żywej bazy użytkownika nie otwierano. Schemat złożono z `src-tauri/migrations/001`–`029` na pustej bazie tymczasowej. Przed jakąkolwiek migracją trzeba porównać kopię prawdziwego `warehouse.sqlite` z tym opisem.
+Żywej bazy użytkownika nie otwierano. Schemat złożono z `src-tauri/migrations/001`–`030` na pustej bazie tymczasowej. Przed jakąkolwiek migracją trzeba porównać kopię prawdziwego `warehouse.sqlite` z tym opisem.
 
 ---
 
@@ -48,9 +48,9 @@ Sprawdzone 2026-12-27. Nic nie resetowano. Żywej bazy nie otwierano.
 | Gałąź | `main`, śledzi `origin/main` |
 | HEAD | `362de07adf0a67b51fcbc7978761e0d8ea6aed30` |
 | Data commita | 2026-12-27 10:33:24 +0100 |
-| Wydanie | 0.1.8 |
-| Migracje na `origin/main` i na dysku | `001`–`029`, ostatnia `029_item_docs`. Katalog migracji nie jest zmieniony lokalnie. |
-| Ostatni numer po pełnej migracji | 29 |
+| Wydanie | 0.1.9 |
+| Migracje na dysku | `001`–`030`, ostatnia `030_price_max`. Na `origin/main` nadal `001`–`029`, dopóki 0.1.9 nie wejdzie na `main`. |
+| Ostatni numer po pełnej migracji | 30 |
 | Profile kolekcji | Na `origin/main`. Są `db/profiles.rs` i `ProfileGate`. |
 | BrickAir | Na `origin/main`. Jest `phone.rs`. |
 | Sprzedaż wielu sztuk z własną ceną (`extra_items`) | Na `origin/main`. Sprzedaż ma pozycję główną, opcjonalne `extra_items` i opcjonalne gratisy `PROMO`. |
@@ -144,7 +144,7 @@ Na `origin/main` nie ma `profile_id` kolekcji w wierszach SQLite ani `device_id`
 
 ### 4.3 PRZYSZŁE FUNKCJE
 
-Kolumny, których nie ma w migracjach 001–029:
+Kolumny, których nie ma w migracjach 001–030:
 
 | Kolumna | Znaczenie |
 |---|---|
@@ -171,7 +171,7 @@ Przykład: `75301.001`, `SW0001.002`.
 ### 5.1 OBECNY STAN
 
 - Zapis: `INTEGER` groszy, 1/100 waluty zapisu.
-- W schemacie 29 kolumny kwot są `INTEGER`. Typu `REAL` w migracjach `001`–`029` nie ma. Źródło: zrzut pustej bazy tymczasowej.
+- W schemacie 30 kolumny kwot są `INTEGER`. Typu `REAL` w migracjach `001`–`030` nie ma. Źródło: zrzut pustej bazy tymczasowej.
 - Waluty Desktop: `PLN`, `EUR`, `USD`, `GBP`, `CZK`.
 - Klucze `app_settings`: `currency` (zapis), `display_currency` (podgląd), `fx_enabled`, `fx_interval_min`.
 - Zmiana waluty zapisu nie przelicza kwot w tabelach.
@@ -284,21 +284,21 @@ Konflikt synchronizacji nie wolno rozstrzygać samym `updated_at`.
 
 ## 7. Struktura danych — obecny schemat Desktop
 
-Poniżej **OBECNY STAN** migracji 001–029. To opis Desktop. iOS może mieć inny układ fizyczny, o ile zachowa znaczenie pól przy wymianie danych.
+Poniżej **OBECNY STAN** migracji 001–030. To opis Desktop. iOS może mieć inny układ fizyczny, o ile zachowa znaczenie pól przy wymianie danych.
 
 Pusta baza tymczasowa po pełnej migracji ma 31 tabel, w tym `schema_migrations`. Kolumn `sync_id` / `rev` / `parent_rev` / `updated_by` / `deleted_at` nie ma.
 
 ### 7.1 `schema_migrations`
 
-`version`, `name`, `applied_at`. Tworzy `migrate.rs`, nie plik SQL. Po pełnej migracji ostatni numer to 29. Wiersze: `001_init` … `029_item_docs`.
+`version`, `name`, `applied_at`. Tworzy `migrate.rs`, nie plik SQL. Po pełnej migracji ostatni numer to 30. Wiersze: `001_init` … `030_price_max`.
 
-Testy `migrates_memory_db_to_version_1` i `migrates_file_db_and_is_idempotent` w `db/mod.rs` oczekują 29. Test `second_migrate_is_noop` w `migrate.rs` też oczekuje 29.
+Testy `migrates_memory_db_to_version_1` i `migrates_file_db_and_is_idempotent` w `db/mod.rs` oczekują 30. Test `second_migrate_is_noop` w `migrate.rs` też oczekuje 30.
 
 ### 7.2 `products`
 
 Katalog. Jeden wiersz na SKU.
 
-Pola: `sku`, `name`, `product_type`, `series`, `release_year`, `piece_count`, `image_path`, `description`, `notes`, `wanted`, `wanted_price_grosze`, `wanted_qty`, ceny i minima BrickLink / BrickOwl, znaczniki czasu.
+Pola: `sku`, `name`, `product_type`, `series`, `release_year`, `piece_count`, `image_path`, `description`, `notes`, `wanted`, `wanted_price_grosze`, `wanted_qty`, ceny, minima i maksima sprzedaży z 6 miesięcy BrickLink / BrickOwl (`bl_max_price_grosze`, `bo_max_price_grosze`, migracja `030`), znaczniki czasu.
 
 Typy wbudowane: `SET`, `FIGURE`, `BOOK`, `CATALOG`, `PART`, `BOX`, `GEAR`, `INSTRUCTION`.  
 Typ własny: `CUSTOM:{nazwa}`.
@@ -863,4 +863,4 @@ Nadal otwarte:
 
 `origin/main` `362de07adf0a67b51fcbc7978761e0d8ea6aed30` z 2026-12-27.
 
-Migracje `001`–`029`, zrzut pustej bazy tymczasowej po pełnej migracji, `migrate.rs`, `reports.rs`, `inventory.rs`, `sales.rs`, `purchases.rs`, `receipts.rs`, `products.rs`, `product_types.rs`, `locations.rs`, `customers.rs`, `secret.rs`, `settings.rs`, `accounting.rs`, `import_csv.rs`, `exchange.rs`, `backup.rs`, `profiles.rs`, `phone.rs`, `stocktake.rs`, walidacje, `crates/domain`, `src/lib/money.ts`, `date.ts`, `condition.ts`, `ItemCodes.tsx`, `testdata/contract/`.
+Migracje `001`–`030`, zrzut pustej bazy tymczasowej po pełnej migracji, `migrate.rs`, `reports.rs`, `inventory.rs`, `sales.rs`, `purchases.rs`, `receipts.rs`, `products.rs`, `product_types.rs`, `locations.rs`, `customers.rs`, `secret.rs`, `settings.rs`, `accounting.rs`, `import_csv.rs`, `exchange.rs`, `backup.rs`, `profiles.rs`, `phone.rs`, `stocktake.rs`, walidacje, `crates/domain`, `src/lib/money.ts`, `date.ts`, `condition.ts`, `ItemCodes.tsx`, `testdata/contract/`.

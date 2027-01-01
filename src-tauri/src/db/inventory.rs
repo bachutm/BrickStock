@@ -34,6 +34,8 @@ pub struct InventoryItem {
     pub bo_value_grosze: Option<i64>,
     pub bl_min_value_grosze: Option<i64>,
     pub bo_min_value_grosze: Option<i64>,
+    pub bl_max_value_grosze: Option<i64>,
+    pub bo_max_value_grosze: Option<i64>,
     pub received_free: bool,
     pub purchase_id: Option<i64>,
     pub product_release_year: Option<i32>,
@@ -1267,6 +1269,8 @@ fn select_sql(where_clause: &str) -> String {
                 p.bo_price_grosze,
                 p.bl_min_price_grosze,
                 p.bo_min_price_grosze,
+                p.bl_max_price_grosze,
+                p.bo_max_price_grosze,
                 i.received_free,
                 (SELECT pi.purchase_id FROM purchase_items pi WHERE pi.inventory_item_id = i.id LIMIT 1),
                 p.release_year,
@@ -1320,7 +1324,7 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InventoryItem> {
         allocated_extra_grosze: row.get(16)?,
         photo_count: row.get(17)?,
         first_photo_id: row.get(18)?,
-        display_photo_id: row.get(30)?,
+        display_photo_id: row.get(32)?,
         product_image_path: row.get(19)?,
         created_at: row.get(20)?,
         updated_at: row.get(21)?,
@@ -1328,10 +1332,12 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InventoryItem> {
         bo_value_grosze: row.get(23)?,
         bl_min_value_grosze: row.get(24)?,
         bo_min_value_grosze: row.get(25)?,
-        received_free: row.get::<_, i64>(26)? != 0,
-        purchase_id: row.get(27)?,
-        product_release_year: row.get(28)?,
-        product_piece_count: row.get(29)?,
+        bl_max_value_grosze: row.get(26)?,
+        bo_max_value_grosze: row.get(27)?,
+        received_free: row.get::<_, i64>(28)? != 0,
+        purchase_id: row.get(29)?,
+        product_release_year: row.get(30)?,
+        product_piece_count: row.get(31)?,
     })
 }
 
@@ -1453,7 +1459,9 @@ mod tests {
             let number = allocate_instance_number(conn, product_id)?;
             let id = insert_item(conn, &create_input(product_id), &number)?;
             conn.execute(
-                "UPDATE products SET bl_price_grosze = 13000, bo_price_grosze = 15000 WHERE id = ?1",
+                "UPDATE products SET bl_price_grosze = 13000, bo_price_grosze = 15000,
+                        bl_max_price_grosze = 18000, bo_max_price_grosze = 19000
+                 WHERE id = ?1",
                 [product_id],
             )?;
             let listed = list_items(
@@ -1474,6 +1482,8 @@ mod tests {
             assert_eq!(listed.len(), 1);
             assert_eq!(listed[0].bl_value_grosze, Some(13_000));
             assert_eq!(listed[0].bo_value_grosze, Some(15_000));
+            assert_eq!(listed[0].bl_max_value_grosze, Some(18_000));
+            assert_eq!(listed[0].bo_max_value_grosze, Some(19_000));
             let counts = count_by_status(conn)?;
             assert_eq!(counts.in_stock, 1);
             conn.execute(

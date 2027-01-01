@@ -1,5 +1,10 @@
 use crate::commands::CommandError;
 use crate::db::Database;
+use crate::services::bricklink_api::{
+    self, BricklinkFeedback, BricklinkMemberRatings, BricklinkOrder, BricklinkOrderItem,
+    BricklinkOrderMessage, BricklinkSaved, BricklinkStockPrice, BricklinkStoreItem,
+    BricklinkStoreWrite, BricklinkSuperset,
+};
 use crate::services::external_api::{
     self, CatalogLookupResult, CatalogPriceGuides, ConnectionTestResult, FxQuote, MinifigAddResult,
     SetContentItem, SetMinifig, SetMinifigJob,
@@ -637,4 +642,225 @@ pub fn list_price_corrections(
     db: State<Database>,
 ) -> Result<Vec<crate::db::products::PriceCorrectionDoc>, CommandError> {
     Ok(db.with_conn(crate::db::products::list_price_corrections)?)
+}
+
+#[tauri::command]
+pub async fn list_bricklink_orders(
+    app: AppHandle,
+    direction: String,
+) -> Result<Vec<BricklinkOrder>, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::list_orders(&db, &direction)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_bricklink_order(
+    app: AppHandle,
+    order_id: String,
+) -> Result<BricklinkOrder, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::get_order(&db, &order_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_bricklink_order_items(
+    app: AppHandle,
+    order_id: String,
+) -> Result<Vec<BricklinkOrderItem>, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::get_order_items(&db, &order_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_bricklink_order_messages(
+    app: AppHandle,
+    order_id: String,
+) -> Result<Vec<BricklinkOrderMessage>, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::get_order_messages(&db, &order_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn list_bricklink_imported(db: State<'_, Database>) -> Result<Vec<String>, CommandError> {
+    Ok(bricklink_api::list_imported(&db)?)
+}
+
+#[tauri::command]
+pub fn mark_bricklink_imported(
+    db: State<'_, Database>,
+    direction: String,
+    order_id: String,
+) -> Result<Vec<String>, CommandError> {
+    Ok(bricklink_api::mark_imported(&db, &direction, &order_id)?)
+}
+
+#[tauri::command]
+pub fn list_bricklink_saved_orders(
+    db: State<'_, Database>,
+    direction: String,
+) -> Result<BricklinkSaved<Vec<BricklinkOrder>>, CommandError> {
+    Ok(bricklink_api::list_saved_orders(&db, &direction)?)
+}
+
+#[tauri::command]
+pub async fn list_bricklink_store(app: AppHandle) -> Result<Vec<BricklinkStoreItem>, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::list_store(&db)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn list_bricklink_saved_store(
+    db: State<'_, Database>,
+) -> Result<BricklinkSaved<Vec<BricklinkStoreItem>>, CommandError> {
+    Ok(bricklink_api::list_saved_store(&db)?)
+}
+
+#[tauri::command]
+pub async fn create_bricklink_store_item(
+    app: AppHandle,
+    input: BricklinkStoreWrite,
+) -> Result<BricklinkStoreItem, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::create_store_item(&db, &input)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_bricklink_store_item(
+    app: AppHandle,
+    inventory_id: i64,
+    quantity_delta: Option<i64>,
+    unit_price_grosze: Option<i64>,
+) -> Result<BricklinkStoreItem, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::update_store_item(&db, inventory_id, quantity_delta, unit_price_grosze)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_bricklink_store_item(
+    app: AppHandle,
+    inventory_id: i64,
+) -> Result<(), CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::delete_store_item(&db, inventory_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn lookup_bricklink_stock_price(
+    app: AppHandle,
+    sku: String,
+    product_type: Option<String>,
+    condition_label: Option<String>,
+) -> Result<BricklinkStockPrice, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::lookup_stock_price(
+            &db,
+            &sku,
+            product_type.as_deref(),
+            condition_label.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn lookup_bricklink_supersets(
+    app: AppHandle,
+    sku: String,
+    product_type: Option<String>,
+) -> Result<Vec<BricklinkSuperset>, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::lookup_supersets(&db, &sku, product_type.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_bricklink_feedback(
+    app: AppHandle,
+    direction: String,
+) -> Result<Vec<BricklinkFeedback>, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::list_feedback(&db, &direction)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn list_bricklink_saved_feedback(
+    db: State<'_, Database>,
+    direction: String,
+) -> Result<BricklinkSaved<Vec<BricklinkFeedback>>, CommandError> {
+    Ok(bricklink_api::list_saved_feedback(&db, &direction)?)
+}
+
+#[tauri::command]
+pub fn list_bricklink_saved_ratings(
+    db: State<'_, Database>,
+) -> Result<BricklinkSaved<Option<BricklinkMemberRatings>>, CommandError> {
+    Ok(bricklink_api::list_saved_ratings(&db)?)
+}
+
+#[tauri::command]
+pub async fn fetch_bricklink_member_ratings(
+    app: AppHandle,
+) -> Result<BricklinkMemberRatings, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::fetch_member_ratings(&db)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn post_bricklink_feedback(
+    app: AppHandle,
+    order_id: String,
+    rating: i64,
+    comment: String,
+) -> Result<BricklinkFeedback, CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::post_feedback(&db, &order_id, rating, &comment)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn reply_bricklink_feedback(
+    app: AppHandle,
+    feedback_id: i64,
+    reply: String,
+) -> Result<(), CommandError> {
+    crate::commands::spawn_cmd(move || {
+        let db = app.state::<Database>();
+        bricklink_api::reply_feedback(&db, feedback_id, &reply)
+    })
+    .await
 }

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use sha1::Sha1;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -15,7 +15,7 @@ use url::Url;
 
 type HmacSha1 = Hmac<Sha1>;
 
-fn pace_external_api() {
+pub(crate) fn pace_external_api() {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     const GAP: Duration = Duration::from_millis(1100);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -29,7 +29,7 @@ fn pace_external_api() {
     *last = Some(Instant::now());
 }
 
-fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, ExternalApiError> {
+pub(crate) fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, ExternalApiError> {
     pace_external_api();
     Ok(reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
@@ -548,24 +548,28 @@ where
     let mut seen = HashSet::new();
     for raw in skus {
         let sku = raw.trim().to_string();
-        if sku.is_empty() || !seen.insert(sku.clone()) {
+        if sku.is_empty() || !seen.insert(sku.to_ascii_lowercase()) {
             continue;
         }
         unique.push(sku);
     }
-    let total = unique.len() as i64;
-    progress(0, total.max(1), "");
     let mut saved = 0i64;
-    for (index, sku) in unique.iter().enumerate() {
+    let mut pending = Vec::new();
+    for sku in unique {
+        if let Some(path) = existing_catalog_file(db, &sku) {
+            let _ = db.with_conn(|conn| crate::db::products::set_product_image_path(conn, &sku, &path));
+            saved += 1;
+            continue;
+        }
+        pending.push(sku);
+    }
+    let total = pending.len() as i64;
+    progress(0, total.max(1), "");
+    for (index, sku) in pending.iter().enumerate() {
         if crate::db::api_cancel::is_cancelled() {
             break;
         }
         progress(index as i64 + 1, total, sku);
-        if let Some(path) = existing_catalog_file(db, sku) {
-            let _ = db.with_conn(|conn| crate::db::products::set_product_image_path(conn, sku, &path));
-            saved += 1;
-            continue;
-        }
         // lookup_catalog_sku samo zlicza providerów przy HTTP
         let mut found = match lookup_catalog_sku(db, sku, None) {
             Ok(row) => row,
@@ -619,15 +623,23 @@ where
     F: FnMut(i64, i64, &str),
 {
     let skus = db.with_conn(|conn| crate::db::import_csv::list_import_figure_skus(conn, purchase_id))?;
-    let total = skus.len() as i64;
-    progress(0, total.max(1), "");
+    let mut pending = Vec::new();
     let mut updated = 0i64;
-    for (index, sku) in skus.iter().enumerate() {
+    for sku in skus {
+        if figure_catalog_ready(db, &sku)? {
+            updated += 1;
+            continue;
+        }
+        pending.push(sku);
+    }
+    let total = pending.len() as i64;
+    progress(0, total.max(1), "");
+    for (index, sku) in pending.iter().enumerate() {
         if crate::db::api_cancel::is_cancelled() {
             break;
         }
         progress(index as i64 + 1, total, sku);
-        if figure_catalog_ready(db, sku)? || apply_figure_catalog(db, sku)? {
+        if apply_figure_catalog(db, sku)? {
             updated += 1;
         }
     }
@@ -777,6 +789,16 @@ pub struct SetContentItem {
     pub rebrickable_sku: Option<String>,
 }
 
+fn set_minifig_cache() -> &'static Mutex<HashMap<String, Vec<SetMinifig>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<SetMinifig>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn set_contents_cache() -> &'static Mutex<HashMap<String, Vec<SetContentItem>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<SetContentItem>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn lookup_set_minifigs(
     db: &Database,
     sku: &str,
@@ -784,6 +806,12 @@ pub fn lookup_set_minifigs(
     let sku = sku.trim();
     if sku.is_empty() {
         return Err(ExternalApiError::Business("SKU jest wymagane".into()));
+    }
+    let cache_key = sku.to_ascii_lowercase();
+    if let Ok(cache) = set_minifig_cache().lock() {
+        if let Some(hit) = cache.get(&cache_key) {
+            return Ok(hit.clone());
+        }
     }
     let bricklink = db.with_conn(settings::get_bricklink_account)?;
     let brickowl = db.with_conn(settings::get_brickowl_account)?;
@@ -820,10 +848,16 @@ pub fn lookup_set_minifigs(
         }
     }
     if figs.is_empty() {
+        if let Ok(mut cache) = set_minifig_cache().lock() {
+            cache.insert(cache_key, figs.clone());
+        }
         return Ok(figs);
     }
     if let Some(rb) = rebrickable.as_ref() {
         enrich_minifigs_rebrickable_skus(db, &rb.api_key, &mut figs);
+    }
+    if let Ok(mut cache) = set_minifig_cache().lock() {
+        cache.insert(cache_key, figs.clone());
     }
     Ok(figs)
 }
@@ -835,6 +869,12 @@ pub fn lookup_set_contents(
     let sku = sku.trim();
     if sku.is_empty() {
         return Err(ExternalApiError::Business("SKU jest wymagane".into()));
+    }
+    let cache_key = sku.to_ascii_lowercase();
+    if let Ok(cache) = set_contents_cache().lock() {
+        if let Some(hit) = cache.get(&cache_key) {
+            return Ok(hit.clone());
+        }
     }
     let bricklink = db.with_conn(settings::get_bricklink_account)?;
     let brickowl = db.with_conn(settings::get_brickowl_account)?;
@@ -898,6 +938,9 @@ pub fn lookup_set_contents(
     }
     items.sort_by(|a, b| a.product_type.cmp(&b.product_type).then(a.sku.cmp(&b.sku)));
     uniquify_set_content_skus(sku, &mut items);
+    if let Ok(mut cache) = set_contents_cache().lock() {
+        cache.insert(cache_key, items.clone());
+    }
     Ok(items)
 }
 
@@ -920,7 +963,7 @@ fn uniquify_set_content_skus(set_sku: &str, items: &mut [SetContentItem]) {
     }
 }
 
-fn note_request(
+pub(crate) fn note_request(
     db: &Database,
     provider: crate::db::api_quota::ApiProvider,
 ) -> Result<crate::db::api_quota::QuotaStatus, ExternalApiError> {
@@ -945,6 +988,30 @@ pub struct MinifigAddResult {
     pub wishlist_rows: i64,
 }
 
+fn merge_minifig_jobs(jobs: &[SetMinifigJob]) -> Vec<SetMinifigJob> {
+    let mut merged: Vec<SetMinifigJob> = Vec::new();
+    let mut seen = HashMap::<String, usize>::new();
+    for job in jobs {
+        let sku = job.sku.trim();
+        if sku.is_empty() || sku.to_ascii_lowercase().starts_with("fig-") {
+            continue;
+        }
+        let key = sku.to_ascii_lowercase();
+        if let Some(&index) = seen.get(&key) {
+            merged[index].quantity = merged[index].quantity.saturating_add(job.quantity.max(1));
+            merged[index].wanted |= job.wanted;
+            continue;
+        }
+        seen.insert(key, merged.len());
+        merged.push(SetMinifigJob {
+            sku: sku.to_string(),
+            quantity: job.quantity.max(1),
+            wanted: job.wanted,
+        });
+    }
+    merged
+}
+
 pub fn add_minifigs_from_sets(
     db: &Database,
     jobs: &[SetMinifigJob],
@@ -953,14 +1020,12 @@ pub fn add_minifigs_from_sets(
 ) -> Result<MinifigAddResult, ExternalApiError> {
     let mut result = MinifigAddResult::default();
     let mut extra_product_ids = Vec::new();
-    for job in jobs {
+    let merged = merge_minifig_jobs(jobs);
+    for job in &merged {
         if crate::db::api_cancel::is_cancelled() {
             break;
         }
         let sku = job.sku.trim();
-        if sku.is_empty() || sku.to_ascii_lowercase().starts_with("fig-") {
-            continue;
-        }
         let figs = match lookup_set_minifigs(db, sku) {
             Ok(figs) => figs,
             Err(_) => {
@@ -1637,7 +1702,13 @@ where
         ) {
             Ok(Some(quote)) => {
                 db.with_conn(|conn| {
-                    crate::db::products::set_bl_price(conn, product.id, quote.avg, quote.min)
+                    crate::db::products::set_bl_price(
+                        conn,
+                        product.id,
+                        quote.avg,
+                        quote.min,
+                        quote.max,
+                    )
                 })?;
                 note_change(
                     &mut changes,
@@ -1695,7 +1766,13 @@ where
         ) {
             Ok(Some(quote)) => {
                 db.with_conn(|conn| {
-                    crate::db::products::set_bo_price(conn, product.id, quote.avg, quote.min)
+                    crate::db::products::set_bo_price(
+                        conn,
+                        product.id,
+                        quote.avg,
+                        quote.min,
+                        quote.max,
+                    )
                 })?;
                 note_change(
                     &mut changes,
@@ -1718,6 +1795,28 @@ where
         failed,
         changes,
     })
+}
+
+fn group_inventory_price_copies(
+    items: Vec<crate::db::inventory::InventoryItem>,
+) -> Vec<Vec<crate::db::inventory::InventoryItem>> {
+    let mut groups: Vec<Vec<crate::db::inventory::InventoryItem>> = Vec::new();
+    let mut index = HashMap::<(String, String, bool), usize>::new();
+    for item in items {
+        let used = condition_is_used(item.condition_label.as_deref());
+        let key = (
+            item.product_sku.to_ascii_lowercase(),
+            item.product_type.clone(),
+            used,
+        );
+        if let Some(&slot) = index.get(&key) {
+            groups[slot].push(item);
+            continue;
+        }
+        index.insert(key, groups.len());
+        groups.push(vec![item]);
+    }
+    groups
 }
 
 fn filter_locations(
@@ -1765,84 +1864,85 @@ where
         })?,
         location_ids.as_deref(),
     );
-    let mut cache: HashMap<(String, String, String), Option<GuideQuote>> = HashMap::new();
-    let total = items.len() as i64;
+    let groups = group_inventory_price_copies(items);
+    let total = groups.len() as i64;
     let mut updated = 0i64;
     let mut failed = 0i64;
     let mut changes = Vec::new();
-    for (index, item) in items.into_iter().enumerate() {
+    for (index, copies) in groups.into_iter().enumerate() {
         if crate::db::api_cancel::is_cancelled() {
             break;
         }
+        let item = &copies[0];
         progress(index as i64 + 1, total, &item.product_sku);
         let nou = if condition_is_used(item.condition_label.as_deref()) {
             "U"
         } else {
             "N"
         };
-        let key = (
-            item.product_sku.clone(),
-            item.product_type.clone(),
-            nou.to_string(),
-        );
-        let quote = if let Some(cached) = cache.get(&key) {
-            *cached
-        } else {
-            note_request(db, crate::db::api_quota::ApiProvider::BrickLink)?;
-            let fetched = match lookup_bricklink_avg_price(
-                &account,
-                &item.product_sku,
-                &item.product_type,
-                nou,
-                &currency,
-            ) {
-                Ok(value) => value,
-                Err(_) => None,
-            };
-            if nou == "N" {
-                if let Some(quote) = fetched {
+        note_request(db, crate::db::api_quota::ApiProvider::BrickLink)?;
+        let quote = match lookup_bricklink_avg_price(
+            &account,
+            &item.product_sku,
+            &item.product_type,
+            nou,
+            &currency,
+        ) {
+            Ok(value) => value,
+            Err(_) => None,
+        };
+        if let Some(quote) = quote {
+            db.with_conn(|conn| {
+                if nou == "N" {
+                    crate::db::products::set_bl_price(
+                        conn,
+                        item.product_id,
+                        quote.avg,
+                        quote.min,
+                        quote.max,
+                    )
+                } else {
+                    crate::db::products::set_bl_price(
+                        conn,
+                        item.product_id,
+                        None,
+                        None,
+                        quote.max,
+                    )
+                }
+            })?;
+        }
+        for copy in &copies {
+            match quote.and_then(|quote| quote.avg) {
+                Some(price) => {
                     db.with_conn(|conn| {
-                        crate::db::products::set_bl_price(
+                        crate::db::reports::update_market_value(
                             conn,
-                            item.product_id,
-                            quote.avg,
-                            quote.min,
+                            copy.id,
+                            price,
+                            Some("BrickLink"),
                         )
                     })?;
+                    if let Some(full) = quote {
+                        note_change(
+                            &mut changes,
+                            &copy.product_sku,
+                            &copy.product_name,
+                            "BrickLink",
+                            Some(copy.market_value_grosze).filter(|v| *v > 0),
+                            full.avg,
+                            if nou == "N" {
+                                copy.bl_min_value_grosze
+                            } else {
+                                None
+                            },
+                            if nou == "N" { full.min } else { None },
+                        );
+                    }
+                    updated += 1;
                 }
+                None => failed += 1,
             }
-            cache.insert(key, fetched);
-            fetched
-        };
-        match quote.and_then(|quote| quote.avg) {
-            Some(price) => {
-                db.with_conn(|conn| {
-                    crate::db::reports::update_market_value(
-                        conn,
-                        item.id,
-                        price,
-                        Some("BrickLink"),
-                    )
-                })?;
-                if let Some(full) = quote {
-                    note_change(
-                        &mut changes,
-                        &item.product_sku,
-                        &item.product_name,
-                        "BrickLink",
-                        Some(item.market_value_grosze).filter(|v| *v > 0),
-                        full.avg,
-                        if nou == "N" {
-                            item.bl_min_value_grosze
-                        } else {
-                            None
-                        },
-                        if nou == "N" { full.min } else { None },
-                    );
-                }
-                updated += 1;
-            }
-            None => failed += 1,
         }
     }
     progress(0, 0, "");
@@ -1886,66 +1986,71 @@ where
         })?,
         location_ids.as_deref(),
     );
-    let mut cache: HashMap<(String, String, bool), Option<GuideQuote>> = HashMap::new();
-    let total = items.len() as i64;
+    let groups = group_inventory_price_copies(items);
+    let total = groups.len() as i64;
     let mut updated = 0i64;
     let mut failed = 0i64;
     let mut changes = Vec::new();
-    for (index, item) in items.into_iter().enumerate() {
+    for (index, copies) in groups.into_iter().enumerate() {
         if crate::db::api_cancel::is_cancelled() {
             break;
         }
+        let item = &copies[0];
         progress(index as i64 + 1, total, &item.product_sku);
         let used = condition_is_used(item.condition_label.as_deref());
-        let key = (item.product_sku.clone(), item.product_type.clone(), used);
-        let quote = if let Some(cached) = cache.get(&key) {
-            *cached
-        } else {
-            note_request(db, crate::db::api_quota::ApiProvider::BrickOwl)?;
-            let fetched = lookup_brickowl_price(
-                &account.api_key,
-                &item.product_sku,
-                &item.product_type,
-                used,
-                gbp_rate,
-            )
-            .ok()
-            .flatten();
-            if !used {
-                if let Some(quote) = fetched {
+        note_request(db, crate::db::api_quota::ApiProvider::BrickOwl)?;
+        let quote = lookup_brickowl_price(
+            &account.api_key,
+            &item.product_sku,
+            &item.product_type,
+            used,
+            gbp_rate,
+        )
+        .ok()
+        .flatten();
+        if let Some(quote) = quote {
+            db.with_conn(|conn| {
+                if !used {
+                    crate::db::products::set_bo_price(
+                        conn,
+                        item.product_id,
+                        quote.avg,
+                        quote.min,
+                        quote.max,
+                    )
+                } else {
+                    crate::db::products::set_bo_price(
+                        conn,
+                        item.product_id,
+                        None,
+                        None,
+                        quote.max,
+                    )
+                }
+            })?;
+        }
+        for copy in &copies {
+            match quote.and_then(|quote| quote.avg) {
+                Some(price) => {
                     db.with_conn(|conn| {
-                        crate::db::products::set_bo_price(
-                            conn,
-                            item.product_id,
-                            quote.avg,
-                            quote.min,
-                        )
+                        crate::db::reports::update_market_value(conn, copy.id, price, Some("BrickOwl"))
                     })?;
+                    if let Some(full) = quote {
+                        note_change(
+                            &mut changes,
+                            &copy.product_sku,
+                            &copy.product_name,
+                            "BrickOwl",
+                            Some(copy.market_value_grosze).filter(|v| *v > 0),
+                            full.avg,
+                            if used { None } else { copy.bo_min_value_grosze },
+                            if used { None } else { full.min },
+                        );
+                    }
+                    updated += 1;
                 }
+                None => failed += 1,
             }
-            cache.insert(key, fetched);
-            fetched
-        };
-        match quote.and_then(|quote| quote.avg) {
-            Some(price) => {
-                db.with_conn(|conn| {
-                    crate::db::reports::update_market_value(conn, item.id, price, Some("BrickOwl"))
-                })?;
-                if let Some(full) = quote {
-                    note_change(
-                        &mut changes,
-                        &item.product_sku,
-                        &item.product_name,
-                        "BrickOwl",
-                        Some(item.market_value_grosze).filter(|v| *v > 0),
-                        full.avg,
-                        if used { None } else { item.bo_min_value_grosze },
-                        if used { None } else { full.min },
-                    );
-                }
-                updated += 1;
-            }
-            None => failed += 1,
         }
     }
     progress(0, 0, "");
@@ -1959,7 +2064,7 @@ where
 fn brickowl_client() -> Result<reqwest::blocking::Client, ExternalApiError> {
     Ok(reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("BrickStock/0.1.8")
+        .user_agent("BrickStock/0.1.9")
         .build()?)
 }
 
@@ -2504,7 +2609,7 @@ fn parse_brickowl_quote(body: &str, used: bool) -> Option<GuideQuote> {
     }
 }
 
-fn condition_is_used(label: Option<&str>) -> bool {
+pub(crate) fn condition_is_used(label: Option<&str>) -> bool {
     let Some(raw) = label else {
         return false;
     };
@@ -2544,20 +2649,20 @@ fn lookup_bricklink_avg_price(
     Ok(None)
 }
 
-fn bricklink_item_type(kind: &str) -> &'static str {
+pub(crate) fn bricklink_item_type(kind: &str) -> &'static str {
     match kind.trim().to_ascii_uppercase().as_str() {
         "FIGURE" => "MINIFIG",
         "PART" => "PART",
         "BOOK" => "BOOK",
         "CATALOG" => "CATALOG",
-        "BOX" => "BOX",
+        "BOX" => "ORIGINAL_BOX",
         "GEAR" => "GEAR",
         "INSTRUCTION" => "INSTRUCTION",
         _ => "SET",
     }
 }
 
-fn product_type_from_bricklink(item_type: Option<&str>) -> &'static str {
+pub(crate) fn product_type_from_bricklink(item_type: Option<&str>) -> &'static str {
     match item_type.map(|value| value.to_ascii_uppercase()).as_deref() {
         Some("MINIFIG") => "FIGURE",
         Some("PART") => "PART",
@@ -2578,6 +2683,7 @@ fn bricklink_item_nos(sku: &str, item_type: &str) -> Vec<String> {
         || kind == "BOOK"
         || kind == "CATALOG"
         || kind == "BOX"
+        || kind == "ORIGINAL_BOX"
         || kind == "GEAR"
         || kind == "INSTRUCTION"
         || sku.contains('-')
@@ -2663,7 +2769,7 @@ pub fn parse_bl_price(raw: &str) -> Option<i64> {
     if grosze <= 0 { None } else { Some(grosze) }
 }
 
-fn bricklink_authorization_header(
+pub(crate) fn bricklink_authorization_header(
     method: &str,
     url: &str,
     extra_query: &[(&str, &str)],
@@ -2807,7 +2913,19 @@ fn parse_frankfurter(body: &str, from: &str, to: &str) -> Result<FxQuote, Extern
     })
 }
 
-fn decode_basic_html(input: &str) -> String {
+pub(crate) fn decode_basic_html(input: &str) -> String {
+    let mut current = decode_basic_html_once(input);
+    for _ in 0..3 {
+        let next = decode_basic_html_once(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+fn decode_basic_html_once(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(start) = rest.find('&') {
@@ -2856,6 +2974,32 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_minifig_jobs_collapses_same_sku() {
+        let merged = merge_minifig_jobs(&[
+            SetMinifigJob {
+                sku: "75478".into(),
+                quantity: 1,
+                wanted: false,
+            },
+            SetMinifigJob {
+                sku: "75478".into(),
+                quantity: 2,
+                wanted: true,
+            },
+            SetMinifigJob {
+                sku: "75301".into(),
+                quantity: 1,
+                wanted: false,
+            },
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].sku, "75478");
+        assert_eq!(merged[0].quantity, 3);
+        assert!(merged[0].wanted);
+        assert_eq!(merged[1].sku, "75301");
+    }
 
     #[test]
     fn parse_bl_price_rounds_to_grosze() {
@@ -3055,5 +3199,8 @@ mod tests {
         assert_eq!(parse_brickset_pieces("<dt>Pieces</dt><dd></dd>"), None);
         assert_eq!(usable_piece_count(Some(0)), None);
         assert_eq!(brickset_set_num("75478"), "75478-1");
+        assert_eq!(bricklink_item_type("BOX"), "ORIGINAL_BOX");
+        assert_eq!(bricklink_item_type("INSTRUCTION"), "INSTRUCTION");
+        assert_eq!(decode_basic_html("&amp;#40;not specified&amp;#41;"), "(not specified)");
     }
 }

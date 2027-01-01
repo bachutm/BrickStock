@@ -77,6 +77,7 @@ Each set, minifigure or part is its **own copy**, with a number, a cost, a condi
 | **Purchases** | A receipt brings stock in. Photos, invoice and receipt stay visible, with a preview |
 | **Sales** | An issue slip, the customer, and the result of that sale |
 | **Wish list** | Tell it the price you want. It can watch BrickLink and BrickOwl |
+| **BrickLink** | Beta window: orders, store offers, and feedback. Saved on disk. A fetch asks BrickLink |
 | **Shelves** | Home, plus a gift shelf that leaves the slip at zero |
 | **Customers** | Who bought, a rating, a ban. Those records are encrypted on disk |
 | **Money** | Profit on what you hold and on what you sold. Missing price stays blank, it is not written as zero |
@@ -149,6 +150,8 @@ Optional. Keys stay on this computer. Nothing is sent to a server of ours.
 
 BrickLink and BrickOwl can supply prices and photos. Rebrickable can feed the catalog. KlockoRadar is a profile link, without an API.
 
+The BrickLink window can show orders, store offers and feedback. It saves them on disk. A fetch, a listing change, or a reply asks BrickLink and uses the daily request limit.
+
 Connecting an account does not sync the collection in the background. Prices are fetched when you ask, or on an interval you set. The stock list never goes and fetches prices by itself.
 
 ---
@@ -186,7 +189,7 @@ Money and copy numbers live in the `lego-domain` crate, with no I/O, so the UI a
 crates/domain/           minor units, SKU.NNN, the PL activity-limit math
 src/features/            screens
 src/lib/                 invoke wrappers, i18n, FX
-src-tauri/migrations/    one SQL file = one schema version (now 001–029)
+src-tauri/migrations/    one SQL file = one schema version (now 001–030)
 src-tauri/src/db/        SQLite
 src-tauri/src/services/  rules
 src-tauri/src/commands/  IPC
@@ -254,6 +257,6 @@ sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev \
 ./scripts/update.sh            # build + GitHub Release; needs ~/.tauri/lego-warehouse.key
 ```
 
-Intentional limits: Linux AppImage only, no live sync of a BrickLink or BrickOwl store, the books module is the Polish unregistered-business helper, and one SKU stops at 999 copies.
+Intentional limits: Linux AppImage only, no background sync of a BrickLink or BrickOwl store, the books module is the Polish unregistered-business helper, and one SKU stops at 999 copies. BrickLink store offers change only after you confirm.
 
 </details>

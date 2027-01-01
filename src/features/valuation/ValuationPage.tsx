@@ -38,7 +38,31 @@ import {
   builtinProductTypeOptions,
   listCustomProductTypes,
 } from "../../lib/productTypes";
-import { betterProfitSource, type InventoryItem } from "../../types/inventory";
+import { betterProfitSource, soldMaxGrosze, type InventoryItem } from "../../types/inventory";
+import {
+  groupStockBySku,
+  loadValuationGroupBySku,
+  saveValuationGroupBySku,
+  splitGroupedGrosze,
+  stockGroupSame,
+  type StockSkuGroup,
+} from "../../lib/stockGroups";
+import { openWarehousePreview } from "../../lib/warehousePreview";
+
+function moneyDraft(grosze: number): string {
+  return (grosze / 100).toFixed(2).replace(".", ",");
+}
+
+function valuationDraft(item: InventoryItem): string {
+  const sold = soldMaxGrosze(item.blMaxValueGrosze, item.boMaxValueGrosze);
+  const value = sold > 0 ? sold : item.marketValueGrosze;
+  return value > 0 ? moneyDraft(value) : "";
+}
+
+function maxSoldColor(mine: number, other: number): string | undefined {
+  if (mine <= 0 || other <= 0 || mine === other) return undefined;
+  return mine > other ? "#30d158" : "var(--danger)";
+}
 import type { Location } from "../../types/location";
 
 export function ValuationPage() {
@@ -69,6 +93,7 @@ export function ValuationPage() {
   const [fetchingBl, setFetchingBl] = useState(false);
   const [fetchingBo, setFetchingBo] = useState(false);
   const [accounts, setAccounts] = useState<ConnectedAccountsStatus | null>(null);
+  const [groupBySku, setGroupBySku] = useState(() => loadValuationGroupBySku());
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -90,10 +115,7 @@ export function ValuationPage() {
       setAccounts(accountStatus);
       const next: Record<number, string> = {};
       for (const item of rows) {
-        next[item.id] =
-          item.marketValueGrosze > 0
-            ? (item.marketValueGrosze / 100).toFixed(2).replace(".", ",")
-            : "";
+        next[item.id] = valuationDraft(item);
       }
       setDrafts(next);
       setError(null);
@@ -246,9 +268,9 @@ export function ValuationPage() {
   const pricedItems = items.filter((item) => item.marketValueGrosze > 0);
   const plainItems = items.filter((item) => item.marketValueGrosze <= 0);
   const groupPageSize = 8;
-  const groupResetKey = `${query}|${locationFilter}|${productTypeFilter}|${conditionFilter}`;
+  const groupResetKey = `${query}|${locationFilter}|${productTypeFilter}|${conditionFilter}|${groupBySku ? 1 : 0}`;
 
-  async function save(item: InventoryItem) {
+  async function save(item: InventoryItem, members: InventoryItem[] = [item]) {
     const raw = drafts[item.id] ?? "";
     const parsed = parse(raw);
     if (typeof parsed === "string") {
@@ -257,13 +279,18 @@ export function ValuationPage() {
     }
     setSavingId(item.id);
     try {
-      await updateMarketValue({
-        inventoryItemId: item.id,
-        marketValueGrosze: parsed,
-        note: "wycena rynkowa",
-      });
+      for (const row of members) {
+        await updateMarketValue({
+          inventoryItemId: row.id,
+          marketValueGrosze: parsed,
+          note: "wycena rynkowa",
+        });
+      }
       setMessage(
-        t("msg.valuationSaved", { id: item.instanceNumber, price: format(parsed) }),
+        t("msg.valuationSaved", {
+          id: members.length > 1 ? item.productSku : item.instanceNumber,
+          price: format(parsed),
+        }),
       );
       setError(null);
       await load();
@@ -289,6 +316,18 @@ export function ValuationPage() {
             leading={<InfoHover text={t("valuation.intro")} />}
           />
         </div>
+        <label className="flex items-center gap-2 pb-1 text-sm">
+          <input
+            type="checkbox"
+            checked={groupBySku}
+            onChange={(event) => {
+              const next = event.target.checked;
+              setGroupBySku(next);
+              saveValuationGroupBySku(next);
+            }}
+          />
+          {t("stock.groupBySku")}
+        </label>
       </div>
       <div className="wishlist-fetch">
         <div className="wishlist-fetch-group">
@@ -335,6 +374,7 @@ export function ValuationPage() {
             rows={pricedItems}
             empty={pricedItems.length === 0}
             startOpen={false}
+            groupBySku={groupBySku}
             drafts={drafts}
             setDrafts={setDrafts}
             savingId={savingId}
@@ -350,6 +390,8 @@ export function ValuationPage() {
             title={`${t("valuation.withoutPrice")} (${plainItems.length})`}
             rows={plainItems}
             empty={plainItems.length === 0}
+            startOpen={false}
+            groupBySku={groupBySku}
             drafts={drafts}
             setDrafts={setDrafts}
             savingId={savingId}
@@ -390,11 +432,12 @@ type GroupProps = {
   drafts: Record<number, string>;
   setDrafts: Dispatch<SetStateAction<Record<number, string>>>;
   savingId: number | null;
-  onSave: (item: InventoryItem) => void;
+  onSave: (item: InventoryItem, members?: InventoryItem[]) => void;
   onSelect: (item: InventoryItem) => void;
   pageSize: number;
   resetKey: string;
   startOpen?: boolean;
+  groupBySku: boolean;
 };
 
 function ValuationGroup({
@@ -409,6 +452,7 @@ function ValuationGroup({
   pageSize,
   resetKey,
   startOpen = true,
+  groupBySku,
 }: GroupProps) {
   const { t } = useI18n();
   const { format, parse, field } = useMoney();
@@ -435,7 +479,7 @@ function ValuationGroup({
         case "valuation":
           return marketOf(item);
         case "diff":
-          return marketOf(item) - item.purchasePriceGrosze;
+          return soldMaxGrosze(item.blMaxValueGrosze, item.boMaxValueGrosze) - item.purchasePriceGrosze;
         default:
           return item.instanceNumber;
       }
@@ -447,7 +491,14 @@ function ValuationGroup({
       return String(av).localeCompare(String(bv), undefined, { numeric: true }) * dir;
     });
   }, [rows, sortKey, sortDir, drafts, parse]);
-  const paged = pageSlice(sorted, page, pageSize);
+  const grouped = useMemo(
+    () =>
+      groupBySku
+        ? groupStockBySku(sorted)
+        : sorted.map((item) => ({ item, count: 1, members: [item] })),
+    [sorted, groupBySku],
+  );
+  const paged = pageSlice(grouped, page, pageSize);
 
   useEffect(() => {
     setPage(0);
@@ -505,29 +556,47 @@ function ValuationGroup({
                   </td>
                 </tr>
               ) : (
-                paged.rows.map((item) => {
-                  const draft = drafts[item.id] ?? "";
-                  const parsed = parse(draft.trim() || "0");
-                  const market = typeof parsed === "number" ? parsed : item.marketValueGrosze;
-                  const hasMarket = market > 0;
-                  const diff = market - item.purchasePriceGrosze;
-                  const best = betterProfitSource(
-                    item.purchasePriceGrosze,
-                    item.blValueGrosze,
-                    item.boValueGrosze,
-                  );
+                paged.rows.map((group: StockSkuGroup) => {
+                  const item = group.item;
+                  const groupedRow = groupBySku && group.count > 1;
+                  const draftSame = stockGroupSame(group.members, (row) => drafts[row.id] ?? "");
+                  const unitDraft = draftSame ? (drafts[item.id] ?? "") : "";
+                  const unitParsed = parse(unitDraft.trim() || "0");
+                  const draft =
+                    groupedRow && draftSame && typeof unitParsed === "number" && unitDraft.trim()
+                      ? moneyDraft(unitParsed * group.count)
+                      : unitDraft;
+                  const soldMax = soldMaxGrosze(item.blMaxValueGrosze, item.boMaxValueGrosze);
+                  const hasSoldMax = soldMax > 0;
+                  const purchase = group.members.reduce((sum, row) => sum + row.purchasePriceGrosze, 0);
+                  const diff = soldMax * group.count - purchase;
+                  const best =
+                    groupedRow && !stockGroupSame(group.members, (row) => row.purchasePriceGrosze)
+                      ? null
+                      : betterProfitSource(
+                          item.purchasePriceGrosze,
+                          item.blMaxValueGrosze,
+                          item.boMaxValueGrosze,
+                        );
                   return (
                     <tr
-                      key={item.id}
+                      key={groupBySku ? item.productSku.trim().toLowerCase() : item.id}
                       className="cursor-pointer hover:bg-[var(--surface-2)]"
-                      onClick={() => onSelect(item)}
+                      onClick={() => {
+                        if (groupedRow) {
+                          openWarehousePreview(item.productSku);
+                          return;
+                        }
+                        onSelect(item);
+                      }}
                     >
-                      <td className="font-medium">{item.instanceNumber}</td>
+                      <td className="font-medium">{groupedRow ? "—" : item.instanceNumber}</td>
                       <td
                         onClick={(event) => event.stopPropagation()}
                         onMouseDown={(event) => event.stopPropagation()}
                       >
                         <SkuLink sku={item.productSku} productType={item.productType} />
+                        {groupBySku ? <span className="app-muted"> ({group.count})</span> : null}
                       </td>
                       <td
                         onClick={(event) => event.stopPropagation()}
@@ -536,60 +605,114 @@ function ValuationGroup({
                         <NameWarehouseLink inventoryItemId={item.id} sku={item.productSku}>
                           {item.productName}
                         </NameWarehouseLink>
-                        {(item.blValueGrosze ?? 0) > 0 || (item.boValueGrosze ?? 0) > 0 ? (
-                          <div className="app-muted mt-1 text-xs">
-                            {(item.blValueGrosze ?? 0) > 0 ? (
-                              <>
-                                {t("reports.priceBl")} {t("price.avg")} {format(item.blValueGrosze ?? 0)}
+                        {(item.blValueGrosze ?? 0) > 0 ||
+                        (item.blMaxValueGrosze ?? 0) > 0 ||
+                        (item.boValueGrosze ?? 0) > 0 ||
+                        (item.boMaxValueGrosze ?? 0) > 0 ? (
+                          <div className="valuation-shops">
+                            {(item.blValueGrosze ?? 0) > 0 || (item.blMaxValueGrosze ?? 0) > 0 ? (
+                              <div className="valuation-shop">
+                                <span className="valuation-shop-name">{t("reports.priceBl")}</span>
+                                {(item.blValueGrosze ?? 0) > 0
+                                  ? ` ${t("price.avg")} ${format(item.blValueGrosze ?? 0)}`
+                                  : ""}
                                 {(item.blMinValueGrosze ?? 0) > 0
                                   ? ` · ${t("price.minOffer")} ${format(item.blMinValueGrosze ?? 0)}`
                                   : ""}
+                                {(item.blMaxValueGrosze ?? 0) > 0 ? (
+                                  <>
+                                    {" · "}
+                                    <span
+                                      style={{
+                                        color: maxSoldColor(
+                                          item.blMaxValueGrosze ?? 0,
+                                          item.boMaxValueGrosze ?? 0,
+                                        ),
+                                      }}
+                                    >
+                                      {t("price.maxSold")} {format(item.blMaxValueGrosze ?? 0)}
+                                    </span>
+                                  </>
+                                ) : null}
                                 {best === "bl" ? (
                                   <span className="app-tag-ok">{t("valuation.betterProfit")}</span>
                                 ) : null}
-                              </>
+                              </div>
                             ) : null}
-                            {(item.blValueGrosze ?? 0) > 0 && (item.boValueGrosze ?? 0) > 0
-                              ? " · "
-                              : null}
-                            {(item.boValueGrosze ?? 0) > 0 ? (
-                              <>
-                                {t("reports.priceBo")} {t("price.avg")} {format(item.boValueGrosze ?? 0)}
+                            {(item.boValueGrosze ?? 0) > 0 || (item.boMaxValueGrosze ?? 0) > 0 ? (
+                              <div className="valuation-shop">
+                                <span className="valuation-shop-name">{t("reports.priceBo")}</span>
+                                {(item.boValueGrosze ?? 0) > 0
+                                  ? ` ${t("price.avg")} ${format(item.boValueGrosze ?? 0)}`
+                                  : ""}
                                 {(item.boMinValueGrosze ?? 0) > 0
                                   ? ` · ${t("price.minOffer")} ${format(item.boMinValueGrosze ?? 0)}`
                                   : ""}
+                                {(item.boMaxValueGrosze ?? 0) > 0 ? (
+                                  <>
+                                    {" · "}
+                                    <span
+                                      style={{
+                                        color: maxSoldColor(
+                                          item.boMaxValueGrosze ?? 0,
+                                          item.blMaxValueGrosze ?? 0,
+                                        ),
+                                      }}
+                                    >
+                                      {t("price.maxSold")} {format(item.boMaxValueGrosze ?? 0)}
+                                    </span>
+                                  </>
+                                ) : null}
                                 {best === "bo" ? (
                                   <span className="app-tag-ok">{t("valuation.betterProfit")}</span>
                                 ) : null}
-                              </>
+                              </div>
                             ) : null}
                           </div>
                         ) : null}
                       </td>
-                      <td>{item.locationName ?? "—"}</td>
-                      <td>{format(item.purchasePriceGrosze)}</td>
+                      <td>
+                        {groupedRow && !stockGroupSame(group.members, (row) => row.locationName)
+                          ? "—"
+                          : (item.locationName ?? "—")}
+                      </td>
+                      <td>{format(groupedRow ? purchase : item.purchasePriceGrosze)}</td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <input
                           className="app-input w-36"
                           maxLength={MONEY_INPUT_MAX_LEN}
                           value={draft}
-                          onChange={(e) =>
-                            setDrafts((current) => ({
-                              ...current,
-                              [item.id]: limitMoneyDraft(e.target.value),
-                            }))
-                          }
+                          onChange={(e) => {
+                            const next = limitMoneyDraft(e.target.value);
+                            setDrafts((current) => {
+                              const copy = { ...current };
+                              if (!groupedRow) {
+                                copy[item.id] = next;
+                                return copy;
+                              }
+                              const parsed = parse(next.trim() || "0");
+                              if (typeof parsed === "number" && next.trim()) {
+                                const units = splitGroupedGrosze(parsed, group.count);
+                                group.members.forEach((row, index) => {
+                                  copy[row.id] = moneyDraft(units[index] ?? 0);
+                                });
+                                return copy;
+                              }
+                              for (const row of group.members) copy[row.id] = next;
+                              return copy;
+                            });
+                          }}
                         />
                       </td>
-                      <td style={{ color: !hasMarket ? undefined : diff >= 0 ? "#30d158" : "var(--danger)" }}>
-                        {hasMarket ? format(diff) : "—"}
+                      <td style={{ color: !hasSoldMax ? undefined : diff >= 0 ? "#30d158" : "var(--danger)" }}>
+                        {hasSoldMax ? format(groupedRow ? diff : soldMax - item.purchasePriceGrosze) : "—"}
                       </td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           className="text-[var(--accent)] hover:underline disabled:opacity-50"
-                          disabled={savingId === item.id}
-                          onClick={() => void onSave(item)}
+                          disabled={group.members.some((row) => row.id === savingId)}
+                          onClick={() => void onSave(item, group.members)}
                         >
                           {t("common.save")}
                         </button>
@@ -601,7 +724,7 @@ function ValuationGroup({
             </tbody>
           </table>
         </div>
-        <PageBar page={paged.page} pages={paged.pages} total={rows.length} onPage={setPage} />
+        <PageBar page={paged.page} pages={paged.pages} total={grouped.length} onPage={setPage} />
       </div>
     </details>
   );

@@ -1405,6 +1405,32 @@ button:focus-visible,
   font-weight: 600;
 }
 
+.app-nav-btn-beta {
+  display: flex;
+  align-items: center;
+}
+
+.app-nav-btn-beta[aria-current="page"] {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.app-nav-beta-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.app-nav-beta {
+  border-radius: 999px;
+  padding: 0.05rem 0.4rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+}
+
 .sidebar-footer {
   flex-shrink: 0;
   border-top: 1px solid var(--border);
@@ -1619,9 +1645,12 @@ kbd {
 .stock-thumb-zoom {
   position: relative;
   z-index: 1;
+  display: block;
   max-width: min(90vw, 48rem);
   max-height: 90vh;
+  margin: auto;
   object-fit: contain;
+  object-position: center;
   border-radius: 12px;
   box-shadow: var(--shadow);
 }
@@ -1791,6 +1820,13 @@ kbd {
   border-top: 1px solid var(--border);
 }
 
+.app-table .bl-qty-col {
+  width: 1%;
+  white-space: nowrap;
+  padding-left: 0.4rem;
+  padding-right: 0.4rem;
+}
+
 .app-table-compact {
   min-width: 52rem;
 }
@@ -1826,6 +1862,49 @@ kbd {
 
 .wishlist-fetch-group .filter-pill {
   white-space: nowrap;
+}
+
+.valuation-shops {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.35rem;
+}
+
+.valuation-shop {
+  padding: 0.22rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.valuation-shop-name {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.valuation-shop .app-tag-ok {
+  margin-left: 0.35rem;
+  margin-top: 0;
+}
+
+.pie-legend {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+}
+
+.pie-legend.is-split {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 640px) {
+  .pie-legend.is-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .app-muted {
@@ -2773,8 +2852,25 @@ summary.filter-pinned-select::-webkit-details-marker {
 .filter-pill svg,
 .status-icon-btn svg,
 .app-nav-btn svg,
+.app-nav-disclosure svg,
 .filter-search-icon svg {
   display: block;
+  flex-shrink: 0;
+}
+
+.app-btn:has(.bl-api-mark) {
+  display: inline-flex;
+  align-items: center;
+}
+
+.bl-api-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin-left: 0.4rem;
+  opacity: 0.95;
   flex-shrink: 0;
 }
 
@@ -2833,9 +2929,12 @@ summary.filter-pinned-select::-webkit-details-marker {
 }
 
 .file-preview-image {
+  display: block;
   max-width: min(960px, calc(100vw - 2rem));
   max-height: calc(100vh - 5.5rem);
+  margin-inline: auto;
   object-fit: contain;
+  object-position: center;
   background: #111;
 }
 
@@ -3085,14 +3184,23 @@ html[data-theme="halloween"] .dash-hero-art {
 }
 
 .receipt-preview-photo {
-  width: 100%;
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
   max-height: 12rem;
-  aspect-ratio: 16 / 10;
+  margin-inline: auto;
   object-fit: contain;
+  object-position: center;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   flex-shrink: 0;
+}
+
+div.receipt-preview-photo {
+  width: 100%;
+  min-height: 8rem;
 }
 
 .receipt-preview-ask {
@@ -3144,10 +3252,13 @@ html[data-theme="halloween"] .dash-hero-art {
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
+  scrollbar-gutter: stable;
+  padding-right: 0.65rem;
 }
 
 .item-detail-photo-btn {
-  display: block;
+  display: flex;
+  justify-content: center;
   width: 100%;
   padding: 0;
   border: 0;
@@ -3256,7 +3367,8 @@ html[data-theme="halloween"] .dash-hero-art {
 }
 
 .item-code-barcode {
-  width: 100%;
+  width: calc(100% - 0.85rem);
+  max-width: calc(100% - 0.85rem);
 }
 
 .item-code-barcode svg {

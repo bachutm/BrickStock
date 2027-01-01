@@ -537,15 +537,21 @@ fn stock_values(
         }
         PriceSource::Stored => "inventory_items.market_value_grosze",
     };
+    // Confirmed sales beat the stored valuation. No max yet: keep the market price.
+    let profit = format!(
+        "CASE WHEN MAX(IFNULL(products.bl_max_price_grosze, 0), IFNULL(products.bo_max_price_grosze, 0)) > 0
+              THEN MAX(IFNULL(products.bl_max_price_grosze, 0), IFNULL(products.bo_max_price_grosze, 0))
+              ELSE ({market}) END"
+    );
     let sql = format!(
         "SELECT COALESCE(SUM(CASE
                     WHEN inventory_items.purchase_price_grosze > 0 OR inventory_items.received_free = 1
                     THEN inventory_items.purchase_price_grosze ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN ({market}) > 0 THEN ({market}) ELSE 0 END), 0),
                 COALESCE(SUM(CASE
-                    WHEN ({market}) > 0
+                    WHEN ({profit}) > 0
                      AND (inventory_items.purchase_price_grosze > 0 OR inventory_items.received_free = 1)
-                    THEN ({market}) - inventory_items.purchase_price_grosze ELSE 0 END), 0)
+                    THEN ({profit}) - inventory_items.purchase_price_grosze ELSE 0 END), 0)
          FROM inventory_items
          JOIN products ON products.id = inventory_items.product_id
          WHERE inventory_items.status IN ('IN_STOCK', 'RESERVED'){clause}"
@@ -987,6 +993,57 @@ mod tests {
                 financial_report(conn, Some(WANTED_WAREHOUSE_ID), PriceSource::Stored)?;
             assert_eq!(wanted_qty_report.in_warehouse_count, 2);
             assert_eq!(wanted_qty_report.stock_purchase_value_grosze, 8_400);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn unrealized_profit_uses_six_month_sale_max() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            let product_id = insert_product(
+                conn,
+                &validate_product_input(&ProductInput {
+                    sku: "75192".into(),
+                    name: "Falcon".into(),
+                    product_type: "SET".into(),
+                    series: None,
+                    release_year: None,
+                    piece_count: None,
+                    image_path: None,
+                    description: None,
+                    notes: None,
+                    wanted: false,
+                    wanted_price_grosze: None,
+                    wanted_qty: None,
+                })
+                .unwrap(),
+            )?;
+            let number = allocate_instance_number(conn, product_id)?;
+            insert_item(
+                conn,
+                &validate_inventory_create(&InventoryCreateInput {
+                    product_id,
+                    purchase_price_grosze: 10_000,
+                    purchase_date: Some("2024-01-01".into()),
+                    purchase_source: None,
+                    condition_label: None,
+                    market_value_grosze: 12_000,
+                    location_id: None,
+                    status: Some("IN_STOCK".into()),
+                    notes: None,
+                })
+                .unwrap(),
+                &number,
+            )?;
+            conn.execute(
+                "UPDATE products SET bl_max_price_grosze = 18000, bo_max_price_grosze = 15000 WHERE id = ?1",
+                [product_id],
+            )?;
+            let stats = dashboard_stats(conn, None)?;
+            assert_eq!(stats.stock_market_value_grosze, 12_000);
+            assert_eq!(stats.unrealized_spread_grosze, 8_000);
             Ok(())
         })
         .unwrap();

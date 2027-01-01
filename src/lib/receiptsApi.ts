@@ -13,6 +13,7 @@ export type ReceiptLine = {
   unitCostGrosze: number;
   unitCostsGrosze?: number[];
   conditionLabel?: string | null;
+  description?: string | null;
   imagePath?: string | null;
   marketValueGrosze?: number | null;
 };
