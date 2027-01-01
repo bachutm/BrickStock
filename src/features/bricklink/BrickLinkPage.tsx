@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CatalogThumb } from "../../components/CatalogThumb";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { FilterToolbar } from "../../components/FilterToolbar";
 import { PinnedSelect } from "../../components/PinnedSelect";
+import { InstanceAppLink } from "../../components/InstanceAppLink";
 import { SkuLink } from "../../components/SkuLink";
 import { StatusOk } from "../../components/StatusOk";
 import { StockPhotoThumb } from "../../components/StockPhotoThumb";
@@ -40,6 +41,7 @@ import {
   orderDate,
   pickStockCopies,
   placedOrdersToImport,
+  storeBrickFill,
   storeBuyGrosze,
   storeMargin,
   type StoreCompareRow,
@@ -49,17 +51,53 @@ import { builtinProductTypeOptions, productTypeLabelKey } from "../../lib/produc
 import { customProductTypeName } from "../../types/product";
 import { notifyDataChanged } from "../../lib/dataEvents";
 import { formatDate, formatDateTime, priceAge } from "../../lib/date";
+import { bricklinkOrderUrl, bricklinkStoreUrl } from "../../lib/profileLinks";
 import { openExternalUrl } from "../../lib/skuLinks";
-import { listInventory } from "../../lib/inventoryApi";
+import { listInventory, updateInventoryItem } from "../../lib/inventoryApi";
 import { lookupCatalogSku } from "../../lib/settingsApi";
 import { listLocations } from "../../lib/locationsApi";
 import { createReceipt } from "../../lib/receiptsApi";
 import { createSale } from "../../lib/salesApi";
 import { locationLabel } from "../../lib/locationLabel";
 import { useMoney } from "../../lib/CurrencyProvider";
+import type { InventoryItem } from "../../types/inventory";
 import type { Location } from "../../types/location";
 
 type Tab = "in" | "out" | "store" | "feedback";
+
+const BRICK_FILL: Record<string, string> = {
+  yellow: "#F2CD37",
+  blue: "#0055BF",
+  green: "#237841",
+  red: "#C91A09",
+  purple: "#81007B",
+  darkTurquoise: "#008F9B",
+  orange: "#FE8A18",
+  darkPink: "#C870A0",
+  tan: "#E4CD9E",
+  violet: "#4354A3",
+  store: "#F2CD37",
+};
+
+function BrickIcon({ color, fill = 1 }: { color: string; fill?: number }) {
+  const clipId = useId();
+  const width = Math.max(0, Math.min(1, fill)) * 16;
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+      <defs>
+        <clipPath id={clipId}>
+          <rect x="0" y="0" width={width} height="16" />
+        </clipPath>
+      </defs>
+      <rect x="2" y="6" width="12" height="8" rx="1" fill="var(--input-bg)" stroke="var(--border)" />
+      <circle cx="8" cy="5" r="2.2" fill="var(--input-bg)" stroke="var(--border)" />
+      <g clipPath={`url(#${clipId})`}>
+        <rect x="2" y="6" width="12" height="8" rx="1" fill={color} />
+        <circle cx="8" cy="5" r="2.2" fill={color} />
+      </g>
+    </svg>
+  );
+}
 
 type Props = {
   active?: boolean;
@@ -102,10 +140,17 @@ export function BrickLinkPage({ active = true }: Props) {
   const askedRef = useRef("");
   const [listRow, setListRow] = useState<StoreCompareRow | null>(null);
   const [listIds, setListIds] = useState<number[]>([]);
+  const [noteDraft, setNoteDraft] = useState<Record<number, string>>({});
   const [skuCheck, setSkuCheck] = useState<string | null>(null);
   const [skuCheckTone, setSkuCheckTone] = useState<"ok" | "error">("ok");
   const itemsPanelRef = useRef<HTMLDivElement>(null);
+  const messagesPanelRef = useRef<HTMLDivElement>(null);
+  const ordersPanelRef = useRef<HTMLDivElement>(null);
   const listPanelRef = useRef<HTMLDivElement>(null);
+
+  function scrollToPanel(node: HTMLElement | null) {
+    node?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   const loadImported = useCallback(async () => {
     setImported(await listBricklinkImported());
@@ -113,12 +158,17 @@ export function BrickLinkPage({ active = true }: Props) {
 
   useEffect(() => {
     if (!openOrder) return;
-    itemsPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    scrollToPanel(itemsPanelRef.current);
   }, [openOrder, messagesReady]);
 
   useEffect(() => {
     if (!listRow) return;
-    listPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const node = listPanelRef.current;
+    if (!node) return;
+    const frame = window.requestAnimationFrame(() => {
+      node.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [listRow]);
 
   useEffect(() => {
@@ -496,6 +546,11 @@ export function BrickLinkPage({ active = true }: Props) {
     [storeRows, storeQuery, storeType, storeListed, storeUsed],
   );
 
+  const visibleFeedback = useMemo(
+    () => [...feedback].sort((a, b) => b.dateRated.localeCompare(a.dateRated)),
+    [feedback],
+  );
+
   function draftPrice(row: StoreCompareRow): number | null {
     const raw = priceDraft[row.key];
     if (raw != null && raw.trim()) {
@@ -522,7 +577,37 @@ export function BrickLinkPage({ active = true }: Props) {
   function openListReview(row: StoreCompareRow) {
     setListRow(row);
     setListIds(row.copies.map((copy) => copy.id));
+    setNoteDraft(Object.fromEntries(row.copies.map((copy) => [copy.id, copy.notes ?? ""])));
     setSkuCheck(null);
+  }
+
+  async function saveCopyNotes(copy: InventoryItem) {
+    const notes = (noteDraft[copy.id] ?? "").trim() || null;
+    if ((copy.notes ?? null) === notes) return;
+    try {
+      const saved = await updateInventoryItem(copy.id, {
+        purchasePriceGrosze: copy.purchasePriceGrosze,
+        purchaseDate: copy.purchaseDate,
+        purchaseSource: copy.purchaseSource,
+        conditionLabel: copy.conditionLabel,
+        marketValueGrosze: copy.marketValueGrosze,
+        locationId: copy.locationId,
+        status: copy.status,
+        notes,
+        receivedFree: copy.receivedFree,
+      });
+      setListRow((current) =>
+        current
+          ? {
+              ...current,
+              copies: current.copies.map((row) => (row.id === saved.id ? { ...row, notes: saved.notes } : row)),
+            }
+          : current,
+      );
+      notifyDataChanged();
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    }
   }
 
   function rowPhotoCopy(row: StoreCompareRow) {
@@ -605,6 +690,8 @@ export function BrickLinkPage({ active = true }: Props) {
     const ok = await confirm({
       title: t("bl.syncTitle"),
       message: t("bl.syncConfirm", { sku: row.sku, qty: row.localQty }),
+      confirmLabel: t("bl.sync"),
+      danger: false,
     });
     if (!ok) return;
     setBusy(true);
@@ -736,8 +823,22 @@ export function BrickLinkPage({ active = true }: Props) {
 
   const importedKey = (direction: "in" | "out", orderId: string) => `${direction}:${orderId}`;
 
+  function blLink(href: string | null, label: string, title: string) {
+    if (!href || !label) return label || "—";
+    return (
+      <button
+        type="button"
+        className="sku-link"
+        title={title}
+        onClick={() => void openExternalUrl(href)}
+      >
+        {label}
+      </button>
+    );
+  }
+
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4">
+    <div className="flex min-h-full flex-col gap-4">
       {dialog}
       <StatusOk
         tone="error"
@@ -806,7 +907,7 @@ export function BrickLinkPage({ active = true }: Props) {
               </>
             ) : null}
           </div>
-          <div className="app-table-wrap shrink-0">
+          <div ref={ordersPanelRef} className="app-table-wrap shrink-0 scroll-mt-6">
             <table className="app-table">
               <thead>
                 <tr>
@@ -821,12 +922,24 @@ export function BrickLinkPage({ active = true }: Props) {
               <tbody>
                 {orders.map((order) => {
                   const done = imported.includes(importedKey(tab, order.orderId));
+                  const orderUrl = bricklinkOrderUrl(order.orderId);
+                  const partyName =
+                    tab === "in" ? order.buyerName : order.sellerName || order.storeName;
+                  const partyUrl = bricklinkStoreUrl(
+                    tab === "in" ? order.buyerName : order.sellerName,
+                  );
                   return (
                     <tr key={order.orderId}>
-                      <td>{order.orderId}</td>
+                      <td>
+                        {blLink(orderUrl, order.orderId, t("bl.openOrder", { id: order.orderId }))}
+                      </td>
                       <td>{order.dateOrdered ? formatDate(orderDate(order.dateOrdered)) : "—"}</td>
-                      <td>{tab === "in" ? order.buyerName : order.sellerName || order.storeName}</td>
-                      <td>{order.status}</td>
+                      <td>
+                        {blLink(partyUrl, partyName, t("bl.openStore", { name: partyName }))}
+                      </td>
+                      <td>
+                        {blLink(orderUrl, order.status, t("bl.openOrder", { id: order.orderId }))}
+                      </td>
                       <td>
                         {order.grandtotalGrosze != null ? format(order.grandtotalGrosze) : "—"}
                         {order.currency ? ` ${order.currency}` : ""}
@@ -856,9 +969,38 @@ export function BrickLinkPage({ active = true }: Props) {
             </table>
           </div>
           {openOrder ? (
-            <div ref={itemsPanelRef} className="flex min-h-0 flex-col gap-2">
+            <div ref={itemsPanelRef} className="flex min-h-0 flex-col gap-2 scroll-mt-6">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-sm">{t("bl.itemsFor", { id: openOrder })}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="app-btn app-btn-secondary"
+                    title={t("bl.openOrder", { id: openOrder })}
+                    onClick={() => {
+                      const href = bricklinkOrderUrl(openOrder);
+                      if (href) void openExternalUrl(href);
+                    }}
+                  >
+                    {t("bl.itemsFor", { id: openOrder })}
+                  </button>
+                  <button
+                    type="button"
+                    className="app-btn app-btn-secondary"
+                    disabled={!messagesReady}
+                    onClick={() => scrollToPanel(messagesPanelRef.current)}
+                  >
+                    {t("bl.messages")}
+                  </button>
+                  <button
+                    type="button"
+                    className="app-btn app-btn-secondary"
+                    aria-label={t("bl.up")}
+                    title={t("bl.up")}
+                    onClick={() => scrollToPanel(ordersPanelRef.current)}
+                  >
+                    ↑ {t("bl.up")}
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="app-ok-close"
@@ -891,7 +1033,9 @@ export function BrickLinkPage({ active = true }: Props) {
                             onZoom={setZoomSrc}
                           />
                         </td>
-                        <td>{line.sku}</td>
+                        <td>
+                          <SkuLink sku={line.sku} productType={line.productType} />
+                        </td>
                         <td>{line.name}</td>
                         <td>{typeLabel(line.productType)}</td>
                         <td>{line.quantity}</td>
@@ -902,8 +1046,29 @@ export function BrickLinkPage({ active = true }: Props) {
                 </table>
               </div>
               {messagesReady ? (
-                <>
-                  <p className="text-sm">{t("bl.messagesFor", { id: openOrder })}</p>
+                <div ref={messagesPanelRef} className="flex flex-col gap-2 scroll-mt-6 pb-[70vh]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      className="app-btn app-btn-secondary"
+                      title={t("bl.openOrder", { id: openOrder })}
+                      onClick={() => {
+                        const href = bricklinkOrderUrl(openOrder);
+                        if (href) void openExternalUrl(href);
+                      }}
+                    >
+                      {t("bl.messagesFor", { id: openOrder })}
+                    </button>
+                    <button
+                      type="button"
+                      className="app-btn app-btn-secondary"
+                      aria-label={t("bl.backToItems")}
+                      title={t("bl.backToItems")}
+                      onClick={() => scrollToPanel(itemsPanelRef.current)}
+                    >
+                      ↑ {t("bl.up")}
+                    </button>
+                  </div>
                   {orderMessages.length === 0 ? (
                     <p className="app-muted text-sm">{t("bl.noMessages")}</p>
                   ) : (
@@ -925,7 +1090,7 @@ export function BrickLinkPage({ active = true }: Props) {
                       ))}
                     </div>
                   )}
-                </>
+                </div>
               ) : null}
             </div>
           ) : null}
@@ -933,7 +1098,7 @@ export function BrickLinkPage({ active = true }: Props) {
       ) : null}
 
       {tab === "store" ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-3">
+        <div className="flex flex-col gap-3">
           <div className="app-card flex flex-wrap items-end gap-3 p-3">
             <button
               type="button"
@@ -1208,14 +1373,30 @@ export function BrickLinkPage({ active = true }: Props) {
                             onZoom={setZoomSrc}
                           />
                         </td>
-                        <td>{copy.instanceNumber}</td>
+                        <td>
+                          <InstanceAppLink inventoryItemId={copy.id}>
+                            {copy.instanceNumber || "—"}
+                          </InstanceAppLink>
+                        </td>
                         <td>{copy.conditionLabel || "—"}</td>
                         <td>{copy.locationName || "—"}</td>
                         <td>{format(copy.purchasePriceGrosze)}</td>
                         <td>{copy.purchaseDate ? formatDate(copy.purchaseDate) : "—"}</td>
                         <td>{copy.marketValueGrosze ? format(copy.marketValueGrosze) : "—"}</td>
                         <td>{copy.photoCount > 0 ? "✓" : "—"}</td>
-                        <td>{copy.notes || "—"}</td>
+                        <td>
+                          <input
+                            className="app-input min-w-[10rem]"
+                            value={noteDraft[copy.id] ?? ""}
+                            onChange={(event) =>
+                              setNoteDraft((current) => ({
+                                ...current,
+                                [copy.id]: event.target.value,
+                              }))
+                            }
+                            onBlur={() => void saveCopyNotes(copy)}
+                          />
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -1280,27 +1461,39 @@ export function BrickLinkPage({ active = true }: Props) {
               {fetchedAt ? t("bl.lastFetch", { when: fetchAgeLabel(fetchedAt) }) : t("bl.neverFetch")}
             </p>
             <div className="ml-auto flex flex-wrap items-center gap-3 text-sm">
-              <span>
+              <span className="inline-flex items-center gap-1">
                 {t("bl.userRating")}: {ratings ? ratings.feedbackRating : "—"}
+                {ratings?.awardBrick ? (
+                  <button
+                    type="button"
+                    className="inline-flex items-center"
+                    title={`${t("bl.awardBrick")}: ${brickLabel(ratings.awardBrick)}`}
+                    aria-label={`${t("bl.awardBrick")}: ${brickLabel(ratings.awardBrick)}`}
+                    onClick={() => void openExternalUrl("https://www.bricklink.com/help.asp?helpID=54")}
+                  >
+                    <BrickIcon color={BRICK_FILL[ratings.awardBrick] ?? BRICK_FILL.yellow} />
+                  </button>
+                ) : null}
               </span>
-              <span>
+              <span className="inline-flex items-center gap-1">
                 {t("bl.storeRating")}:{" "}
-                {ratings?.storePraisePct != null
-                  ? `${locale === "en" ? ratings.storePraisePct.toFixed(1) : ratings.storePraisePct.toFixed(1).replace(".", ",")}%`
-                  : "—"}
+                {ratings?.storePraisePct != null ? (
+                  <>
+                    <span className="inline-flex items-center gap-0.5" aria-hidden>
+                      {[0, 1, 2, 3, 4].map((index) => (
+                        <BrickIcon
+                          key={index}
+                          color={BRICK_FILL.store}
+                          fill={storeBrickFill(ratings.storePraisePct ?? 0, index)}
+                        />
+                      ))}
+                    </span>
+                    {`${locale === "en" ? ratings.storePraisePct.toFixed(1) : ratings.storePraisePct.toFixed(1).replace(".", ",")}%`}
+                  </>
+                ) : (
+                  "—"
+                )}
               </span>
-              {ratings?.awardBrick ? (
-                <span>
-                  {t("bl.awardBrick")}: {brickLabel(ratings.awardBrick)}
-                </span>
-              ) : null}
-              <button
-                type="button"
-                className="app-btn app-btn-secondary"
-                onClick={() => void openExternalUrl("https://www.bricklink.com/help.asp?helpID=54")}
-              >
-                {t("bl.brickHelp")}
-              </button>
             </div>
           </div>
           <div className="app-card flex flex-wrap items-end gap-3 p-3">
@@ -1339,11 +1532,18 @@ export function BrickLinkPage({ active = true }: Props) {
               {apiAction(t("bl.postFeedback"))}
             </button>
           </div>
-          <div className="flex flex-col gap-3">
-            {feedback.map((row) => (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+            {visibleFeedback.map((row) => (
               <div key={row.feedbackId} className="app-card p-3">
                 <p className="text-sm">
-                  #{row.orderId} · {row.from} · {row.dateRated ? formatDate(orderDate(row.dateRated)) : "—"}
+                  #
+                  {blLink(
+                    bricklinkOrderUrl(row.orderId),
+                    row.orderId,
+                    t("bl.openOrder", { id: row.orderId }),
+                  )}{" "}
+                  · {blLink(bricklinkStoreUrl(row.from), row.from, t("bl.openStore", { name: row.from }))}{" "}
+                  · {row.dateRated ? formatDate(orderDate(row.dateRated)) : "—"}
                   {" · "}
                   <span style={{ color: feedbackRating(row.rating).color }}>
                     {feedbackRating(row.rating).text}

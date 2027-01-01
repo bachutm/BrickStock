@@ -1,6 +1,11 @@
 import type { InventoryItem } from "../types/inventory";
 import type { BricklinkOrderItem, BricklinkStoreItem } from "./bricklinkApi";
 
+/** Fill of store-rating brick `index` (0..4). Each brick is 20%; 100% fills all five. */
+export function storeBrickFill(pct: number, index: number): number {
+  return Math.min(1, Math.max(0, pct / 20 - index));
+}
+
 export function skuKey(sku: string): string {
   const value = sku.trim().toLowerCase();
   return value.endsWith("-1") ? value.slice(0, -2) : value;

@@ -6,6 +6,7 @@ import {
   pickStockCopies,
   placedOrdersToImport,
   skuKey,
+  storeBrickFill,
   storeBuyGrosze,
   storeMargin,
 } from "./bricklinkMatch";
@@ -122,5 +123,13 @@ describe("bricklinkMatch", () => {
         ["out:1"],
       ),
     ).toEqual(["3"]);
+  });
+});
+
+describe("storeBrickFill", () => {
+  it("fills five bricks at 100 percent and a partial fifth below that", () => {
+    expect([0, 1, 2, 3, 4].map((index) => storeBrickFill(100, index))).toEqual([1, 1, 1, 1, 1]);
+    expect(storeBrickFill(90, 4)).toBeCloseTo(0.5);
+    expect(storeBrickFill(0, 0)).toBe(0);
   });
 });
